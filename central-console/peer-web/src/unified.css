@@ -1,0 +1,12 @@
+.unified-central .settings-diff { white-space: pre-wrap; overflow-wrap: anywhere; max-block-size: 360px; overflow: auto; font-size: 12px; }
+.unified-central .settings-source { overflow-wrap: anywhere; font-size: 12px; }
+.unified-central .settings-nowrap, .unified-central .settings-nowrap * { white-space: nowrap; }
+.unified-central .settings-numeric { max-inline-size: 140px; }
+.unified-central .settings-scope-note { max-inline-size: 58ch; min-inline-size: 0; white-space: normal; overflow-wrap: anywhere; }
+.unified-central .activity-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
+.unified-central .activity-cell { white-space: normal; overflow-wrap: anywhere; line-height: 1.55; }
+.unified-central .activity-policy-edit { padding-block: 20px; border-block: 1px solid var(--dbops-border, #9ba7b6); }
+.unified-central .activity-detail { scroll-margin-block-start: 70px; }
+.unified-central .activity-detail:focus-visible { outline: 2px solid var(--dbops-accent, #0972d3); outline-offset: 4px; }
+.unified-central .daily-policy-list { margin-block: 0; padding-inline-start: 24px; line-height: 1.8; }
+.unified-central .daily-addresses { overflow-wrap: anywhere; max-inline-size: 48ch; }

@@ -1,0 +1,183 @@
+# =============================================================================
+# Oracle OPTIONAL EXPANSION (기본 비활성, Custom-D) — 2026-10-25 수집 증량
+# =============================================================================
+# 목적: 기존 수집으로는 "같은 신호, 다른 원인" 이 분리되지 않던 5개 지점을 닫는다.
+#   (1) DB time 의 내부 분해(하드파싱/PL/SQL/연결관리/실행)  — V$SYS_TIME_MODEL
+#   (2) IO 유발 주체 분리(LGWR/DBWR/Direct/Recovery)        — V$IOSTAT_FUNCTION
+#   (3) 접속 실패의 상한 도달 확정(ORA-00020/00018)          — V$RESOURCE_LIMIT
+#   (4) 아카이빙 정지의 FRA 소진 과 목적지 오류 분리          — V$ARCHIVE_DEST_STATUS + V$RECOVERY_FILE_DEST
+#   (5) 호스트 CPU 포화의 DB 내부/외부 귀속                   — V$OSSTAT
+# 판정 로직은 ai-agent/tools/oracle_decision_evidence.py 가 담당하며,
+# 필요한 필드가 없으면 조치 확정을 거부한다(INSUFFICIENT_EVIDENCE).
+#
+# 분류: "Custom D" = 작성·오프라인 검증 완료, 기본 적용 보류. 미구현이 아니다.
+# 기본 OFF 근거: deploy.sh 의 _render_cm oracle <tier> 렌더 목록과
+#   scripts/central-sync.sh 의 _render_to oracle <tier> 목록 어디에도 이 파일이 없다.
+#   배포 배선은 공유 파일이므로 이 범위에서 수정하지 않는다(리드 결정 사항).
+# 기존 optional-gap-completion-20261015.yaml 에 합치지 않은 이유:
+#   scripts/tests/test_collector_matrix_sync.py 가 그 파일의 컨텍스트 집합을
+#   ORACLE_D_OPT_IN_CONTEXTS(5개)와 등값으로 단정하므로 늘리면 공유 테스트가 깨진다.
+# 라이선스 전제: 없음. ASH/AWR(V$ACTIVE_SESSION_HISTORY, DBA_HIST_*) 미사용이므로
+#   Diagnostics/Tuning Pack 게이트에 해당하지 않는다.
+# 부하: 5개 모두 인스턴스 단위 소형 뷰(수~수십 행)이며 세션 전수 스캔이 없다.
+#   카디널리티는 stat_name/function_name/dest_name 같은 고정 집합 라벨로 제한한다.
+#   세션 식별자(sid/serial), SQL 원문, 바인드 값, osuser/machine 은 수집하지 않는다.
+# 결측 표기: -1 = 모름(0 과 구분).
+# Format: oracledb_exporter custom metrics YAML (community 형식). 공식 exporter 도 동일 키를 읽는다.
+# =============================================================================
+
+metrics:
+  # ─────────────────────────────────────────────────────────────────────────
+  # [OR-EXT-001] DB time 내부 분해 — V$SYS_TIME_MODEL
+  # 기존 공백: wait class 집계(rt_system_events_by_class)와 sysstat 카운터만 있어
+  #   "CPU 가 높다" 이상으로 나누지 못했다. 하드파싱 폭주와 PL/SQL 연산과 커넥션
+  #   재생성은 기존 신호가 동일하게 보였다.
+  # 유계성: stat_name 허용목록 8개로 고정. 1행집합.
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "comp_sys_time_model"
+    metricsdesc:
+      micros: "Accumulated time per time-model statistic in microseconds / 시간모델 통계별 누적 시간(마이크로초)"
+    labels:
+      - stat_name
+    request: |
+      SELECT stat_name, value AS micros
+        FROM v$sys_time_model
+       WHERE stat_name IN ('DB time','DB CPU','sql execute elapsed time',
+                           'parse time elapsed','hard parse elapsed time',
+                           'PL/SQL execution elapsed time',
+                           'connection management call elapsed time',
+                           'failed parse elapsed time')
+    scrapeinterval: 60s
+    querytimeout: 10s
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # [OR-EXT-002] IO 유발 주체 분리 — V$IOSTAT_FUNCTION
+  # 기존 공백: CloudWatch ReadIOPS/WriteIOPS 와 sysstat physical reads 는 총량만
+  #   보여, redo 쓰기(LGWR)·버퍼 플러시(DBWR)·전체스캔(Direct Reads)·백업(Recovery)
+  #   가 같은 시그니얼로 나타났다.
+  # 유계성: 기능 수 고정(~20행). file_no 등 개별 파일 라벨은 수집하지 않는다.
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "comp_iostat_function"
+    metricsdesc:
+      small_read_reqs: "Single-block read requests / 단일 블록 읽기 요구 수"
+      large_read_reqs: "Multi-block read requests / 다중 블록 읽기 요구 수"
+      small_write_reqs: "Single-block write requests / 단일 블록 쓰기 요구 수"
+      large_write_reqs: "Multi-block write requests / 다중 블록 쓰기 요구 수"
+      wait_time_millis: "Accumulated IO wait time in milliseconds / 누적 IO 대기(밀리초)"
+    labels:
+      - function_name
+    request: |
+      SELECT NVL(function_name, 'UNKNOWN') AS function_name,
+             COALESCE(small_read_reqs, 0) AS small_read_reqs,
+             COALESCE(large_read_reqs, 0) AS large_read_reqs,
+             COALESCE(small_write_reqs, 0) AS small_write_reqs,
+             COALESCE(large_write_reqs, 0) AS large_write_reqs,
+             COALESCE(wait_time, -1) AS wait_time_millis
+        FROM v$iostat_function
+    scrapeinterval: 60s
+    querytimeout: 10s
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # [OR-EXT-003] 자원 상한 도달 확정 — V$RESOURCE_LIMIT
+  # 기존 공백: 세션 수 게이지는 있었으나 상한값이 없어 "포화" 판정이 불가능했고,
+  #   ORA-00020/00018(상한 도달)과 리스너/네트워크 장애가 구분되지 않았다.
+  # 결측/무제한 표기: limit_num = -1 은 UNLIMITED(상한 없음)이며 0 과 구분한다.
+  # 유계성: resource_name 허용목록 6개.
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "comp_resource_limit"
+    metricsdesc:
+      current_utilization: "Current resource utilization / 현재 사용량"
+      max_utilization: "Max utilization since instance start / 인스턴스 기동 후 최대 사용량"
+      limit_num: "Configured limit (-1 = UNLIMITED) / 설정 상한(-1=무제한)"
+    labels:
+      - resource_name
+    request: |
+      SELECT resource_name,
+             COALESCE(current_utilization, -1) AS current_utilization,
+             COALESCE(max_utilization, -1) AS max_utilization,
+             CASE WHEN TRIM(limit_value) = 'UNLIMITED' THEN -1
+                  WHEN TRIM(limit_value) IS NULL THEN -1
+                  ELSE TO_NUMBER(TRIM(limit_value)) END AS limit_num
+        FROM v$resource_limit
+       WHERE resource_name IN ('processes','sessions','transactions',
+                               'enqueue_locks','enqueue_resources','dml_locks')
+    scrapeinterval: 60s
+    querytimeout: 10s
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # [OR-EXT-004] 아카이브 목적지 상태 — V$ARCHIVE_DEST_STATUS
+  # 기존 공백: gapc_archive_log_generation / gapc_archive_gap 은 생성량과 갭만 보여
+  #   FRA 소진과 원격 목적지 오류가 같은 신호였다. 오류 전문은 라벨에 넣지 않고
+  #   오류코드 유무(is_error)와 상태만 노출한다.
+  # 유계성: INACTIVE 제외, 목적지 최대 31개.
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "comp_archive_dest_status"
+    metricsdesc:
+      is_valid: "1 when destination status is VALID / 목적지 상태 VALID 면 1"
+      is_error: "1 when an archive destination error is present / 목적지 오류가 있으면 1"
+      log_sequence: "Last archived log sequence (-1 = unknown) / 마지막 아카이브 로그 시퀀스(-1=모름)"
+    # err_code 는 ORA-<번호> 또는 NONE 만 나오는 저카디널리티 라벨이다. error 전문(경로/호스트
+    # 포함 가능)은 수집하지 않는다. tools/oracle_decision_evidence.py 의 ARCHIVE_DEST_SQL 과
+    # 동일 파생식을 쓴다(소비 계약 일치).
+    labels:
+      - dest_name
+      - target
+      - dest_status
+      - err_code
+    request: |
+      SELECT dest_name,
+             NVL(target, 'UNKNOWN') AS target,
+             NVL(status, 'UNKNOWN') AS dest_status,
+             NVL(REGEXP_SUBSTR(error, 'ORA-[0-9]+'), 'NONE') AS err_code,
+             CASE WHEN status = 'VALID' THEN 1 ELSE 0 END AS is_valid,
+             CASE WHEN NVL(error, 'NONE') = 'NONE' THEN 0 ELSE 1 END AS is_error,
+             NVL(log_sequence, -1) AS log_sequence
+        FROM v$archive_dest_status
+       WHERE NVL(status, 'UNKNOWN') <> 'INACTIVE'
+    scrapeinterval: 60s
+    querytimeout: 10s
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # [OR-EXT-005] FRA 용량 — V$RECOVERY_FILE_DEST
+  # 기존 공백: 테이블스페이스 사용률(deep_tablespace_usage)은 있었으나 FRA 용량
+  #   경로가 없어 아카이빙 정지의 1차 원인을 확정할 수 없었다.
+  # 유계성: 1행.
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "comp_recovery_file_dest"
+    metricsdesc:
+      space_limit: "Configured FRA size in bytes / FRA 설정 크기(바이트)"
+      space_used: "Used FRA bytes / FRA 사용(바이트)"
+      space_reclaimable: "Reclaimable FRA bytes / FRA 회수 가능(바이트)"
+      number_of_files: "File count in the FRA / FRA 내 파일 수"
+    labels:
+      - fra_name
+    request: |
+      SELECT NVL(name, 'UNKNOWN') AS fra_name,
+             COALESCE(space_limit, -1) AS space_limit,
+             COALESCE(space_used, -1) AS space_used,
+             COALESCE(space_reclaimable, -1) AS space_reclaimable,
+             COALESCE(number_of_files, -1) AS number_of_files
+        FROM v$recovery_file_dest
+    scrapeinterval: 60s
+    querytimeout: 10s
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # [OR-EXT-006] 호스트 OS 통계 — V$OSSTAT
+  # 기존 공백: CloudWatch CPUUtilization 은 호스트 전체만 보여 DB 내부 연산과
+  #   동일 호스트의 비-Oracle 프로세스를 구분할 수 없었다. BUSY_TIME 과
+  #   V$SYS_TIME_MODEL 의 DB CPU 를 함께 보면 귀속이 갈린다.
+  # 유계성: stat_name 허용목록 9개. 관리형 환경에서 일부 stat 미노출은 결측이며 오류가 아니다.
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "comp_osstat"
+    metricsdesc:
+      value: "OS statistic value (time stats are centiseconds) / OS 통계값(시간 통계는 1/100초)"
+    labels:
+      - stat_name
+    request: |
+      SELECT stat_name, COALESCE(value, -1) AS value
+        FROM v$osstat
+       WHERE stat_name IN ('NUM_CPUS','BUSY_TIME','IDLE_TIME','IOWAIT_TIME','LOAD',
+                           'PHYSICAL_MEMORY_BYTES','FREE_MEMORY_BYTES',
+                           'VM_IN_BYTES','VM_OUT_BYTES')
+    scrapeinterval: 60s
+    querytimeout: 10s

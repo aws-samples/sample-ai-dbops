@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "engines": [
+    "mysql",
+    "postgresql",
+    "sqlserver",
+    "redis"
+  ],
+  "excluded_identifiers": [],
+  "accounts": []
+}

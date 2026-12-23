@@ -1,0 +1,267 @@
+# ─────────────────────────────────────────────────────────────────────
+# Redis PromQL Queries
+# ─────────────────────────────────────────────────────────────────────
+#
+# redis_exporter 기반 메트릭 쿼리 정의.
+# {{instance}} 플레이스홀더는 런타임에 인스턴스 식별자로 치환됩니다.
+# ─────────────────────────────────────────────────────────────────────
+
+metrics:
+  # ─── Memory ────────────────────────────────────────────────────
+
+  memory_used_bytes:
+    query: |
+      redis_memory_used_bytes{instance="{{instance}}"}
+    description: "사용 중인 메모리 (bytes)"
+    unit: bytes
+    threshold: 10737418240  # 10 GB
+
+  memory_used_pct:
+    query: |
+      redis_memory_used_bytes{instance="{{instance}}"}
+      / (redis_memory_max_bytes{instance="{{instance}}"} > 0)
+      * 100
+    description: "메모리 사용률 (%) — maxmemory 대비"
+    unit: percent
+    threshold: 80.0
+
+  memory_fragmentation_ratio:
+    query: |
+      redis_memory_used_rss_bytes{instance="{{instance}}"}
+      / redis_memory_used_bytes{instance="{{instance}}"}
+    description: "메모리 Fragmentation Ratio (RSS/Used)"
+    unit: ratio
+    threshold: 1.5
+
+  memory_rss_bytes:
+    query: |
+      redis_memory_used_rss_bytes{instance="{{instance}}"}
+    description: "RSS 메모리 (OS 할당, bytes)"
+    unit: bytes
+
+  evicted_keys_rate:
+    query: |
+      rate(redis_evicted_keys_total{instance="{{instance}}"}[5m])
+    description: "초당 Eviction 발생률"
+    unit: count/sec
+    threshold: 10.0
+
+  # ─── Connections ───────────────────────────────────────────────
+
+  connected_clients:
+    query: |
+      redis_connected_clients{instance="{{instance}}"}
+    description: "현재 연결된 클라이언트 수"
+    unit: count
+    threshold: 5000
+
+  blocked_clients:
+    query: |
+      redis_blocked_clients{instance="{{instance}}"}
+    description: "블록된 클라이언트 수 (BLPOP 등)"
+    unit: count
+    threshold: 10
+
+  rejected_connections_rate:
+    query: |
+      rate(redis_rejected_connections_total{instance="{{instance}}"}[5m])
+    description: "초당 거부된 연결 수"
+    unit: count/sec
+    threshold: 1.0
+
+  # ─── Operations ────────────────────────────────────────────────
+
+  instantaneous_ops_per_sec:
+    query: |
+      redis_instantaneous_ops_per_sec{instance="{{instance}}"}
+    description: "초당 명령 처리량 (ops/sec)"
+    unit: count/sec
+    threshold: 100000
+
+  commands_processed_rate:
+    query: |
+      rate(redis_commands_processed_total{instance="{{instance}}"}[5m])
+    description: "5분 평균 초당 명령 처리량"
+    unit: count/sec
+
+  keyspace_hits_rate:
+    query: |
+      rate(redis_keyspace_hits_total{instance="{{instance}}"}[5m])
+    description: "초당 키스페이스 히트 수"
+    unit: count/sec
+
+  keyspace_misses_rate:
+    query: |
+      rate(redis_keyspace_misses_total{instance="{{instance}}"}[5m])
+    description: "초당 키스페이스 미스 수"
+    unit: count/sec
+
+  keyspace_hit_ratio:
+    query: |
+      rate(redis_keyspace_hits_total{instance="{{instance}}"}[5m])
+      / (rate(redis_keyspace_hits_total{instance="{{instance}}"}[5m])
+         + rate(redis_keyspace_misses_total{instance="{{instance}}"}[5m]))
+      * 100
+    description: "키스페이스 히트율 (%)"
+    unit: percent
+    threshold: 90.0
+    direction: lower_is_worse
+
+  # ─── Slowlog ───────────────────────────────────────────────────
+
+  slowlog_length:
+    query: |
+      redis_slowlog_length{instance="{{instance}}"}
+    description: "Slowlog 항목 수"
+    unit: count
+    threshold: 10
+
+  slowlog_last_id:
+    query: |
+      redis_slowlog_last_id{instance="{{instance}}"}
+    description: "마지막 Slowlog ID (증가 추이로 빈도 확인)"
+    unit: count
+
+  # ─── Replication ───────────────────────────────────────────────
+
+  replication_offset_diff:
+    query: |
+      redis_master_repl_offset{instance="{{instance}}"}
+      - redis_slave_repl_offset{instance="{{instance}}"}
+    description: "복제 오프셋 차이 (bytes)"
+    unit: bytes
+    threshold: 1048576  # 1 MB
+
+  connected_slaves:
+    query: |
+      redis_connected_slaves{instance="{{instance}}"}
+    description: "연결된 Replica 수"
+    unit: count
+
+  # ─── Persistence ───────────────────────────────────────────────
+
+  rdb_last_bgsave_duration:
+    query: |
+      redis_rdb_last_bgsave_duration_sec{instance="{{instance}}"}
+    description: "마지막 RDB 백그라운드 저장 소요 시간 (초)"
+    unit: seconds
+    threshold: 60
+
+  aof_rewrite_duration:
+    query: |
+      redis_aof_last_rewrite_duration_sec{instance="{{instance}}"}
+    description: "마지막 AOF rewrite 소요 시간 (초)"
+    unit: seconds
+    threshold: 120
+
+  # ─── CPU ────────────────────────────────────────────────────────
+
+  cpu_sys_rate:
+    query: |
+      rate(redis_cpu_sys_seconds_total{instance="{{instance}}"}[5m])
+    description: "Redis 시스템 CPU 사용률"
+    unit: ratio
+
+  cpu_user_rate:
+    query: |
+      rate(redis_cpu_user_seconds_total{instance="{{instance}}"}[5m])
+    description: "Redis 유저 CPU 사용률"
+    unit: ratio
+
+# ─── Range Query 템플릿 ──────────────────────────────────────────
+
+range_queries:
+  memory_trend:
+    query: |
+      redis_memory_used_bytes{instance="{{instance}}"}
+    description: "메모리 사용량 추이"
+    default_range: 6h
+    default_step: 300s
+
+  ops_trend:
+    query: |
+      redis_instantaneous_ops_per_sec{instance="{{instance}}"}
+    description: "Ops/sec 추이"
+    default_range: 1h
+    default_step: 60s
+
+  evictions_trend:
+    query: |
+      rate(redis_evicted_keys_total{instance="{{instance}}"}[5m])
+    description: "Eviction 추이"
+    default_range: 6h
+    default_step: 300s
+
+  connections_trend:
+    query: |
+      redis_connected_clients{instance="{{instance}}"}
+    description: "연결 수 추이"
+    default_range: 6h
+    default_step: 300s
+
+# ─────────────────────────────────────────────────────────────────────
+# label_metrics — 라벨 보존 bounded top-N 소비 경로(get_engine_label_metrics)
+# ─────────────────────────────────────────────────────────────────────
+#
+#   단일값 계약(metrics:)으로는 표현할 수 없는 **라벨 차원** 지표를 AI 가 읽는
+#   유일한 경로다. 허용목록 전용이며 호출자는 질의를 쓰지 못한다(키만 고른다).
+#   위 metrics:/range_queries: 집합과 기본 동작은 바뀌지 않는다.
+#
+#   계약은 다른 엔진 파일과 같다(자유 PromQL 금지, preserve_labels + HA 신원
+#   라벨만 통과, 1..max_top_n, NaN/Inf 는 값으로 쓰지 않음, 소스 시각 기준 신선도).
+#
+#   [수집 근거] 아래 2 개는 prometheus-redis-exporter(E0, 포트 9121)가 내보내는
+#   지표 중 **저장소 안에 라벨 차원 사용 증거가 있는 것**만 넣었다(2026-11-05 검증).
+#     - redis_commands_total / redis_commands_duration_seconds_total 는
+#       prometheus/recording-rules-ha-canonical.yaml 에 dbha:…:max/:rate5m/
+#       :observed_at 녹음 규칙이 있고, dashboards/grafana-elasticache.json 이
+#       dbha:redis_commands_total:rate5m{cmd='get'} 형태로 cmd 라벨을 실제로 쓴다.
+#       → 이름·차원(cmd)·종류(counter)가 실측 근거로 확인된다.
+#
+#   [신선도 산출] redis_exporter 는 Prometheus 스크레이프 시점에 Redis INFO 를
+#   읽으므로 별도 collector 주기가 없다. job 'redis' 에는 per-job
+#   scrape_interval 선언이 없어 prometheus 차트 전역 기본(60s)이 적용된다.
+#   60s × 1.5 = 90s 를 max_age_seconds 로 둔다(= ha_canonical.yaml 생존 게이트
+#   90s 와 동일). custom-metrics/redis/*.yaml 의 tier(realtime/standard/deep)는
+#   Lua 스크립트 기반 redis_script_values 집합의 수집 등급이며, 아래 두 지표는
+#   그 Lua 경로가 아니라 E0 기본 수집 경로다.
+#
+#   [미수집·미검증 → 넣지 않음] 상세는
+#   resumption-20261105/sqlserver-redis/GAPS_ko.md.
+#     - redis_db_keys / redis_db_keys_expiring — 녹음 규칙은 있으나, 저장소 안에
+#       DB 차원 라벨 이름을 쓰는 질의가 없어(대시보드는 라벨 없이 집계값만 쓴다)
+#       preserve_labels 를 추정으로 적을 수 없다. 라벨 이름을 실측하기 전에는
+#       넣지 않는다.
+#     - redis_script_values{key=...} 계열 — key 라벨이 실제 Redis 키 이름을
+#       담을 수 있는 경로가 섞여 있어 라벨 프라이버시 위험이 있고, Lua 스크립트
+#       적재가 전제다. 라벨 차원 top-N 소비 대상이 아니다.
+#     - redis_key_size / redis_key_memory_usage_bytes — key 라벨이 사용자 키
+#       이름이다. 같은 이유로 제외한다.
+# ─────────────────────────────────────────────────────────────────────
+
+label_metrics:
+  commands_calls_per_sec_by_cmd:
+    query: rate(redis_commands_total{instance="{{instance}}"}[5m])
+    description: "명령별 초당 호출 수 — 어떤 명령이 호출량을 차지하는지"
+    unit: count/sec
+    metric_type: counter_rate
+    preserve_labels: [cmd]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 60
+    max_age_seconds: 90
+    source_definition: "prometheus-redis-exporter#redis_commands_total (canonical: dbha:redis_commands_total:rate5m)"
+
+  commands_duration_per_sec_by_cmd:
+    query: rate(redis_commands_duration_seconds_total{instance="{{instance}}"}[5m])
+    description: "명령별 초당 누적 실행 시간 — 호출량이 아니라 시간을 먹는 명령 식별"
+    unit: seconds/sec
+    metric_type: counter_rate
+    preserve_labels: [cmd]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 60
+    max_age_seconds: 90
+    source_definition: "prometheus-redis-exporter#redis_commands_duration_seconds_total (canonical: dbha:redis_commands_duration_seconds_total:rate5m)"

@@ -1,0 +1,150 @@
+# =============================================================================
+# [EXPORTER-HA 경고] 이 파일은 참조용(reference-only)이며 어떤 배포 스크립트도
+# kubectl apply 하지 않는다. 실제 배포 매니페스트는 deploy.sh 내부 히어독이
+# 생성한다. 아래 내용의 prometheus.io/* 어노테이션과 단일 replica 구성은
+# 현재 운영 계약(endpoints 기반 전용 job + replicas 2 + required anti-affinity)과
+# 일치하지 않는다. 수정할 경우 deploy.sh 를 수정해야 한다.
+# =============================================================================
+# =============================================================================
+# SQL Server (MSSQL) Exporter Deployment
+# SQL Server 익스포터 배포 매니페스트
+# -----------------------------------------------------------------------------
+# RDS SQL Server / 온프레미스 MSSQL 인스턴스의 메트릭을 수집하는 Prometheus 익스포터
+# deploy.sh에 의해 envsubst로 플레이스홀더가 치환됩니다.
+#
+# ⚠️ 중요 (IMPORTANT):
+# 프라이빗 서브넷에서 실행 시, 이 이미지는 반드시 ECR에 미러링해야 합니다.
+# DockerHub에 직접 접근이 불가능한 환경에서는 다음과 같이 ECR 이미지를 사용하세요:
+# image: ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/prometheus-mssql-exporter:v1.3.0
+# ECR 미러링 스크립트: scripts/mirror-to-ecr.sh 참조
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  # 배포 이름 - config.yaml의 exporter 이름으로 치환
+  name: ${EXPORTER_NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    app: ${EXPORTER_NAME}
+    component: database-exporter
+    exporter-type: sqlserver
+    managed-by: deploy-sh
+spec:
+  # 기본 1 replica, HA 모드에서는 2 replicas (deploy.sh가 조정)
+  replicas: ${REPLICAS:-1}
+  selector:
+    matchLabels:
+      app: ${EXPORTER_NAME}
+  # 롤링 업데이트 전략 - 무중단 배포 보장
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: ${EXPORTER_NAME}
+        component: database-exporter
+        exporter-type: sqlserver
+      annotations:
+        # Prometheus 자동 스크래핑 설정
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "4000"
+        prometheus.io/path: "/metrics"
+    spec:
+      # HA 모드: Pod Anti-Affinity로 동일 노드 배치 방지
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    - key: app
+                      operator: In
+                      values:
+                        - ${EXPORTER_NAME}
+                topologyKey: kubernetes.io/hostname
+      # 서비스 계정 (IRSA 사용 시 필요)
+      serviceAccountName: ${EXPORTER_NAME}
+      # 보안 컨텍스트 - 최소 권한 원칙
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        fsGroup: 65534
+      containers:
+        - name: mssql-exporter
+          # ⚠️ 프라이빗 서브넷: ECR 이미지로 교체 필요
+          # Private subnet에서는 DockerHub 접근 불가 → ECR 미러 사용
+          # image: ${ECR_REGISTRY}/prometheus-mssql-exporter:v1.3.0
+          image: awaragi/prometheus-mssql-exporter:v1.3.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: metrics
+              containerPort: 4000
+              protocol: TCP
+          env:
+            # SQL Server 호스트 주소 - Secret에서 주입
+            - name: SERVER
+              valueFrom:
+                secretKeyRef:
+                  name: ${EXPORTER_NAME}-secret
+                  key: SERVER
+            # SQL Server 포트 - Secret에서 주입
+            - name: PORT
+              valueFrom:
+                secretKeyRef:
+                  name: ${EXPORTER_NAME}-secret
+                  key: PORT
+            # SQL Server 사용자명 - Secret에서 주입
+            - name: USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: ${EXPORTER_NAME}-secret
+                  key: USERNAME
+            # SQL Server 비밀번호 - Secret에서 주입
+            - name: PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ${EXPORTER_NAME}-secret
+                  key: PASSWORD
+            # 대상 DB 엔드포인트 (참조용 환경변수)
+            - name: DB_ENDPOINT
+              value: "${DB_ENDPOINT}"
+            - name: DB_PORT
+              value: "${DB_PORT}"
+          # 리소스 요청/제한 - 모니터링 워크로드에 적합한 크기
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          # Liveness Probe - 컨테이너(프로세스) 생존만 확인.
+          # ⚠️ awaragi exporter는 /metrics에서 DB 조회를 수행하므로, liveness를 /metrics로 두면
+          #    SQL Server 장애 시 exporter가 5xx → liveness 실패 → CrashLoopBackOff에 빠져
+          #    DB 장애 조사 중 exporter까지 죽는 문제가 발생함.
+          #    liveness는 TCP 소켓(포트 open = 프로세스 생존)만 확인하고,
+          #    DB 연결 상태는 readiness(/metrics)로만 반영해 트래픽에서만 제외되도록 분리한다.
+          livenessProbe:
+            tcpSocket:
+              port: metrics
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          # Readiness Probe - DB 연결 포함 스크래핑 준비 확인 (DB 장애 시 트래픽에서 제외)
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+      # 종료 시 graceful shutdown 대기 시간
+      terminationGracePeriodSeconds: 30
+      dnsPolicy: ClusterFirst
+      restartPolicy: Always

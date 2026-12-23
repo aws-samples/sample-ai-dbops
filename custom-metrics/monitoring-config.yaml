@@ -1,0 +1,173 @@
+# =============================================================================
+# Tiered Custom Metrics — Master Configuration
+# 티어링 커스텀 메트릭 — 마스터 설정 파일
+# =============================================================================
+# 이 파일은 데이터베이스 Exporter의 티어링 모니터링 시스템을 정의합니다.
+#
+# 3단계 수집 주기 (사용자 조절 가능):
+#   - realtime (초 단위): 1 ~ 60 초
+#   - standard (분 단위): 1 ~ 60 분
+#   - deep     (시간 단위): 1 ~ 24 시간
+#
+# 각 tier의 interval 값만 바꾸면 deploy-custom-metrics.sh 가
+# 엔진별 Exporter 주기 메커니즘(hr/mr/lr, cache_seconds, min_interval,
+# scrapeinterval) + Prometheus scrape_interval 로 자동 변환/주입합니다.
+#
+# 사용법 / Usage:
+#   ./scripts/deploy-custom-metrics.sh apply
+#   ./scripts/deploy-custom-metrics.sh set-interval realtime 5     # 5초
+#   ./scripts/deploy-custom-metrics.sh set-interval standard 10    # 10분
+#   ./scripts/deploy-custom-metrics.sh set-interval deep 6         # 6시간
+#   ./scripts/deploy-custom-metrics.sh status
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Tier Definitions — 3단계 수집 주기
+# -----------------------------------------------------------------------------
+# interval  : 수집 주기 값 (단위는 unit 필드 참조)
+# unit      : seconds | minutes | hours
+# min / max : 허용 범위 (deploy 스크립트가 검증, 벗어나면 배포 거부)
+tiers:
+  realtime:
+    description: "Tier A - Lightweight counters, negligible DB load"
+    description_ko: "티어 A - 경량 카운터, DB 부하 무시 가능"
+    interval: 10          # 기본 10초 (1~60 초 범위에서 조절)
+    unit: seconds
+    min: 1
+    max: 60
+    configmap_suffix: "-realtime"
+    # MySQL collect class 매핑 (mysqld_exporter)
+    mysql_collect_class: hr        # high-resolution
+
+  standard:
+    description: "Tier B - Moderate queries, low DB load"
+    description_ko: "티어 B - 중간 쿼리, 낮은 DB 부하"
+    interval: 1           # 기본 1분 (1~60 분 범위에서 조절)
+    unit: minutes
+    min: 1
+    max: 60
+    configmap_suffix: "-standard"
+    mysql_collect_class: mr        # medium-resolution
+
+  deep:
+    description: "Tier C - Heavy analysis, medium DB load"
+    description_ko: "티어 C - 무거운 분석, 중간 DB 부하"
+    interval: 1           # 기본 1시간 (1~24 시간 범위에서 조절)
+    unit: hours
+    min: 1
+    max: 24
+    configmap_suffix: "-deep"
+    mysql_collect_class: lr        # low-resolution
+
+# -----------------------------------------------------------------------------
+# Grade Definitions — 등급별 tier 조합
+# -----------------------------------------------------------------------------
+grades:
+  gold:
+    description: "Full monitoring - all tiers (A+B+C)"
+    description_ko: "완전 모니터링 - 전체 티어 (A+B+C)"
+    tiers: [realtime, standard, deep]
+    label_value: "gold"
+  silver:
+    description: "Standard monitoring - realtime + standard (A+B)"
+    description_ko: "표준 모니터링 - 실시간 + 표준 (A+B)"
+    tiers: [realtime, standard]
+    label_value: "silver"
+  bronze:
+    description: "Basic monitoring - realtime only (A)"
+    description_ko: "기본 모니터링 - 실시간만 (A)"
+    tiers: [realtime]
+    label_value: "bronze"
+  none:
+    description: "Default exporter metrics only - no custom queries"
+    description_ko: "기본 Exporter 메트릭만 - tier 커스텀 쿼리 없음 (예외: sql_exporter 사용 엔진(MySQL·SQL Server)은 collector 1개 이상 필수라 realtime 최소 수집, PG 는 legacy 기본 쿼리 유지)"
+    tiers: []
+    label_value: "none"
+
+# -----------------------------------------------------------------------------
+# Instance Grade Assignment — 인스턴스 등급 할당 (glob 패턴, 첫 매칭 적용)
+# -----------------------------------------------------------------------------
+# 엔진별 주기 덮어쓰기(선택). engine_tiers.<engine>.<tier>: 정수(해당 tier 의 단위·범위 그대로).
+#   소비: dbops_intervals(render/seconds/prom --engine) · render-tier-intervals.py · deploy-custom-metrics.sh
+#   지원 엔진: mysql(sql_exporter min_interval) / postgresql(cache_seconds) / sqlserver(min_interval) / oracle(scrapeinterval)
+#   redis 는 SQL 주기 필드가 없어 지원하지 않는다. 비우면 위 tiers 공통 주기를 쓴다.
+engine_tiers: {}
+
+instances:
+  - pattern: "prod-*"
+    grade: gold
+  - pattern: "*-production-*"
+    grade: gold
+  - pattern: "prd-*"
+    grade: gold
+  - pattern: "stg-*"
+    grade: silver
+  - pattern: "*-staging-*"
+    grade: silver
+  - pattern: "staging-*"
+    grade: silver
+  - pattern: "dev-*"
+    grade: bronze
+  - pattern: "*-dev-*"
+    grade: bronze
+  - pattern: "test-*"
+    grade: bronze
+  - pattern: "*"
+    grade: none
+
+# -----------------------------------------------------------------------------
+# AWS Tag Mapping — 태그 기반 등급 자동 할당 (패턴보다 우선)
+# -----------------------------------------------------------------------------
+tag_mapping:
+  tag_key: "monitoring:grade"
+  values:
+    gold: gold
+    silver: silver
+    bronze: bronze
+    none: none
+    full: gold
+    standard: silver
+    basic: bronze
+  fallback_tag_key: "Environment"
+  fallback_values:
+    production: gold
+    prod: gold
+    staging: silver
+    stg: silver
+    development: bronze
+    dev: bronze
+
+# -----------------------------------------------------------------------------
+# Deployment Configuration — 배포 설정
+# -----------------------------------------------------------------------------
+deployment:
+  namespace: "observability"   # A8: WORKSHOP deploy-all.sh(observability)와 통일
+  canary_count: 1
+  canary_wait: 300
+  max_unavailable: 1
+  health_check:
+    endpoint: "/metrics"
+    timeout: 10
+    success_threshold: 3
+  configmap_prefix: "custom-queries"
+  labels:
+    managed-by: "deploy-custom-metrics"
+    component: "tiered-monitoring"
+    version: "2.0"
+  # Exporter 컨테이너 내부 마운트 경로 (tier별 하위 디렉토리로 마운트됨)
+  mount_paths:
+    mysql: "/etc/mysql-exporter/custom-queries"
+    postgresql: "/etc/postgres-exporter/custom-queries"
+    sqlserver: "/etc/sqlserver-exporter/custom-queries"
+    oracle: "/etc/oracle-exporter/custom-queries"
+    redis: "/etc/redis-exporter/custom-queries"
+
+# 중앙 관리 콘솔의 일일 수집 정책. 활성화는 검증된 별도 수집 런타임 필요.
+daily:
+  enabled: false
+  time: 03:00
+  timezone: Asia/Seoul
+  image: ''
+  starting_deadline_seconds: 300
+  active_deadline_seconds: 180
+  targets: []

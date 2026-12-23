@@ -1,0 +1,250 @@
+# ─────────────────────────────────────────────────────────────────────
+# MySQL PromQL Queries
+# ─────────────────────────────────────────────────────────────────────
+#
+# mysqld_exporter 기반 메트릭 쿼리 정의.
+# {{instance}} 플레이스홀더는 런타임에 인스턴스 식별자로 치환됩니다.
+# ─────────────────────────────────────────────────────────────────────
+
+metrics:
+
+  # ─── 커스텀 심층 (sql_exporter 사이드카, AUDIT C01) ───────────────
+  #   수집 경로: mysql-sqlexporter-<db>:9399 · instance 라벨 = DB 이름
+  custom_lock_wait_count:
+    query: |
+      max(mysql_rt_innodb_lock_waits_lock_wait_count{instance="{{instance}}"})
+    description: "현재 InnoDB 행 잠금 대기 건수 (data_lock_waits)"
+    unit: count
+    threshold: 5
+
+  custom_lock_max_wait_seconds:
+    query: |
+      max(mysql_rt_innodb_lock_waits_max_wait_seconds{instance="{{instance}}"})
+    description: "가장 오래 기다린 잠금 대기 시간"
+    unit: seconds
+    threshold: 30
+
+  custom_history_list_length:
+    query: |
+      max(mysql_std_innodb_undo_history_history_length{instance="{{instance}}"})
+    description: "Undo History List Length (purge 지연)"
+    unit: count
+    threshold: 1000000
+
+  custom_long_running_trx_seconds:
+    query: |
+      max(mysql_std_long_running_transactions_max_duration_seconds{instance="{{instance}}"})
+    description: "가장 오래 열린 트랜잭션 시간"
+    unit: seconds
+    threshold: 600
+
+  custom_readview_holder_age_seconds:
+    query: |
+      max(mysql_std_readview_holder_trx_age_seconds{instance="{{instance}}"})
+    description: "ReadView 를 잡고 있는 가장 오래된 트랜잭션 (HLL 원인 후보)"
+    unit: seconds
+    threshold: 600
+
+  # ─── InnoDB Buffer Pool ─────────────────────────────────────────
+
+  # AUDIT M05: 아래 innodb_buffer_pool_hit_ratio 는 서버 기동 이후 누적(lifetime) 비율 → 최근 악화를 희석함.
+  #   최근 변화 판단에는 innodb_buffer_pool_hit_ratio_5m 을 사용한다.
+  innodb_buffer_pool_hit_ratio_5m:
+    query: |
+      (1 - rate(mysql_global_status_innodb_buffer_pool_reads{instance="{{instance}}"}[5m])
+           / clamp_min(rate(mysql_global_status_innodb_buffer_pool_read_requests{instance="{{instance}}"}[5m]), 1))
+      * 100
+    description: "InnoDB Buffer Pool 히트율 — 최근 5분 (%)"
+    unit: percent
+    threshold: 95.0
+    direction: below
+
+  innodb_buffer_pool_hit_ratio:
+    query: |
+      (1 - mysql_global_status_innodb_buffer_pool_reads{instance="{{instance}}"}
+           / mysql_global_status_innodb_buffer_pool_read_requests{instance="{{instance}}"})
+      * 100
+    description: "InnoDB Buffer Pool 히트율 (%)"
+    unit: percent
+    threshold: 95.0
+    direction: lower_is_worse
+
+  innodb_buffer_pool_utilization:
+    query: |
+      mysql_global_status_innodb_buffer_pool_pages_data{instance="{{instance}}"}
+      / mysql_global_status_innodb_buffer_pool_pages_total{instance="{{instance}}"}
+      * 100
+    description: "Buffer Pool 사용률 (%)"
+    unit: percent
+    threshold: 95.0
+
+  innodb_buffer_pool_pages_dirty:
+    query: |
+      mysql_global_status_innodb_buffer_pool_pages_dirty{instance="{{instance}}"}
+    description: "Dirty page 수"
+    unit: count
+    threshold: 10000
+
+  innodb_buffer_pool_pages_dirty_ratio:
+    query: |
+      mysql_global_status_innodb_buffer_pool_pages_dirty{instance="{{instance}}"}
+      / mysql_global_status_innodb_buffer_pool_pages_total{instance="{{instance}}"}
+      * 100
+    description: "Dirty page 비율 (%)"
+    unit: percent
+    threshold: 50.0
+
+  # ─── Threads ────────────────────────────────────────────────────
+
+  threads_running:
+    query: |
+      mysql_global_status_threads_running{instance="{{instance}}"}
+    description: "현재 실행 중인 스레드 수"
+    unit: count
+    threshold: 30
+
+  threads_connected:
+    query: |
+      mysql_global_status_threads_connected{instance="{{instance}}"}
+    description: "현재 연결된 스레드 수"
+    unit: count
+    threshold: 300
+
+  threads_created_rate:
+    query: |
+      rate(mysql_global_status_threads_created{instance="{{instance}}"}[5m])
+    description: "초당 생성된 스레드 수 (thread cache miss)"
+    unit: count/sec
+    threshold: 10.0
+
+  # ─── Lock Waits ────────────────────────────────────────────────
+
+  innodb_row_lock_waits:
+    query: |
+      rate(mysql_global_status_innodb_row_lock_waits{instance="{{instance}}"}[5m])
+    description: "초당 InnoDB row lock 대기 횟수"
+    unit: count/sec
+    threshold: 10.0
+
+  innodb_row_lock_time_avg:
+    query: |
+      mysql_global_status_innodb_row_lock_time_avg{instance="{{instance}}"}
+    description: "InnoDB row lock 평균 대기 시간 (ms)"
+    unit: milliseconds
+    threshold: 500
+
+  innodb_row_lock_current_waits:
+    query: |
+      mysql_global_status_innodb_row_lock_current_waits{instance="{{instance}}"}
+    description: "현재 대기 중인 row lock 수"
+    unit: count
+    threshold: 5
+
+  # ─── Queries & Throughput ──────────────────────────────────────
+
+  queries_rate:
+    query: |
+      rate(mysql_global_status_queries{instance="{{instance}}"}[5m])
+    description: "초당 쿼리 처리량"
+    unit: count/sec
+
+  slow_queries_rate:
+    query: |
+      rate(mysql_global_status_slow_queries{instance="{{instance}}"}[5m])
+    description: "초당 슬로우 쿼리 발생률"
+    unit: count/sec
+    threshold: 1.0
+
+  questions_rate:
+    query: |
+      rate(mysql_global_status_questions{instance="{{instance}}"}[5m])
+    description: "초당 클라이언트 요청 수"
+    unit: count/sec
+
+  # ─── Replication ────────────────────────────────────────────────
+
+  replication_lag_seconds:
+    # mysqld_exporter v0.15+ 에서 mysql_slave_status_* 는 deprecated → mysql_replica_status_*.
+    # v0.17 완전 제거 예정이므로 or로 구/신 메트릭을 모두 지원한다.
+    query: |
+      mysql_slave_status_seconds_behind_master{instance="{{instance}}"}
+      or mysql_replica_status_seconds_behind_source{instance="{{instance}}"}
+    description: "Replica 지연 시간 (초)"
+    unit: seconds
+    threshold: 5.0
+
+  replication_io_running:
+    query: |
+      mysql_slave_status_slave_io_running{instance="{{instance}}"}
+      or mysql_replica_status_replica_io_running{instance="{{instance}}"}
+    description: "Replication IO 스레드 상태 (1=Running)"
+    unit: boolean
+
+  replication_sql_running:
+    query: |
+      mysql_slave_status_slave_sql_running{instance="{{instance}}"}
+      or mysql_replica_status_replica_sql_running{instance="{{instance}}"}
+    description: "Replication SQL 스레드 상태 (1=Running)"
+    unit: boolean
+
+  # ─── InnoDB I/O ────────────────────────────────────────────────
+
+  innodb_data_reads_rate:
+    query: |
+      rate(mysql_global_status_innodb_data_reads{instance="{{instance}}"}[5m])
+    description: "InnoDB 데이터 읽기 (초당)"
+    unit: count/sec
+
+  innodb_data_writes_rate:
+    query: |
+      rate(mysql_global_status_innodb_data_writes{instance="{{instance}}"}[5m])
+    description: "InnoDB 데이터 쓰기 (초당)"
+    unit: count/sec
+
+  innodb_log_writes_rate:
+    query: |
+      rate(mysql_global_status_innodb_log_writes{instance="{{instance}}"}[5m])
+    description: "InnoDB 로그 쓰기 (초당)"
+    unit: count/sec
+
+  # ─── Table & Temp Tables ───────────────────────────────────────
+
+  tmp_disk_tables_rate:
+    query: |
+      rate(mysql_global_status_created_tmp_disk_tables{instance="{{instance}}"}[5m])
+    description: "디스크 임시 테이블 생성률 (초당)"
+    unit: count/sec
+    threshold: 5.0
+
+  table_open_cache_misses:
+    query: |
+      rate(mysql_global_status_table_open_cache_misses{instance="{{instance}}"}[5m])
+    description: "table_open_cache 미스율 (초당)"
+    unit: count/sec
+    threshold: 5.0
+
+# ─── Range Query 템플릿 ──────────────────────────────────────────
+
+range_queries:
+  buffer_pool_hit_trend:
+    query: |
+      (1 - mysql_global_status_innodb_buffer_pool_reads{instance="{{instance}}"}
+           / mysql_global_status_innodb_buffer_pool_read_requests{instance="{{instance}}"})
+      * 100
+    description: "Buffer Pool 히트율 추이"
+    default_range: 6h
+    default_step: 300s
+
+  threads_running_trend:
+    query: |
+      mysql_global_status_threads_running{instance="{{instance}}"}
+    description: "실행 스레드 추이"
+    default_range: 1h
+    default_step: 60s
+
+  lock_waits_trend:
+    query: |
+      rate(mysql_global_status_innodb_row_lock_waits{instance="{{instance}}"}[5m])
+    description: "Lock 대기 추이"
+    default_range: 6h
+    default_step: 300s

@@ -1,0 +1,388 @@
+# ─────────────────────────────────────────────────────────────────────
+# PostgreSQL PromQL Queries
+# ─────────────────────────────────────────────────────────────────────
+#
+# postgres_exporter 기반 메트릭 쿼리 정의.
+# {{instance}} 플레이스홀더는 런타임에 인스턴스 식별자로 치환됩니다.
+# ─────────────────────────────────────────────────────────────────────
+
+metrics:
+  # ─── Cache & Buffer ──────────────────────────────────────────────
+
+  # AUDIT M05: 아래 cache_hit_ratio 는 통계 리셋 이후 누적(lifetime) 비율. 최근 변화는 cache_hit_ratio_5m 사용.
+  cache_hit_ratio_5m:
+    query: |
+      sum(rate(pg_stat_database_blks_hit{instance="{{instance}}"}[5m]))
+      / clamp_min(sum(rate(pg_stat_database_blks_hit{instance="{{instance}}"}[5m]))
+                + sum(rate(pg_stat_database_blks_read{instance="{{instance}}"}[5m])), 1) * 100
+    description: "Buffer cache 히트율 — 최근 5분, 전체 DB 합산 (%)"
+    unit: percent
+    threshold: 95.0
+    direction: below
+
+  cache_hit_ratio:
+    query: |
+      sum(pg_stat_database_blks_hit{instance="{{instance}}"})
+      / (sum(pg_stat_database_blks_hit{instance="{{instance}}"})
+         + sum(pg_stat_database_blks_read{instance="{{instance}}"}) > 0)
+      * 100
+    description: "버퍼 캐시 히트율 (%)"
+    unit: percent
+    threshold: 95.0
+    direction: lower_is_worse
+
+  shared_buffers_usage:
+    query: |
+      pg_settings_shared_buffers_bytes{instance="{{instance}}"}
+    description: "shared_buffers 설정값 (bytes)"
+    unit: bytes
+
+  # ─── Dead Tuples & Bloat ────────────────────────────────────────
+
+  dead_tuples_total:
+    query: |
+      sum(pg_stat_user_tables_n_dead_tup{instance="{{instance}}"})
+    description: "전체 테이블의 dead tuple 합계"
+    unit: count
+    threshold: 1000000
+
+  dead_tuples_ratio:
+    query: |
+      sum(pg_stat_user_tables_n_dead_tup{instance="{{instance}}"})
+      / (sum(pg_stat_user_tables_n_live_tup{instance="{{instance}}"}) + 1)
+      * 100
+    description: "dead tuple 비율 (%)"
+    unit: percent
+    threshold: 10.0
+
+  # ─── Sequential Scans ───────────────────────────────────────────
+
+  seq_scan_rate:
+    query: |
+      sum(rate(pg_stat_user_tables_seq_scan{instance="{{instance}}"}[5m]))
+    description: "Sequential scan 초당 발생률"
+    unit: count/sec
+    threshold: 100.0
+
+  seq_scan_rows_rate:
+    query: |
+      sum(rate(pg_stat_user_tables_seq_tup_read{instance="{{instance}}"}[5m]))
+    description: "Seq scan으로 읽힌 행 수 (초당)"
+    unit: count/sec
+    threshold: 100000.0
+
+  # ─── Transactions ────────────────────────────────────────────────
+
+  xid_age:
+    query: |
+      pg_database_xid_age{instance="{{instance}}"}
+    description: "트랜잭션 ID 나이 (XID wraparound 위험)"
+    unit: count
+    threshold: 500000000
+
+  committed_transactions_rate:
+    query: |
+      rate(pg_stat_database_xact_commit{instance="{{instance}}"}[5m])
+    description: "초당 커밋된 트랜잭션 수"
+    unit: count/sec
+
+  rollback_rate:
+    query: |
+      rate(pg_stat_database_xact_rollback{instance="{{instance}}"}[5m])
+    description: "초당 롤백된 트랜잭션 수"
+    unit: count/sec
+    threshold: 10.0
+
+  # ─── Locks ───────────────────────────────────────────────────────
+
+  locks_count:
+    query: |
+      sum(pg_locks_count{instance="{{instance}}", mode=~".*Exclusive.*"})
+    description: "Exclusive 잠금 수"
+    unit: count
+    threshold: 10
+
+  locks_waiting:
+    # 기본 postgres_exporter locks 컬렉터는 granted 구분이 없어 granted="f" 는 항구 NO_DATA.
+    # 커스텀 쿼리(custom-metrics/postgresql/standard.yaml: pg_std_lock_counts)의 waiting_count 사용.
+    query: |
+      sum(pg_std_lock_counts_waiting_count{instance="{{instance}}"})
+    description: "대기 중인 잠금 수"
+    unit: count
+    threshold: 5
+
+  # ─── WAL ─────────────────────────────────────────────────────────
+
+  wal_size_bytes:
+    # postgres_exporter 표준 메트릭명은 pg_wal_directory_size_bytes (pg_wal_directory_size_bytes는 미존재→no data)
+    query: |
+      pg_wal_directory_size_bytes{instance="{{instance}}"}
+    description: "WAL 디렉토리 크기"
+    unit: bytes
+    threshold: 5368709120  # 5 GB
+
+  wal_write_rate:
+    query: |
+      rate(pg_stat_wal_wal_bytes{instance="{{instance}}"}[5m])
+    description: "WAL 쓰기 속도 (bytes/sec)"
+    unit: bytes/sec
+
+  # ─── Replication ────────────────────────────────────────────────
+
+  replication_lag_seconds:
+    query: |
+      pg_stat_replication_replay_lag_seconds{instance="{{instance}}"}
+    description: "복제 지연 시간 (초)"
+    unit: seconds
+    threshold: 5.0
+
+  replication_lag_bytes:
+    query: |
+      pg_stat_replication_pg_wal_lsn_diff{instance="{{instance}}"}
+    description: "복제 지연 (bytes)"
+    unit: bytes
+    threshold: 104857600  # 100 MB
+
+  # ─── Connections ────────────────────────────────────────────────
+
+  active_connections:
+    query: |
+      sum(pg_stat_activity_count{instance="{{instance}}", state="active"})
+    description: "현재 active 연결 수"
+    unit: count
+    threshold: 100
+
+  idle_in_transaction:
+    query: |
+      sum(pg_stat_activity_count{instance="{{instance}}", state="idle in transaction"})
+    description: "idle in transaction 상태 연결 수"
+    unit: count
+    threshold: 10
+
+  # ─── Autovacuum ─────────────────────────────────────────────────
+
+  autovacuum_running:
+    # pg_stat_activity 세션 쿼리는 backend_type='client backend' 라 autovacuum 워커를 구조적으로 제외 → NO_DATA.
+    # 커스텀 쿼리(pg_std_autovacuum_worker_queue)의 active_workers 사용.
+    query: |
+      pg_std_autovacuum_worker_queue_active_workers{instance="{{instance}}"}
+    description: "현재 실행 중인 autovacuum 워커 수"
+    unit: count
+
+  tables_needing_vacuum:
+    query: |
+      count(pg_stat_user_tables_n_dead_tup{instance="{{instance}}"} > 10000)
+    description: "VACUUM이 필요한 테이블 수 (dead > 10K)"
+    unit: count
+    threshold: 5
+
+# ─────────────────────────────────────────────────────────────────────
+# label_metrics — 라벨 보존 bounded top-N 소비 경로(get_engine_label_metrics)
+# ─────────────────────────────────────────────────────────────────────
+#
+#   단일값 계약(metrics:)으로는 표현할 수 없는 **라벨 차원** 지표를 AI 가 읽는
+#   유일한 경로다. 허용목록 전용이며 호출자는 질의를 쓰지 못한다(키만 고른다).
+#   core/extended(metrics:) 집합과 기본 동작은 바뀌지 않는다.
+#
+#   계약
+#     - query 는 이 파일에만 있다. 자유 PromQL·사용자 입력 식 금지.
+#     - 반환 라벨은 아래 preserve_labels + HA 신원 라벨로 제한한다(그 외 폐기).
+#     - top_n 은 1..max_top_n, 미지정 시 default_top_n. 하드 상한은 코드 상수.
+#     - HA 레플리카 중복은 to_canonical 로 먼저 접고(max), 그 뒤 topk 한다.
+#     - NaN/Inf 는 값으로 쓰지 않는다(0 으로 채우지 않음).
+#     - 신선도는 원본 소스 시각으로 보고 max_age_seconds 를 넘으면 STALE.
+#       max_age_seconds = max(주기×3, HA 규약 기본창 90s) — 10s realtime 은 90 이다.
+#     - 반환 계열 수가 상한에 닿으면 truncated=true 로 알린다(조용히 자르지 않음).
+#
+#   아래 12 개는 custom-metrics/postgresql/ 의 standard.yaml·realtime.yaml·deep.yaml
+#   실제 수집 정의와 이름·usage(LABEL/GAUGE/COUNTER)·라벨을 대조해 넣었다(2026-11-05).
+#
+#   [미수집 → 넣지 않음] residual 판의 conn_* extended 23 개(PG-EXT-001)는 수집기
+#   pg_std_connection_distribution 자체가 stage 에 없어 전량 제외한다. 선언만 두면
+#   항구 NO_DATA 를 '정상' 으로 읽을 위험이 있다. 수집기 추가가 선행돼야 하며 그
+#   변경은 이 파일 범위 밖이다.
+# ─────────────────────────────────────────────────────────────────────
+
+label_metrics:
+  active_sessions_by_wait_event:
+    query: pg_rt_active_sessions_by_wait_session_count{instance="{{instance}}"}
+    description: "대기 타입·이벤트별 활성 세션 수 — 어떤 대기에 세션이 몰렸는지"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [wait_event_type, wait_event]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 10
+    max_age_seconds: 90
+    source_definition: custom-metrics/postgresql/realtime.yaml#pg_rt_active_sessions_by_wait_session_count
+
+  top_sql_by_avg_time:
+    query: pg_std_top_sql_by_time_avg_time_seconds{instance="{{instance}}"}
+    description: "실행당 평균 시간 상위 queryid — 문장 식별자 보존(전문 아님)"
+    unit: seconds
+    metric_type: gauge
+    preserve_labels: [queryid, database]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/postgresql/standard.yaml#pg_std_top_sql_by_time_avg_time_seconds
+
+  top_sql_by_total_time:
+    query: rate(pg_std_top_sql_by_time_total_time_seconds{instance="{{instance}}"}[5m])
+    description: "총 실행 시간 증가율 상위 queryid — 전체 부하 점유 기준"
+    unit: seconds/sec
+    metric_type: counter_rate
+    preserve_labels: [queryid, database]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/postgresql/standard.yaml#pg_std_top_sql_by_time_total_time_seconds
+
+  temp_blocks_written_by_query:
+    query: rate(pg_std_top_sql_by_time_temp_blks_written{instance="{{instance}}"}[5m])
+    description: "임시 블록 쓰기 증가율 상위 queryid — work_mem 부족 유발 문장 식별"
+    unit: blocks/sec
+    metric_type: counter_rate
+    preserve_labels: [queryid, database]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/postgresql/standard.yaml#pg_std_top_sql_by_time_temp_blks_written
+
+  lock_counts_by_mode:
+    query: pg_std_lock_counts_waiting_count{instance="{{instance}}"}
+    description: "락 모드·타입별 대기 건수 — 어떤 락에서 막혔는지 분별"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [lock_mode, lock_type]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/postgresql/standard.yaml#pg_std_lock_counts_waiting_count
+
+  lock_max_wait_seconds_by_mode:
+    query: pg_std_lock_counts_max_wait_seconds{instance="{{instance}}"}
+    description: "락 모드·타입별 최장 대기(초) — 대기 건수와 지속시간을 함께 본다"
+    unit: seconds
+    metric_type: gauge
+    preserve_labels: [lock_mode, lock_type]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/postgresql/standard.yaml#pg_std_lock_counts_max_wait_seconds
+
+  replication_replay_lag_seconds:
+    query: pg_std_replication_status_replay_lag_seconds{instance="{{instance}}"}
+    description: "스탠바이별 replay 지연(초) — application_name/state 로 식별하고 client_addr(네트워크 주소)는 반환하지 않는다"
+    unit: seconds
+    metric_type: gauge
+    preserve_labels: [application_name, state]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/postgresql/standard.yaml#pg_std_replication_status_replay_lag_seconds
+
+  table_dead_tuples:
+    query: pg_deep_table_bloat_dead_tuples{instance="{{instance}}"}
+    description: "테이블별 데드 튜플 상위 — vacuum 대상 테이블 식별(deep=gold 등급)"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [schema_name, table_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/postgresql/deep.yaml#pg_deep_table_bloat_dead_tuples
+
+  table_bloat_pct:
+    query: pg_deep_table_bloat_bloat_pct{instance="{{instance}}"}
+    description: "테이블별 추정 bloat 비율 상위 — 크기 대비 낭비 식별(deep=gold 등급)"
+    unit: percent
+    metric_type: gauge
+    preserve_labels: [schema_name, table_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/postgresql/deep.yaml#pg_deep_table_bloat_bloat_pct
+
+  table_xid_wraparound_usage_pct:
+    query: pg_deep_table_xid_age_wraparound_usage_pct{instance="{{instance}}"}
+    description: "테이블별 wraparound 한계 소진률 상위 — 어느 테이블이 먼저 한계에 닿는지(deep=gold 등급)"
+    unit: percent
+    metric_type: gauge
+    preserve_labels: [schema_name, table_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/postgresql/deep.yaml#pg_deep_table_xid_age_wraparound_usage_pct
+
+  unused_index_size_bytes:
+    query: pg_deep_unused_indexes_index_size_bytes{instance="{{instance}}"}
+    description: "스캔되지 않는 인덱스 크기 상위 — 제거 후보 식별(deep=gold 등급)"
+    unit: bytes
+    metric_type: gauge
+    preserve_labels: [schema_name, table_name, index_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/postgresql/deep.yaml#pg_deep_unused_indexes_index_size_bytes
+
+  seq_scan_rows_read:
+    query: rate(pg_std_table_scan_stats_seq_tup_read{instance="{{instance}}"}[5m])
+    description: "순차 스캔으로 읽은 행 증가율 상위 테이블 — 인덱스 부재 영향 식별"
+    unit: rows/sec
+    metric_type: counter_rate
+    preserve_labels: [schema_name, table_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/postgresql/standard.yaml#pg_std_table_scan_stats_seq_tup_read
+
+# ─── Range Query 템플릿 (시계열 조회용) ─────────────────────────────
+
+range_queries:
+  cpu_trend:
+    query: |
+      pg_process_cpu_seconds_total{instance="{{instance}}"}
+    description: "CPU 사용 추이"
+    default_range: 1h
+    default_step: 60s
+
+  cache_hit_trend:
+    query: |
+      pg_stat_database_blks_hit{instance="{{instance}}"}
+      / (pg_stat_database_blks_hit{instance="{{instance}}"}
+         + pg_stat_database_blks_read{instance="{{instance}}"})
+      * 100
+    description: "캐시 히트율 추이"
+    default_range: 6h
+    default_step: 300s
+
+  dead_tuples_trend:
+    query: |
+      sum(pg_stat_user_tables_n_dead_tup{instance="{{instance}}"})
+    description: "Dead tuple 증가 추이"
+    default_range: 24h
+    default_step: 600s

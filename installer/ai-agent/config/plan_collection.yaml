@@ -1,0 +1,206 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Execution Plan Collection & Change Detection
+#
+# Exporter (Tier C)에서 Top N 쿼리의 실행계획을 주기적으로 수집하고,
+# Plan 변경을 감지합니다.
+#
+# - EXPLAIN (plan only) 사용 — 실제 실행 안 함, 예상 실행계획만 추출
+# - Plan fingerprint(MD5 hash)로 변경 감지
+# - 변경 시 이벤트 발생 → AI Agent가 plan regression 분석 가능
+# ─────────────────────────────────────────────────────────────────────────────
+
+plan_collection:
+  enabled: true
+  collection_interval: "3600s"  # Tier C 주기 (1시간)
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Top N 설정 (사용자가 조정 가능)
+  # ─────────────────────────────────────────────────────────────────────────
+  top_n: 10  # 상위 몇 개 쿼리의 실행계획을 수집할지 (기본 10)
+  # 조정 예:
+  #   top_n: 5   → 부하 최소화 (작은 인스턴스)
+  #   top_n: 20  → 더 넓은 커버리지 (대형 인스턴스)
+  #   top_n: 50  → 종합 분석용 (야간/비영업시간에만 권장)
+
+  # 정렬 기준 (Top N 선정 기준)
+  sort_by: "total_exec_time"
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # DB 부하 최소화 전략
+  # ─────────────────────────────────────────────────────────────────────────
+  low_impact_strategy:
+    # 1. Primary(Writer)에서 실행 — 최소 부하로
+    #    - Aurora뿐 아니라 일반 MySQL/PostgreSQL(standalone) 환경도 지원해야 하므로
+    #      Reader/Replica가 없는 환경을 기본으로 설계
+    #    - Primary에서 EXPLAIN (plan only)을 실행하되, 아래 2~7번 전략으로 부하 최소화
+    #    - EXPLAIN (plan only)은 실제 쿼리를 실행하지 않으므로 부하가 매우 낮음
+    #      (Planner cost estimation만 수행, Executor 미실행, I/O 없음)
+    target_endpoint: "primary"  # "primary" (기본) | "reader" (Aurora/Replica 있는 경우)
+    # Aurora 환경에서 Reader로 변경하고 싶으면:
+    #   target_endpoint: "reader"
+    # 일반 MySQL/PostgreSQL (standalone, Reader 없음):
+    #   target_endpoint: "primary" (기본값 그대로 사용)
+
+    # 2. EXPLAIN만 사용 (ANALYZE 금지)
+    #    - EXPLAIN: 실행계획만 생성, 데이터 접근 없음, 즉시 반환
+    #    - EXPLAIN ANALYZE: 실제 쿼리 실행 → 절대 사용 금지
+    explain_mode: "plan_only"  # "plan_only" (EXPLAIN) — ANALYZE 사용 안 함
+
+    # 3. statement_timeout 강제 (혹시 모를 hang 방지)
+    statement_timeout: "3s"  # 3초 내 미완료 시 cancel
+
+    # 4. 수집 시간대 제한 (선택)
+    time_window:
+      enabled: false  # true면 특정 시간대에만 수집
+      allowed_hours: [2, 3, 4, 5]  # UTC 기준 (KST 11~14시 등 비피크)
+      # false면 Tier C 주기(1시간)에 관계없이 상시 수집
+
+    # 5. 동시 실행 제한
+    max_concurrent_explains: 1  # 동시에 1개만 EXPLAIN 실행
+    inter_query_delay_ms: 100   # 쿼리 간 100ms 대기 (burst 방지)
+
+    # 6. 파라미터 대체 시 실제 데이터 접근 방지
+    #    - NULL 대체: 테이블 데이터 읽지 않고 plan 구조만 확인
+    #    - Planner cost 추정만 수행 (executor 실행 안 함)
+    parameter_substitution: "null_cast"
+    # "null_cast": $1 → NULL::integer 등 (데이터 접근 없음)
+    # "constant": $1 → 1, 'x' 등 상수 (minimal 접근)
+
+    # 7. 네트워크 부하 최소화
+    #    - EXPLAIN FORMAT JSON은 크기가 큼 → TEXT 사용
+    #    - fingerprint용이므로 TEXT로 충분
+    explain_format: "text"  # "text" | "json"
+    # text: 가볍고 fingerprint 비교에 충분
+    # json: 구조적 파싱 가능하지만 결과 크기 2~5배
+
+  # (R2) sort_by 중복 정의 제거 — 위(top_n 아래) 1회만 사용
+  # 옵션:
+  #   - "total_exec_time": 총 실행시간 기준 (기본, 가장 무거운 쿼리)
+  #   - "mean_exec_time": 평균 실행시간 기준 (느린 개별 쿼리)
+  #   - "calls": 호출 빈도 기준 (가장 자주 실행되는 쿼리)
+  #   - "rows": 반환/처리 행 수 기준
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Plan Change Detection (실행계획 변경 감지)
+  # ─────────────────────────────────────────────────────────────────────────
+  change_detection:
+    enabled: true
+    # 변경 감지 방법: plan text의 MD5 hash를 비교
+    fingerprint_method: "md5"
+
+    # 변경 시 동작
+    on_change:
+      - "log"           # CloudWatch Logs에 기록
+      - "metric"        # Prometheus metric push (plan_change_count)
+      - "alert"         # SNS 알림 (선택)
+      - "store_history" # 이전 plan과 새 plan 모두 저장 (비교용)
+
+    # Alert 조건 (모든 변경이 아닌 regression만 알림)
+    alert_conditions:
+      # plan 변경 + estimated cost 증가 시에만 alert
+      cost_increase_threshold: 2.0  # 2배 이상 cost 증가 시 alert
+      # rows 추정치 급변 시
+      rows_estimate_change_ratio: 10.0  # 10배 이상 차이나면 alert
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # 저장소 설정
+  # ─────────────────────────────────────────────────────────────────────────
+  storage:
+    # Plan 텍스트는 Prometheus에 저장하기 부적합 (long text)
+    # → 별도 저장소 사용
+    type: "dynamodb"  # "dynamodb" | "s3" | "local_file"
+    # DynamoDB:
+    dynamodb_table: "aiops-query-plans"
+    # S3:
+    s3_bucket: "aiops-query-plans-{account_id}"
+    s3_prefix: "plans/{cluster_id}/"
+    # Local (개발용):
+    local_path: "/tmp/aiops-plans/"
+
+    # 보존 기간
+    retention_days: 90  # 90일간 plan 이력 보존
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PostgreSQL 전용 설정
+# ─────────────────────────────────────────────────────────────────────────────
+postgresql:
+  explain_command: "EXPLAIN (FORMAT JSON, COSTS ON)"
+  # FORMAT JSON → 구조화된 파싱 가능
+  # COSTS ON → estimated cost 포함 (변경 감지에 활용)
+  # ANALYZE 없음 → 실제 실행 안 함
+
+  # pg_stat_statements에서 query 컬럼은 파라미터화됨 ($1, $2...)
+  # 해결 방법:
+  parameter_handling: "generic_plan"
+  # 옵션:
+  #   - "generic_plan": 파라미터를 NULL로 대체하여 generic plan 생성
+  #     → EXPLAIN SELECT * FROM t WHERE id = NULL::int
+  #     → 정확하지 않을 수 있으나 plan 구조(Seq Scan vs Index Scan) 파악 가능
+  #   - "sample_values": pg_stat_statements의 대표 예제값 사용 (PG16+)
+  #   - "histogram_median": pg_stats에서 컬럼 중간값 추출하여 사용
+
+  # EXPLAIN 실행 시 설정
+  session_settings:
+    statement_timeout: "5s"   # 5초 내 완료 안 되면 cancel
+    plan_cache_mode: "force_generic_plan"  # generic plan 강제
+
+# ─────────────────────────────────────────────────────────────────────────────
+# MySQL 전용 설정
+# ─────────────────────────────────────────────────────────────────────────────
+mysql:
+  explain_command: "EXPLAIN FORMAT=TREE"
+  # FORMAT=TREE → 구조적 plan (Iterator 기반)
+  # 실제 실행 안 함
+
+  # performance_schema.events_statements_summary_by_digest의
+  # DIGEST_TEXT는 파라미터화됨 (?)
+  # 해결 방법:
+  parameter_handling: "generic_plan"
+  # 옵션:
+  #   - "generic_plan": ? 를 적절한 더미값으로 대체
+  #     → 문자열: 'x', 숫자: 1, 날짜: '2026-01-01'
+  #   - "sample_from_schema": information_schema에서 컬럼 타입 확인 후 값 생성
+
+  # EXPLAIN 실행 시 설정
+  session_settings:
+    max_execution_time: 5000  # 5초 timeout (ms)
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Plan Fingerprint 구조 (DynamoDB 또는 S3에 저장되는 형태)
+# ─────────────────────────────────────────────────────────────────────────────
+# {
+#   "cluster_id": "auroramysql-dat302",
+#   "query_hash": "abc123def456",           # pg_stat_statements.queryid 또는 DIGEST
+#   "query_text_normalized": "SELECT * FROM employees WHERE email = ?",
+#   "collected_at": "2026-08-24T15:00:00Z",
+#   "plan_fingerprint": "e4d7f1a2b3c4...",  # MD5 of plan text
+#   "plan_text": "-> Index Scan using idx_employees_email on employees ...",
+#   "plan_json": { ... },                   # PostgreSQL FORMAT JSON 결과
+#   "estimated_cost": 1.23,                 # total cost
+#   "estimated_rows": 1,
+#   "previous_fingerprint": "f5e8g2b4d5...", # 이전 plan (변경 시에만)
+#   "previous_cost": 45678.90,
+#   "change_detected": true,
+#   "change_type": "plan_regression",        # "plan_regression" | "plan_improvement" | "plan_change"
+#   "cost_change_ratio": 0.00003            # new/old (1.23/45678.90 = 큰 개선)
+# }
+
+# ─────────────────────────────────────────────────────────────────────────────
+# AI Agent에서의 활용
+# ─────────────────────────────────────────────────────────────────────────────
+# 1. Tier 1 진단 시:
+#    - 최근 plan_change_count metric이 > 0이면
+#      → "최근 실행계획이 변경된 쿼리가 있음" 인지 가능
+#    - 변경 전후 cost 비교로 regression 여부 즉시 판단
+#
+# 2. Plan Regression 시나리오:
+#    Signal: slow queries 증가 + plan_change_detected
+#    → Tier 1에서 plan 변경 이력 확인
+#    → cost 증가 확인 (e.g., Index Scan → Seq Scan 전환)
+#    → Root Cause: ANALYZE 후 통계 변경으로 planner가 잘못된 선택
+#    → Action: ANALYZE 재실행 또는 인덱스 힌트 적용
+#
+# 3. 배포 후 실행계획 변경 감지:
+#    - 새 배포/DDL 후 plan_change_count spike
+#    - 어떤 쿼리의 plan이 바뀌었는지 즉시 확인 가능
+#    - "배포 전 plan" vs "배포 후 plan" 비교 리포트 자동 생성

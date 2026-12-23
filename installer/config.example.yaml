@@ -1,0 +1,335 @@
+# =============================================================================
+# AWS DB Monitoring Platform - Configuration
+# AWS DB 모니터링 플랫폼 - 설정 파일
+# =============================================================================
+#
+# Fill in your database information below before running deploy.sh.
+# Only configure the engines you actually use. Comment out or remove the rest.
+#
+# deploy.sh 실행 전에 아래 데이터베이스 정보를 입력하세요.
+# 실제 사용하는 엔진만 설정하고, 나머지는 주석 처리하거나 삭제하세요.
+#
+# Prerequisites / 사전 준비:
+#   - AWS CLI configured with sufficient permissions
+#   - kubectl, eksctl, helm, yq installed (deploy.sh will check)
+#   - Monitoring user created on each database with read-only privileges
+#   - Database credentials stored in AWS Secrets Manager
+#
+# =============================================================================
+
+# --- Monitoring Pipeline / 모니터링 파이프라인 확장 설정 ---
+# 대규모 환경(50+ DB 인스턴스)에서 Prometheus 수집 안정성 확보
+monitoring:
+  # Prometheus 샤드 수
+  # 1: 단일 Prometheus (기본, DB 50개 미만 환경)
+  # 4: hashmod 샤딩 권장 (DB 50개 이상 환경)
+  # 각 샤드가 전체 타겟의 1/N을 분담하여 수집
+  # ⚠️ AUDIT I10: deploy.sh 는 아직 샤딩을 구성하지 않음 (1 외 값은 경고 후 무시). 참고: prometheus/target-sharding.yaml
+  shard_count: 1
+
+  # Secret 관리 방식 선택
+  # "k8s_secret": 기본 Kubernetes Secret (기존 방식)
+  # "csi": Secrets Store CSI Driver (AWS Secrets Manager 직접 마운트, 로테이션 지원)
+  # ⚠️ AUDIT I10: deploy.sh 는 csi 를 자동 구성하지 않음 (infrastructure/secrets-store-csi.yaml 수동 적용)
+  secret_provider: "k8s_secret"
+
+  # GRADE-SPLIT: 커스텀 지표 수집 범위 기본 등급 (DB별 `grade:` 로 개별 지정 가능)
+  #   gold   = realtime + standard + deep (전체)
+  #   silver = realtime + standard
+  #   bronze = realtime 만
+  #   none   = tier 커스텀 없음 (PG legacy 기본 쿼리·Exporter 기본 지표만)
+  #   예) databases.aurora_mysql[0].grade: "silver"
+  default_grade: "gold"
+
+  # CloudWatch scope limits stored series, not YACE API discovery or request cost.
+  # declared (default) keeps configured RDS/ElastiCache resources and named DynamoDB tables.
+  # account preserves legacy account-wide collection. A cluster endpoint includes members at deploy time;
+  # an instance endpoint includes that instance and its cluster info, not its siblings.
+  # New Aurora readers or cache nodes need redeployment. table_name: "*" keeps every DynamoDB table.
+  # auto_discovery.enabled=true disables RDS/ElastiCache filtering; DynamoDB table selection still applies.
+  # Declared scope keeps only AWS identifiers whose described endpoint matches the configured endpoint.
+  # Custom CNAME, RDS Proxy, missing/mismatched endpoints and standalone cache nodes have no CloudWatch series;
+  # use the AWS endpoint in aws_region or explicitly choose scope: account for legacy account-wide series.
+  # The console UI has no scope selector: set monitoring.cloudwatch_scope in its draft.json (declared | account).
+  # Console deployment regenerates this YAML from the draft; editing only this YAML does not preserve scope.
+  cloudwatch:
+    scope: "declared"             # declared | account
+
+  # --- 자동 발견(Auto-Discovery) ---
+  # 신규 DB(Aurora/RDS 등)를 CronJob 이 주기적으로 스캔해 Exporter 를 자동 배포한다.
+  #   enabled=false(기본): 자동 발견 미설치. 기존 관리 CronJob 이 있으면 suspend 한다.
+  #     ⚠️ false 는 "신규 DB 자동 수집 완료"가 아니다. 초기 배포 DB 만 수집되며, 이후 생성되는
+  #        DB 를 자동 편입하려면 선행조건(전용 이미지/계정/네트워크/DB 계정) 충족 후 true 로 전환해야 한다.
+  #   enabled=true: IAM/IRSA·RBAC·ConfigMap·CronJob(suspended)·검증 Job 을 일관 구성한다.
+  #        전용 이미지(image) digest 가 없으면 즉시 실패한다(deploy.sh 내부 Docker 빌드 금지).
+  auto_discovery:
+    enabled: false
+    # enabled=true 이면 필수. 사전 빌드·검증된 ECR 이미지 digest (URI@sha256:...).
+    #   ECR repository ARN 이 아니라 컨테이너 image: 에 쓸 수 있는 URI 여야 한다.
+    image: ""
+    # CronJob 스케줄. 즉시 이벤트 반응이 아니라 주기 스캔이다.
+    schedule: "*/5 * * * *"
+    # 자동 발견 대상 엔진. 현재 검증 범위는 mysql/postgresql(Aurora cluster/member 포함).
+    enabled_engines:
+      - mysql
+      - postgresql
+    # 고아 Exporter 자동 정리 여부. 기본 false(삭제는 소유 자원만, API 실패/unknown 은 보존).
+    #   설치 콘솔은 이 값을 true 로 쓴다(카드의 토글로 끌 수 있다): 꺼 두면 지워진 DB 의 수집기가 남는다.
+    auto_cleanup: false
+    # Secrets Manager 자격증명 경로 패턴.
+    secret_name_pattern: "/db-monitoring/{identifier}/credentials"
+    # Aurora Secret 조회 전략: instance 전용 Secret 우선, 명확한 ResourceNotFound 일 때만 cluster Secret 으로 fallback.
+    aurora_secret_strategy: "instance_then_cluster"
+    # §3-1 확장수집(E+) 옵션 — 자동발견 CronJob 으로 전달. 모두 기본 false(부하↑라 opt-in).
+    #   true 로 켜면 해당 지표를 수집하되 대상 DB 부하가 증가할 수 있다.
+    mysql_enable_events_statements: false  # MySQL performance_schema events_statements digest 컬렉터
+    mysql_enable_table_locks: false        # MySQL table-locks 컬렉터
+    pg_enable_wal_receiver: false          # PostgreSQL pg_stat_wal_receiver (standby/replica 에서만 값)
+
+  # --- 일일 파라미터·스키마 변경 보고 수집기 (Deployment ai-daily-reporting) ---
+  #   enabled=false(기본): 설치하지 않는다. 이 플랫폼이 만든 Deployment 가 있으면 replicas 0 으로 둔다.
+  #   enabled=true: deploy.sh 가 KMS 키·S3 버킷(SSE-KMS, 퍼블릭 차단, TLS 강제)·기본 보고 토픽(alias/aws/sns)·
+  #     IRSA 역할을 만들고 수집기를 배포한 뒤 .generated/daily-reporting-binding.json(0600)을 남긴다.
+  #     수집 대상·수신 그룹은 중앙 콘솔 일일 보고 화면에서 정한다. 첫 수집은 기준선이라 메일이 없다.
+  #   네임스페이스 db-monitoring 에서만 켤 수 있다. cleanup.sh 는 S3·KMS·토픽을 지우지 않고 안내만 하며,
+  #     상태 PVC(ai-daily-reporting-state)가 남아 있으면 정리를 멈추고 보관·삭제 절차를 안내한다.
+  daily_reporting:
+    enabled: false
+    # enabled=true 이면 필수. <aws_account_id>.dkr.ecr.<aws_region>.amazonaws.com/<project_name>/daily-reporting@sha256:<64 hex>
+    #   형식만 받는다(설치 콘솔 [이미지 준비]가 기록한 값 또는 같은 ECR 저장소에 직접 올린 digest).
+    #   중앙 콘솔이 다른 계정·리전·저장소 이미지와 태그만 지정한 값을 거부하므로 deploy.sh 도 막는다.
+    image: ""
+    # 상태 PVC(outbox·기준선 색인)의 StorageClass 와 크기. PVC 를 처음 만들 때만 쓴다: 이미 있으면 바꾸지 않고
+    #   (수집 기록 보존) 값이 다르면 경고만 한다. 크기 늘리기는 사람이 kubectl patch pvc 로 직접 한다.
+    storage_class: "gp3"
+    state_size: "1Gi"
+
+# --- General Settings / 일반 설정 ---
+project_name: "my-db-monitoring"       # Used as prefix for all AWS resources
+aws_region: "ap-northeast-2"           # AWS region for deployment
+aws_account_id: ""                     # Your AWS account ID (12 digits)
+
+# --- EKS Settings / EKS 클러스터 설정 ---
+eks:
+  cluster_name: "db-monitoring-eks"
+  version: "1.32"
+  node_instance_type: "m5.large"       # Recommended: m5.large for production
+  node_count: 3                        # Min 2 for HA, recommended 3
+  node_min: 2                          # Auto-scaling minimum
+  node_max: 5                          # Auto-scaling maximum
+  # VPC/Subnet for EKS (must be able to reach your DB endpoints)
+  # EKS용 VPC/서브넷 (DB 엔드포인트에 접근 가능해야 함)
+  vpc_id: ""                           # e.g., vpc-0abc123def456...
+  subnet_ids: []                       # Private subnets: ["subnet-aaa", "subnet-bbb", "subnet-ccc"]
+
+# --- Monitoring Stack / 모니터링 스택 설정 ---
+prometheus:
+  scrape_interval: "15s"               # How often to scrape metrics / 메트릭 수집 주기
+  scrape_timeout: "10s"                # Timeout per scrape target
+  retention: "2h"                      # Local retention only (data remote-written to AMP)
+  resources:
+    requests_cpu: "500m"
+    requests_memory: "1Gi"
+    limits_cpu: "2000m"
+    limits_memory: "4Gi"
+
+# =============================================================================
+# Metrics backend / 지표 저장·알림·대시보드 백엔드
+# =============================================================================
+#   eks     (default) Prometheus on EKS (local TSDB on a PV) + Alertmanager → SNS + Grafana on EKS.
+#           No AMP/AMG, no IAM Identity Center. Grafana is ClusterIP only — open it with port forwarding.
+#           EKS 위 Prometheus(PV에 보관) + Alertmanager → SNS + Grafana. AMP·AMG·IAM Identity Center 불필요
+#   managed AMP (remote_write, rules, Alertmanager) + AMG — the amp/grafana sections below apply only here.
+#           AMP + AMG (기존 방식) — 아래 amp·grafana 설정은 managed 에서만 쓴다
+# Without this key, an existing AMP deployment (.generated/amp-workspace-id) stays managed.
+backend:
+  type: "eks"
+  eks:
+    retention: "15d"               # Prometheus local retention / 로컬 보관 기간
+    prometheus_storage: "100Gi"    # Prometheus PV (gp3)
+    grafana_storage: "10Gi"
+    alertmanager_storage: "2Gi"
+    # AMP mirror (eks only) / AI 장애 대응용 지표 미러 (eks 백엔드 전용)
+    #   The AI incident response stack reads metrics only from Amazon Managed Service for Prometheus.
+    #   When enabled, the Prometheus on EKS also remote-writes to an AMP workspace. Nothing else changes:
+    #   retention, Alertmanager and Grafana stay on EKS; no rules or Alertmanager definition are loaded into AMP.
+    #   AI 조사·임계치 자동 분석은 지표를 AMP 에서만 읽는다. 켜면 EKS 의 Prometheus 가 같은 지표를 AMP 로도 보낸다
+    #   (AMP 수집·저장 요금 추가). 보관·Alertmanager·Grafana 는 EKS 그대로이고 AMP 에는 규칙을 싣지 않는다.
+    amp_mirror:
+      enabled: false
+      workspace_name: ""           # alias of the workspace to create; empty = "<eks.cluster_name>-metrics"
+      existing_workspace_id: ""    # use this workspace instead of creating one (never deleted by cleanup)
+      scope: "database"            # database = DB series only (db_engine label, recorded series such as dbha:*, aws_*, ALERTS) | all = every series
+
+amp:
+  workspace_name: "db-monitoring"      # Amazon Managed Prometheus workspace name
+  # If you have an existing AMP workspace, put its ID here to skip creation
+  # 기존 AMP 워크스페이스가 있으면 여기에 ID를 입력하세요 (생성 건너뜀)
+  existing_workspace_id: ""
+
+grafana:
+  workspace_name: "db-monitoring"      # Amazon Managed Grafana workspace name
+  admin_groups: []                     # AWS IAM Identity Center group IDs for admin access
+  editor_groups: []                    # AWS IAM Identity Center group IDs for editor access
+  viewer_groups: []                    # AWS IAM Identity Center group IDs for viewer access
+  # If you have an existing AMG workspace, put its ID here to skip creation
+  existing_workspace_id: ""
+
+# --- Target Databases / 모니터링 대상 데이터베이스 ---
+# Configure ONLY the databases you want to monitor.
+# 모니터링할 데이터베이스만 설정하세요.
+#
+# Each entry requires:
+#   - name: Unique identifier for this target (used in dashboards/alerts)
+#   - endpoint: Database connection endpoint
+#   - port: Database port
+#   - username: Monitoring user (should have read-only privileges)
+#   - password_secret_arn: AWS Secrets Manager ARN containing the password
+#
+# IMPORTANT: Never put passwords directly in this file!
+# 중요: 비밀번호를 이 파일에 직접 입력하지 마세요! Secrets Manager를 사용하세요.
+
+databases:
+
+  # --- Aurora MySQL / Aurora MySQL ---
+  aurora_mysql: []
+  # Example / 예시:
+  # aurora_mysql:
+  #   - name: "production-mysql"
+  #     endpoint: "my-cluster.cluster-xxxxx.ap-northeast-2.rds.amazonaws.com"
+  #     port: 3306
+  #     username: "monitor"
+  #     password_secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:my-db-password"
+  #     # Optional: additional scrape labels
+  #     labels:
+  #       environment: "production"
+  #       team: "platform"
+  #   - name: "analytics-mysql"
+  #     endpoint: "analytics.cluster-xxxxx.ap-northeast-2.rds.amazonaws.com"
+  #     port: 3306
+  #     username: "monitor"
+  #     password_secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:analytics-password"
+  #     labels:
+  #       environment: "production"
+  #       team: "data"
+
+  # --- Aurora PostgreSQL / Aurora PostgreSQL ---
+  aurora_postgresql: []
+  # Example / 예시:
+  # aurora_postgresql:
+  #   - name: "production-pg"
+  #     endpoint: "my-pg.cluster-xxxxx.ap-northeast-2.rds.amazonaws.com"
+  #     port: 5432
+  #     username: "monitor"
+  #     password_secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:pg-password"
+  #     # Optional: list of databases to monitor (default: all)
+  #     databases_list: ["app_db", "analytics_db"]
+  #     labels:
+  #       environment: "production"
+
+  # --- RDS SQL Server / RDS SQL Server ---
+  rds_sqlserver: []
+  # Example / 예시:
+  # rds_sqlserver:
+  #   - name: "game-sqlserver"
+  #     endpoint: "my-sqlserver.xxxxx.ap-northeast-2.rds.amazonaws.com"
+  #     port: 1433
+  #     username: "monitor"
+  #     password_secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:mssql-password"
+  #     # Optional: database the collector connects to (default: the login's default database, usually master).
+  #     #   Query Store and index metrics are database-scoped and stay empty in master. Letters, digits, _ . - only.
+  #     #   VIEW DATABASE STATE inherited from VIEW SERVER STATE applies only in databases where the login has a
+  #     #   user (Microsoft server-level roles doc), and create-monitoring-user.sh creates that user in master only.
+  #     #   Create the user in this database too (USE [db]; CREATE USER [monitor] FOR LOGIN [monitor];), then check
+  #     #   once that Query Store can be read there.
+  #     # 선택: 수집 연결의 기본 DB(비우면 로그인 기본 DB, 보통 master). Query Store·인덱스 지표는 DB 범위라
+  #     #   master 에서는 비어 있다. VIEW SERVER STATE 에서 상속되는 VIEW DATABASE STATE 는 사용자 계정이 있는 DB 에만
+  #     #   적용되고(MS 서버 수준 역할 문서), create-monitoring-user.sh 는 master 에만 사용자를 만든다. 이 DB 에도
+  #     #   수집 계정 사용자를 만든 뒤 Query Store 를 읽을 수 있는지 한 번 확인할 것.
+  #     database: "payments"
+  #     labels:
+  #       environment: "production"
+
+  # --- ElastiCache Redis / ElastiCache Redis ---
+  elasticache_redis: []
+  # Example / 예시:
+  # elasticache_redis:
+  #   - name: "session-cache"
+  #     endpoint: "master.my-redis.xxxxx.apn2.cache.amazonaws.com"
+  #     port: 6379
+  #     auth_token_secret_arn: ""   # Leave empty if AUTH is not enabled / AUTH 미사용 시 비워두세요
+  #     tls_enabled: true           # Whether TLS is enabled on this cluster
+  #     labels:
+  #       environment: "production"
+  #   - name: "game-leaderboard"
+  #     endpoint: "master.game-redis.xxxxx.apn2.cache.amazonaws.com"
+  #     port: 6379
+  #     auth_token_secret_arn: "arn:aws:secretsmanager:..."
+  #     tls_enabled: true
+  #     labels:
+  #       environment: "production"
+
+  # --- DynamoDB / DynamoDB ---
+  # DynamoDB uses CloudWatch metrics - no endpoint/credentials needed
+  # DynamoDB는 CloudWatch 메트릭을 사용 - 엔드포인트/자격증명 불필요
+  dynamodb: []
+  # Example / 예시:
+  # dynamodb:
+  #   - table_name: "UserSessions"
+  #     labels:
+  #       environment: "production"
+  #   - table_name: "GameScores"
+  #     labels:
+  #       environment: "production"
+
+# --- Alerting (Optional) / 알림 설정 (선택) ---
+alerting:
+  enabled: true
+  # SNS topic name (created automatically)
+  sns_topic_name: "db-monitoring-alerts"
+  # Notification endpoints / 알림 수신 대상
+  email_endpoints: []                  # e.g., ["admin@company.com", "oncall@company.com"]
+  slack_webhook_url: ""                # Slack incoming webhook URL
+  pagerduty_integration_key: ""        # PagerDuty Events API v2 integration key (for critical only)
+
+  # Alert routing by severity / 심각도별 알림 라우팅
+  severity_levels:
+    info: ["email"]
+    warning: ["email", "slack"]
+    critical: ["email", "slack", "pagerduty"]
+
+  # Alert thresholds (override defaults) / 알림 임계값 (기본값 재정의)
+  thresholds:
+    cpu_warning: 70                    # CPU % threshold for warning
+    cpu_critical: 90                   # CPU % threshold for critical
+    memory_warning: 75                 # Memory % threshold for warning
+    memory_critical: 90                # Memory % threshold for critical
+    connections_warning: 80            # % of max connections for warning
+    connections_critical: 95           # % of max connections for critical
+    replication_lag_warning: 30        # Seconds of replication lag for warning
+    replication_lag_critical: 120      # Seconds of replication lag for critical
+    disk_usage_warning: 75             # Disk usage % for warning
+    disk_usage_critical: 90            # Disk usage % for critical
+
+# --- Network / 네트워크 설정 ---
+network:
+  # If EKS and databases are in the SAME VPC, leave these empty.
+  # EKS와 DB가 같은 VPC에 있으면 아래 설정을 비워두세요.
+  #
+  # If they're in DIFFERENT VPCs, enable VPC peering or use existing connectivity.
+  # 다른 VPC에 있으면 VPC 피어링을 활성화하거나 기존 연결을 사용하세요.
+  create_vpc_peering: false
+  db_vpc_ids: []                       # VPC IDs where databases reside
+  db_security_group_ids: []            # Security groups to allow inbound from EKS nodes
+  # CIDR of the EKS VPC (needed for security group rules if cross-VPC)
+  eks_vpc_cidr: ""                     # e.g., "10.0.0.0/16"
+
+# --- Tags / 태그 ---
+# Applied to all created AWS resources / 생성되는 모든 AWS 리소스에 적용
+tags:
+  Environment: "lab"
+  Project: "db-monitoring"
+  ManagedBy: "db-monitoring-platform"
+  # Add your own tags / 사용자 정의 태그 추가
+  # CostCenter: "engineering"
+  # Team: "platform"

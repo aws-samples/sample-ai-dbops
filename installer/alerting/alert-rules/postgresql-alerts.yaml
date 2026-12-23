@@ -1,0 +1,177 @@
+# =============================================================================
+# AMP Alerting Rules - PostgreSQL / Aurora PostgreSQL
+# Amazon Managed Prometheus 알림 규칙
+# =============================================================================
+# 적용: aws amp put-rule-groups-namespace \
+#        --workspace-id ${AMP_WORKSPACE_ID} \
+#        --name postgresql-alerts \
+#        --data fileb://postgresql-alerts.yaml
+# =============================================================================
+# SNS 대상:
+#   - warning → monitoring-production-warning
+#   - critical → monitoring-production-critical
+# =============================================================================
+
+groups:
+  - name: postgresql_alerts
+    rules:
+      # -----------------------------------------------------------------------
+      # 1. 연결 사용률 80% 초과 / High Connection Utilization (>80%)
+      # -----------------------------------------------------------------------
+      - alert: PostgreSQLHighConnectionUsage
+        expr: |
+          # HA: 전에는 sum 을 replica 들어 먼지 한 다운(sum-then-max) — replica 2개가
+          #   동일 설정값을 보고하므로 max_connections 가 2배로 부풀려 사용률이
+          #   절반으로 보이는 경로가 있었다. canonical 로 dedup 한 다음 sum 한다.
+          postgresql:connections_total:max
+          / on(account_id, region, db_instance) group_left()
+          sum by (account_id, region, db_instance) (dbha:pg_settings_max_connections:max) * 100 > 80
+        for: 5m
+        labels:
+          severity: warning
+          service: postgresql
+          team: dba
+        annotations:
+          summary: "PostgreSQL 연결 사용률 80% 초과 (db_instance: {{ $labels.db_instance }})"
+          description: |
+            PostgreSQL 인스턴스 {{ $labels.db_instance }}의 연결 사용률이 {{ $value | printf "%.1f" }}%입니다.
+            max_connections 증설, pgbouncer 도입, 또는 유휴 연결 정리가 필요합니다.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경
+
+      # -----------------------------------------------------------------------
+      # 2. 장시간 실행 쿼리 / Long-Running Queries (>5 minutes)
+      # -----------------------------------------------------------------------
+      - alert: PostgreSQLLongRunningQueries
+        expr: |
+          # HA: canonical 은 replica 식별 라벨(pod/node/container/endpoint/pod_template_hash)만
+          #   덜어내고 90s gate 까지 적용된다(state 등 metric 자체 라벨 보존).
+          dbha:pg_stat_activity_max_tx_duration:max{state="active"} > 300
+        for: 2m
+        labels:
+          severity: warning
+          service: postgresql
+          team: dba
+        annotations:
+          summary: "PostgreSQL 장시간 실행 쿼리 감지 (instance: {{ $labels.instance }})"
+          description: |
+            PostgreSQL 인스턴스 {{ $labels.instance }}에서 {{ $value | printf "%.0f" }}초 이상
+            실행 중인 쿼리가 있습니다. Lock 경합 또는 비효율적 쿼리일 수 있습니다.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경
+
+      # -----------------------------------------------------------------------
+      # 3. 복제 지연 5초 초과 / Replication Lag > 5s
+      # -----------------------------------------------------------------------
+      - alert: PostgreSQLReplicationLagCritical
+        expr: |
+          postgresql:replication_lag_seconds:max > 5
+        for: 2m
+        labels:
+          severity: critical
+          service: postgresql
+          team: dba
+        annotations:
+          summary: "PostgreSQL 복제 지연 5초 초과 (instance: {{ $labels.instance }})"
+          description: |
+            PostgreSQL 인스턴스 {{ $labels.instance }}의 복제 지연이 {{ $value | printf "%.1f" }}초입니다.
+            읽기 전용 복제본의 데이터 정합성에 영향을 줄 수 있습니다.
+            WAL 전송 상태 및 네트워크 대역폭을 확인하세요.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경
+
+      # -----------------------------------------------------------------------
+      # 4. 캐시 적중률 저하 / Cache Hit Ratio Low (<90%)
+      # -----------------------------------------------------------------------
+      - alert: PostgreSQLCacheHitRatioLow
+        # E2E4-m7: 블록 접근이 한 번도 없는 DB(template0 처럼 접속 불가한 템플릿 DB, 새 DB)는
+        #   기록 규칙의 clamp_min(분모, 1) 때문에 0% 로 계산되어 상시 발화했다. 접근이 있었던 DB만 본다.
+        expr: |
+          (postgresql:cache_hit_ratio:max < 90)
+          and ignoring(source)
+          (dbha:pg_stat_database_blks_hit:max + dbha:pg_stat_database_blks_read:max > 0)
+        for: 10m
+        labels:
+          severity: warning
+          service: postgresql
+          team: dba
+        annotations:
+          summary: "PostgreSQL Cache Hit Ratio 저하 (instance: {{ $labels.instance }})"
+          description: |
+            PostgreSQL 인스턴스 {{ $labels.instance }}의 캐시 적중률이
+            {{ $value | printf "%.1f" }}%로 낮습니다 (권장: >99%).
+            shared_buffers 증설 또는 워크로드 분석이 필요합니다.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경
+
+      # -----------------------------------------------------------------------
+      # 5. Dead Tuple 과다 / High Dead Tuples (Vacuum 필요)
+      # -----------------------------------------------------------------------
+      - alert: PostgreSQLHighDeadTuples
+        expr: |
+          # HA: canonical dedup+gate 시리즈들로 계산(relname/schemaname 등 라벨 보전).
+          dbha:pg_stat_user_tables_n_dead_tup:max
+          / (dbha:pg_stat_user_tables_n_live_tup:max + dbha:pg_stat_user_tables_n_dead_tup:max)
+          * 100 > 20
+        for: 15m
+        labels:
+          severity: warning
+          service: postgresql
+          team: dba
+        annotations:
+          summary: "PostgreSQL Dead Tuple 비율 과다 (instance: {{ $labels.instance }})"
+          description: |
+            PostgreSQL 인스턴스 {{ $labels.instance }}의 테이블 {{ $labels.relname }}에서
+            Dead Tuple 비율이 {{ $value | printf "%.1f" }}%입니다.
+            VACUUM 실행 또는 autovacuum 설정 튜닝이 필요합니다.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경
+
+      # -----------------------------------------------------------------------
+      # 6. PostgreSQL Exporter 다운 / Exporter Down
+      # -----------------------------------------------------------------------
+      - alert: PostgreSQLExporterDown
+        expr: |
+          up{job=~".*postgres.*"} == 0
+        for: 3m
+        labels:
+          severity: critical
+          service: postgresql
+          team: platform
+        annotations:
+          summary: "PostgreSQL Exporter 다운 (instance: {{ $labels.instance }})"
+          description: |
+            PostgreSQL Exporter {{ $labels.instance }}가 3분 이상 메트릭을 수집하지 못하고 있습니다.
+            모니터링 사각지대가 발생할 수 있으므로 즉시 Exporter Pod 상태를 확인하세요.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경
+
+  # [GAP-EXPANSION 2026-10-14] 커스텀 심층 지표 기반 경보
+  - name: postgresql_custom_deep_alerts
+    rules:
+      - alert: PGAutovacuumWorkerSaturated
+        expr: |
+          # HA: alert-only raw leaf(canonical 없음) → query-time liveness/freshness gate 후 dedup.
+          max by (account_id, region, db_instance) (
+            pg_std_autovacuum_worker_queue_worker_saturation_ratio
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+            and ((time() - timestamp(pg_std_autovacuum_worker_queue_worker_saturation_ratio)) <= 90)
+          ) >= 1
+        for: 10m
+        labels: { severity: warning, service: postgresql, team: dba }
+        annotations:
+          summary: "PostgreSQL autovacuum 워커 포화 ({{ $labels.db_instance }})"
+          description: "autovacuum 워커가 10분 이상 전부 가동 중 (포화도 {{ $value }}). 대기열 적체로 dead tuple 처리 지연 가능."
+      - alert: PGToastDeadTupleRatioHigh
+        expr: |
+          # HA: alert-only raw leaf(canonical 없음) → query-time liveness/freshness gate 후 dedup.
+          max by (account_id, region, db_instance) (
+            pg_std_toast_dead_tuples_toast_dead_pct_max
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+            and ((time() - timestamp(pg_std_toast_dead_tuples_toast_dead_pct_max)) <= 90)
+          ) > 30
+        for: 15m
+        labels: { severity: warning, service: postgresql, team: dba }
+        annotations:
+          summary: "PostgreSQL TOAST bloat 위험 ({{ $labels.db_instance }})"
+          description: "TOAST dead tuple 비율 {{ $value }}%. 일반 autovacuum 설정으로는 TOAST가 충분히 청소되지 않을 수 있음."

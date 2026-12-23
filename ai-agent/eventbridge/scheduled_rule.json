@@ -1,0 +1,31 @@
+{
+  "Description": "매시간 DB 상태 점검 트리거 (Periodic Health Check)",
+  "Comment": "EventBridge Scheduler로 1시간 간격으로 Lambda를 호출하여 Agent가 사전 점검을 수행합니다.",
+  "ScheduleExpression": "rate(1 hour)",
+  "Targets": [
+    {
+      "Id": "periodic-health-check",
+      "Arn": "arn:aws:lambda:ap-northeast-2:123456789012:function:aiops-invoke-harness",
+      "Input": "{\"detail-type\": \"Scheduled Event\", \"detail\": {\"check_type\": \"periodic_health\"}}",
+      "DeadLetterConfig": {
+        "Arn": "arn:aws:sqs:ap-northeast-2:123456789012:aiops-dlq"
+      },
+      "RetryPolicy": {
+        "MaximumEventAgeInSeconds": 600,
+        "MaximumRetryAttempts": 1
+      }
+    }
+  ],
+  "State": "DISABLED",
+  "Name": "aiops-periodic-health-check",
+  "Tags": [
+    {
+      "Key": "Project",
+      "Value": "AIOps"
+    },
+    {
+      "Key": "Purpose",
+      "Value": "Periodic database health check via Agent"
+    }
+  ]
+}

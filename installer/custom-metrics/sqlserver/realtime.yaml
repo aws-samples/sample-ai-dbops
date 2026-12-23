@@ -1,0 +1,362 @@
+# =============================================================================
+# SQL Server Tier A — Realtime (초 단위, 1~60초 조절 가능)
+# SQL Server 티어 A — 실시간 (초 단위, 1~60초 조절 가능)
+# =============================================================================
+# Lightweight counters from DMVs with negligible DB load.
+# DB 부하가 거의 없는 DMV 경량 카운터들.
+#
+# Format: sql_exporter collector YAML
+# =============================================================================
+# CUSTOM-1 하이브리드로 배선됨 (WIRED via sidecar)
+# 이 파일(burningalchemist/sql_exporter 포맷)은 deploy.sh의 SQL Server Pod에
+# 추가된 sql_exporter 사이드카(포트 9399)가 collector_files 로 로드합니다.
+# awaragi(기본 지표, 4000)와 sql_exporter(커스텀 심층, 9399)가 같은 Pod에서 병행 수집.
+# Prometheus는 mssql-sqlexporter-<name> Service(annotation 9399)로 스크래핑.
+# =============================================================================
+
+# CENTRAL-CONTRACT (AUDIT C04/C05/C06):
+#  - sql_exporter 0.14.3 계약: values 가 2개 이상이면 value_label 필수 → 값 컬럼별 단일 메트릭으로 분리
+#    (같은 SQL 은 queries/query_ref 로 공유하여 1회만 실행)
+#  - 노출 메트릭명 = <기존 metric_name>_<값 컬럼> — recording rule/AI/대시보드 조회명과 일치
+#  - min_interval: 10s — 이 tier 쿼리의 DB 실행 주기 (scrape 마다 실행되지 않음)
+#    주기 변경: scripts/deploy-custom-metrics.sh set-interval <tier> <value>
+
+collector_name: sqlserver_realtime
+min_interval: 10s
+queries:
+- query_name: sqlserver_rt_blocking_sessions
+  query: |
+    SELECT
+      COUNT(*) AS blocked_count,
+      COUNT(DISTINCT blocking_session_id) AS blocking_count,
+      COALESCE(MAX(wait_time), 0) AS max_wait_time_ms
+    FROM sys.dm_exec_requests
+    WHERE blocking_session_id > 0
+      AND session_id > 50
+# ── GAP-EXPANSION (SS-1 보완형): 실제 블로킹 체인 깊이/루트 세션 귀속 ──
+#   기존 sqlserver_rt_blocking_sessions 는 COUNT/COUNT(DISTINCT)/MAX(wait_time) 집계만 제공해
+#   "누가 누구를 막는지(체인 구조)"를 알 수 없다. 여기서는 재귀 CTE 로 체인을 실제로 전개해
+#   깊이·루트 블로커 수·루트의 유휴 미커밋 여부만 집계값으로 노출한다(세션 ID 라벨 금지 — 저카디널리티).
+#   안전: read-only. depth < 32 가드로 블로킹 사이클에서도 재귀 종료(기본 MAXRECURSION 100 미도달).
+#         OPTION (MAXDOP 1) 로 병렬 워커 사용 억제.
+- query_name: sqlserver_rt_blocking_chain
+  query: |
+    WITH req AS (
+      SELECT r.session_id, r.blocking_session_id
+      FROM sys.dm_exec_requests r
+      WHERE r.session_id > 50
+    ), chain AS (
+      SELECT b.session_id AS leaf_session_id, b.blocking_session_id AS up_session_id, 1 AS depth
+      FROM req b
+      WHERE b.blocking_session_id > 0
+        AND b.blocking_session_id <> b.session_id
+      UNION ALL
+      SELECT c.leaf_session_id, p.blocking_session_id, c.depth + 1
+      FROM chain c
+      JOIN req p ON p.session_id = c.up_session_id
+      WHERE p.blocking_session_id > 0
+        AND p.blocking_session_id <> p.session_id
+        AND c.depth < 32
+    ), leaf AS (
+      SELECT leaf_session_id, MAX(depth) AS depth
+      FROM chain
+      GROUP BY leaf_session_id
+    ), root AS (
+      SELECT DISTINCT c.up_session_id AS root_session_id
+      FROM chain c
+      LEFT JOIN req r ON r.session_id = c.up_session_id AND r.blocking_session_id > 0
+      WHERE r.session_id IS NULL
+    )
+    SELECT
+      (SELECT COALESCE(MAX(depth), 0) FROM leaf) AS max_chain_depth,
+      (SELECT COUNT(*) FROM root) AS root_blocker_count,
+      (SELECT COUNT(*)
+         FROM root rt
+         JOIN sys.dm_exec_sessions s ON s.session_id = rt.root_session_id
+        WHERE s.status = 'sleeping'
+          AND s.open_transaction_count > 0) AS idle_open_tran_root_count,
+      (SELECT COALESCE(MAX(s2.open_transaction_count), 0)
+         FROM root rt2
+         JOIN sys.dm_exec_sessions s2 ON s2.session_id = rt2.root_session_id) AS root_max_open_tran_count
+    OPTION (MAXDOP 1)
+# ── GAP-EXPANSION (SS-2 보완형): tempdb 할당/페이지 래치 경쟁 (현재 시점 스냅샷) ──
+#   CloudWatch 네이티브는 tempdb "공간"만 제공(TempDbDataFileUsage/TempDbLogFileUsage/
+#   TempDbAvailableDataSpace/TempDbAvailableLogSpace) → 공간이 아닌 "경쟁"은 비어 있다.
+#   기존 sqlserver_deep_tempdb_usage 는 소비자별 page 수(1시간 주기)로 역시 경쟁을 못 본다.
+#   sys.dm_os_waiting_tasks 는 누적(dm_os_wait_stats)이 아닌 현재 대기 태스크 스냅샷이라
+#   time-semantics 가 달라 중복이 아니다. resource_description 'dbid:fileid:pageid' 의 dbid=2(tempdb) 필터.
+#   한계: PFS/GAM/SGAM 페이지 번호 판별은 문자열 파싱 의존성이 커서 하지 않는다(모든 tempdb PAGELATCH 합산).
+- query_name: sqlserver_rt_tempdb_contention
+  query: |
+    SELECT
+      COALESCE(SUM(CASE WHEN wt.wait_type LIKE 'PAGELATCH%' THEN 1 ELSE 0 END), 0) AS pagelatch_waiting_tasks,
+      COALESCE(MAX(CASE WHEN wt.wait_type LIKE 'PAGELATCH%' THEN wt.wait_duration_ms END), 0) AS pagelatch_max_wait_ms,
+      COALESCE(SUM(CASE WHEN wt.wait_type LIKE 'PAGEIOLATCH%' THEN 1 ELSE 0 END), 0) AS pageiolatch_waiting_tasks
+    FROM sys.dm_os_waiting_tasks wt
+    WHERE wt.resource_description LIKE '2:%'
+      AND wt.session_id > 50
+    OPTION (MAXDOP 1)
+# ── GAP-EXPANSION (SS-2 보완형): version store 최장 스냅샷 트랜잭션 수명 ──
+#   version_store_reserved_page_count(기존 deep)는 "얼마나 쌓였나"만 알려주고
+#   "누가 오래 잡고 있나(수명)"를 알려주지 않는다. 여기서는 수명 집계값만 노출한다.
+- query_name: sqlserver_rt_version_store_age
+  query: |
+    SELECT
+      COUNT(*) AS active_snapshot_tran_count,
+      COALESCE(MAX(elapsed_time_seconds), 0) AS oldest_snapshot_tran_seconds
+    FROM sys.dm_tran_active_snapshot_database_transactions
+    OPTION (MAXDOP 1)
+- query_name: sqlserver_rt_long_running_requests
+  query: |
+    -- SS-006: Long-running 요청 (dm_exec_requests, total_elapsed_time>임계)
+    SELECT
+      COUNT(*) AS long_running_count,
+      ISNULL(MAX(total_elapsed_time)/1000,0) AS max_elapsed_sec
+    FROM sys.dm_exec_requests
+    WHERE session_id > 50 AND total_elapsed_time > 60000
+
+metrics:
+- metric_name: sqlserver_rt_active_sessions_by_wait_session_count
+  type: gauge
+  help: Active sessions grouped by wait type / Wait Type별 활성 세션 수 [session_count]
+  key_labels:
+  - wait_type
+  values:
+  - session_count
+  query: |
+    SELECT
+      COALESCE(NULLIF(wait_type, ''), 'CPU') AS wait_type,
+      COUNT(*) AS session_count
+    FROM sys.dm_exec_requests
+    WHERE session_id > 50
+      AND status IN ('running', 'runnable', 'suspended')
+    GROUP BY COALESCE(NULLIF(wait_type, ''), 'CPU')
+- metric_name: sqlserver_rt_session_summary_session_count
+  type: gauge
+  help: Session count by status / 상태별 세션 수 [session_count]
+  key_labels:
+  - status
+  values:
+  - session_count
+  query: |
+    SELECT
+      status,
+      COUNT(*) AS session_count
+    FROM sys.dm_exec_requests
+    WHERE session_id > 50
+    GROUP BY status
+- metric_name: sqlserver_rt_batch_requests_sec_cntr_value
+  type: counter
+  help: Batch requests/sec (cumulative) / 배치 요청 수 (누적) [cntr_value]
+  values:
+  - cntr_value
+  query: |
+    SELECT cntr_value
+    FROM sys.dm_os_performance_counters
+    WHERE counter_name = 'Batch Requests/sec'
+      AND object_name LIKE '%:SQL Statistics%'
+- metric_name: sqlserver_rt_sql_compilations_sec_cntr_value
+  type: counter
+  help: SQL compilations/sec (cumulative) / SQL 컴파일 수 (누적) [cntr_value]
+  values:
+  - cntr_value
+  query: |
+    SELECT cntr_value
+    FROM sys.dm_os_performance_counters
+    WHERE counter_name = 'SQL Compilations/sec'
+      AND object_name LIKE '%:SQL Statistics%'
+- metric_name: sqlserver_rt_sql_recompilations_sec_cntr_value
+  type: counter
+  help: SQL recompilations/sec (cumulative) / SQL 재컴파일 수 (누적) [cntr_value]
+  values:
+  - cntr_value
+  query: |
+    SELECT cntr_value
+    FROM sys.dm_os_performance_counters
+    WHERE counter_name = 'SQL Re-Compilations/sec'
+      AND object_name LIKE '%:SQL Statistics%'
+- metric_name: sqlserver_rt_page_life_expectancy_cntr_value
+  type: gauge
+  help: Buffer pool page life expectancy (seconds) / 버퍼풀 페이지 수명(초) [cntr_value]
+  values:
+  - cntr_value
+  query: |
+    SELECT cntr_value
+    FROM sys.dm_os_performance_counters
+    WHERE counter_name = 'Page life expectancy'
+      AND object_name LIKE '%:Buffer Manager%'
+- metric_name: sqlserver_rt_buffer_cache_hit_ratio_hit_ratio
+  type: gauge
+  help: Buffer cache hit ratio / 버퍼 캐시 히트율 [hit_ratio]
+  values:
+  - hit_ratio
+  query: |
+    SELECT
+      CAST(a.cntr_value AS FLOAT) / CAST(b.cntr_value AS FLOAT) AS hit_ratio
+    FROM sys.dm_os_performance_counters a
+    CROSS JOIN sys.dm_os_performance_counters b
+    WHERE a.counter_name = 'Buffer cache hit ratio'
+      AND a.object_name LIKE '%:Buffer Manager%'
+      AND a.instance_name = ''
+      AND b.counter_name = 'Buffer cache hit ratio base'
+      AND b.object_name LIKE '%:Buffer Manager%'
+      AND b.instance_name = ''
+      AND b.cntr_value > 0
+- metric_name: sqlserver_rt_blocking_sessions_blocked_count
+  type: gauge
+  help: Blocked and blocking session counts / 차단된/차단 유발 세션 수 [blocked_count]
+  values:
+  - blocked_count
+  query_ref: sqlserver_rt_blocking_sessions
+- metric_name: sqlserver_rt_blocking_sessions_blocking_count
+  type: gauge
+  help: Blocked and blocking session counts / 차단된/차단 유발 세션 수 [blocking_count]
+  values:
+  - blocking_count
+  query_ref: sqlserver_rt_blocking_sessions
+- metric_name: sqlserver_rt_blocking_sessions_max_wait_time_ms
+  type: gauge
+  help: Blocked and blocking session counts / 차단된/차단 유발 세션 수 [max_wait_time_ms]
+  values:
+  - max_wait_time_ms
+  query_ref: sqlserver_rt_blocking_sessions
+- metric_name: sqlserver_rt_connections_connection_count
+  type: gauge
+  help: Connection count by database / 데이터베이스별 연결 수 [connection_count]
+  key_labels:
+  - database_name
+  values:
+  - connection_count
+  query: |
+    SELECT
+      DB_NAME(database_id) AS database_name,
+      COUNT(*) AS connection_count
+    FROM sys.dm_exec_sessions
+    WHERE session_id > 50
+      AND database_id > 0
+    GROUP BY database_id
+- metric_name: sqlserver_rt_memory_grants_pending_cntr_value
+  type: gauge
+  help: Pending memory grants / 대기 중 메모리 부여 수 [cntr_value]
+  values:
+  - cntr_value
+  query: |
+    SELECT cntr_value
+    FROM sys.dm_os_performance_counters
+    WHERE counter_name = 'Memory Grants Pending'
+      AND object_name LIKE '%:Memory Manager%'
+# ── GAP-EXPANSION 메트릭 (SS-1 / SS-2) ──
+- metric_name: sqlserver_rt_blocking_chain_max_chain_depth
+  type: gauge
+  help: Deepest blocking chain length / 최장 블로킹 체인 깊이 [max_chain_depth]
+  values:
+  - max_chain_depth
+  query_ref: sqlserver_rt_blocking_chain
+- metric_name: sqlserver_rt_blocking_chain_root_blocker_count
+  type: gauge
+  help: Distinct root blocker sessions / 루트 블로커 세션 수 [root_blocker_count]
+  values:
+  - root_blocker_count
+  query_ref: sqlserver_rt_blocking_chain
+- metric_name: sqlserver_rt_blocking_chain_idle_open_tran_root_count
+  type: gauge
+  help: Root blockers that are sleeping with an open transaction / 유휴 상태로 미커밋 트랜잭션을 쥔 루트 블로커 수 [idle_open_tran_root_count]
+  values:
+  - idle_open_tran_root_count
+  query_ref: sqlserver_rt_blocking_chain
+- metric_name: sqlserver_rt_blocking_chain_root_max_open_tran_count
+  type: gauge
+  help: Max open transaction count among root blockers / 루트 블로커의 최대 미커밋 트랜잭션 수 [root_max_open_tran_count]
+  values:
+  - root_max_open_tran_count
+  query_ref: sqlserver_rt_blocking_chain
+- metric_name: sqlserver_rt_tempdb_contention_pagelatch_waiting_tasks
+  type: gauge
+  help: Tasks currently waiting on tempdb PAGELATCH / tempdb PAGELATCH 대기 태스크 수 [pagelatch_waiting_tasks]
+  values:
+  - pagelatch_waiting_tasks
+  query_ref: sqlserver_rt_tempdb_contention
+- metric_name: sqlserver_rt_tempdb_contention_pagelatch_max_wait_ms
+  type: gauge
+  help: Longest current tempdb PAGELATCH wait (ms) / 현재 tempdb PAGELATCH 최장 대기(ms) [pagelatch_max_wait_ms]
+  values:
+  - pagelatch_max_wait_ms
+  query_ref: sqlserver_rt_tempdb_contention
+- metric_name: sqlserver_rt_tempdb_contention_pageiolatch_waiting_tasks
+  type: gauge
+  help: Tasks currently waiting on tempdb PAGEIOLATCH / tempdb PAGEIOLATCH 대기 태스크 수 [pageiolatch_waiting_tasks]
+  values:
+  - pageiolatch_waiting_tasks
+  query_ref: sqlserver_rt_tempdb_contention
+- metric_name: sqlserver_rt_version_store_age_active_snapshot_tran_count
+  type: gauge
+  help: Active snapshot transactions / 활성 스냅샷 트랜잭션 수 [active_snapshot_tran_count]
+  values:
+  - active_snapshot_tran_count
+  query_ref: sqlserver_rt_version_store_age
+- metric_name: sqlserver_rt_version_store_age_oldest_snapshot_tran_seconds
+  type: gauge
+  help: Oldest active snapshot transaction age (seconds) / 최장 활성 스냅샷 트랜잭션 수명(초) [oldest_snapshot_tran_seconds]
+  values:
+  - oldest_snapshot_tran_seconds
+  query_ref: sqlserver_rt_version_store_age
+
+# ── GAP-EXPANSION (SS-2 보조형): 버전 스토어 생성/정리량 · 업데이트 충돌 비율 ──
+#   sys.dm_os_performance_counters 의 'Version Generation rate (KB/s)' /
+#   'Version Cleanup rate (KB/s)' 는 이름에 rate 가 들어가지만 cntr_type 이
+#   PERF_COUNTER_BULK_COUNT(272696576) 인 '누적 KB' 값이다. 즉 원시 cntr_value 자체는
+#   초당 비율이 아니다 → type 은 counter 로 노출하고 초당값은 수집측에서
+#   rate()/increase() 로 파생시킨다(gauge 로 두면 누적값을 순간 비율로 오독하게 된다).
+#   'Update conflict ratio' 는 PERF_LARGE_RAW_FRACTION(537003264) 분자라서 원시값만으로는
+#   비율이 아니며, 같은 object 의 'Update conflict ratio base'(PERF_LARGE_RAW_BASE)로
+#   나눠야 한다 — 위 sqlserver_rt_buffer_cache_hit_ratio_hit_ratio 와 동일한 base 분모 패턴.
+#   instance_name = '' 조건으로 인스턴스 1행만 남겨 counter_name 라벨 중복 시계열을 막는다.
+- metric_name: sqlserver_rt_version_store_kb_cntr_value
+  type: counter
+  help: Cumulative version store generation/cleanup KB (counter name says KB/s but cntr_value is cumulative - derive per-second via rate()) / 버전 스토어 생성·정리 누적 KB(초당값은 rate() 파생) [cntr_value]
+  key_labels:
+  - counter_name
+  values:
+  - cntr_value
+  query: |
+    SELECT
+      RTRIM(counter_name) AS counter_name,
+      cntr_value
+    FROM sys.dm_os_performance_counters
+    WHERE object_name LIKE '%:Transactions%'
+      AND instance_name = ''
+      AND counter_name IN (
+        'Version Generation rate (KB/s)',
+        'Version Cleanup rate (KB/s)'
+      )
+    OPTION (MAXDOP 1)
+- metric_name: sqlserver_rt_update_conflict_ratio_ratio
+  type: gauge
+  help: Snapshot update conflict ratio computed as raw fraction divided by its base counter / 스냅샷 업데이트 충돌 비율(원시 분자 ÷ base 카운터) [ratio]
+  values:
+  - ratio
+  query: |
+    SELECT
+      CAST(a.cntr_value AS FLOAT) / CAST(b.cntr_value AS FLOAT) AS ratio
+    FROM sys.dm_os_performance_counters a
+    CROSS JOIN sys.dm_os_performance_counters b
+    WHERE a.counter_name = 'Update conflict ratio'
+      AND a.object_name LIKE '%:Transactions%'
+      AND a.instance_name = ''
+      AND b.counter_name = 'Update conflict ratio base'
+      AND b.object_name LIKE '%:Transactions%'
+      AND b.instance_name = ''
+      AND b.cntr_value > 0
+    OPTION (MAXDOP 1)
+- metric_name: sqlserver_rt_long_running_requests_long_running_count
+  type: gauge
+  help: Long-running requests (>60s) / 장시간 실행 요청 [long_running_count]
+  values:
+  - long_running_count
+  query_ref: sqlserver_rt_long_running_requests
+- metric_name: sqlserver_rt_long_running_requests_max_elapsed_sec
+  type: gauge
+  help: Long-running requests (>60s) / 장시간 실행 요청 [max_elapsed_sec]
+  values:
+  - max_elapsed_sec
+  query_ref: sqlserver_rt_long_running_requests

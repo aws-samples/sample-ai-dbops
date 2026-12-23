@@ -1,0 +1,6 @@
+{
+ "aurora_cluster": "대상: example-postgresql-cluster (writer `example-postgresql-writer`, reader example-postgresql-reader-1) | 엔진 postgresql 16.4 | 111122223333/ap-northeast-2/example-postgresql-cluster",
+ "aurora_cluster_no_reader": "대상: example-postgresql-cluster (writer `example-postgresql-writer`, reader -) | 엔진 postgresql 16.4 | 111122223333/ap-northeast-2/example-postgresql-cluster",
+ "replication_group": "대상: example-valkey-cluster (primary `example-valkey-001`) | 엔진 valkey | 111122223333/ap-northeast-2/example-valkey-cluster",
+ "rds_instance": "대상: example-sqlserver | 엔진 sqlserver 15.00 | 111122223333/ap-northeast-2/example-sqlserver"
+}

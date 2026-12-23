@@ -1,0 +1,87 @@
+# ⚠️ [OPS] awaragi/prometheus-mssql-exporter 는 Docker Hub 이미지입니다.
+#    프라이빗 서브넷 + NAT 미구성 환경에서는 ImagePullBackOff 발생.
+#    권장: 배포 전 이미지를 ECR로 미러링하고 image.repository 를 ECR ARN으로 교체.
+#    (deploy-all.sh 는 imagePullPolicy: IfNotPresent 로 재시도 완화)
+# ═══════════════════════════════════════════════════════════════════════════════
+# NOTE: This Helm values file is NOT used in the current deployment.
+# MSSQL Exporter is deployed via kubectl apply (K8s Secret + Deployment).
+# This file is retained for reference only.
+# 참고: 이 파일은 현재 배포에 사용되지 않습니다.
+# MSSQL Exporter는 kubectl apply (K8s Secret + Deployment) 방식으로 배포됩니다.
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# =============================================================================
+# MSSQL Exporter Helm Values
+# =============================================================================
+# 용도: RDS SQL Server 메트릭 수집
+# 배포 방식: HA (2 레플리카, AZ 분산)
+# 스크래핑: ADOT Collector가 annotation 기반으로 수집
+# 포트: 4000 (prometheus-mssql-exporter 기본 포트)
+# =============================================================================
+
+# -- 컨테이너 이미지 설정
+image:
+  repository: awaragi/prometheus-mssql-exporter
+  # PRODUCTION(exporters/sqlserver/deployment.yaml)과 버전 통일 — 0.7.1 태그는 Docker Hub에
+  # 존재하지 않음이 확인되어(2026-10-15) v1.3.0으로 교정(latest와 동일 digest, 재현성 확보)
+  tag: "v1.3.0"
+  pullPolicy: IfNotPresent
+
+# -- MSSQL 연결 설정
+mssql:
+  # deploy-all.sh에서 --set으로 실제 RDS 엔드포인트 오버라이드
+  host: "PLACEHOLDER"
+  port: 1433
+  username: "admin"
+  password: "CHANGEME_SET_VIA_HELM_SET_FLAG"
+
+# -- 레플리카 수 (HA 구성)
+replicaCount: 2
+
+# -- EXPORTER-HA-1: prometheus.io/* Pod 어노테이션 제거.
+#   prometheus 차트 기본 job(kubernetes-pods)이 이 어노테이션을 보고 같은 Pod 를 또 수집하면
+#   job=kubernetes-pods / db_instance 없음 인 중복 시계열이 생겨 차트·AI 집계가 어긋난다.
+#   수집은 deploy-all.sh 의 extraScrapeConfigs 전용 job(엔진 job + 사이드카 job)만 담당한다.
+
+# -- 서비스 설정
+service:
+  type: ClusterIP
+  port: 4000
+  targetPort: 4000
+
+# -- 서비스 어카운트
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+# =============================================================================
+# 리소스 제한 설정
+# =============================================================================
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 200m
+    memory: 128Mi
+
+# =============================================================================
+# EXPORTER-HA-1: Pod Anti-Affinity — required(hard), 노드(hostname) 단위
+# =============================================================================
+#   키는 '이 릴리스(= 같은 DB 를 보는 같은 Exporter)' 로만 한정한다. app.kubernetes.io/name
+#   (엔진 전체)으로 잡으면 다른 DB 의 같은 엔진 Exporter 까지 서로 배제해 DB 수 > 노드 수
+#   에서 Pending 이 된다.
+#   soft(preferred) + zone 키였던 기존 설정은 리소스 압박 시 두 replica 가 같은 노드에
+#   몰리는 것을 막지 못해(노드 1대 장애 = 해당 DB 수집 전면 중단) hard + hostname 으로 올렸다.
+#   전제: 워커 노드 >= 2. 단일 노드에서는 2번째 replica 가 Pending 으로 남는다(fail-visible).
+affinity:
+  podAntiAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      - labelSelector:
+          matchExpressions:
+            - key: app.kubernetes.io/instance
+              operator: In
+              values:
+                - mssql-exporter
+        topologyKey: kubernetes.io/hostname

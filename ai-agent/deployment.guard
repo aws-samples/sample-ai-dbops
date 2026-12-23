@@ -1,0 +1,50 @@
+let buckets = Resources.*[ Type == 'AWS::S3::Bucket' ]
+let secrets = Resources.*[ Type == 'AWS::SecretsManager::Secret' ]
+let functions = Resources.*[ Type == 'AWS::Lambda::Function' ]
+let short_functions = Resources.*[ Type == 'AWS::Lambda::Function' Properties.Handler != 'executor.lambda_handler' ]
+let tables = Resources.*[ Type == 'AWS::DynamoDB::Table' ]
+
+rule private_encrypted_artifacts when %buckets !empty {
+    %buckets.Properties.PublicAccessBlockConfiguration {
+        BlockPublicAcls == true
+        BlockPublicPolicy == true
+        IgnorePublicAcls == true
+        RestrictPublicBuckets == true
+    }
+    %buckets.Properties.BucketEncryption.ServerSideEncryptionConfiguration !empty
+}
+
+rule generated_agent_passwords when %secrets !empty {
+    %secrets.Properties.GenerateSecretString {
+        GenerateStringKey == 'password'
+        PasswordLength >= 32
+        ExcludePunctuation == true
+    }
+    %secrets.Properties.SecretString !exists
+}
+
+rule lambda_runtime_and_bounded_timeout when %functions !empty {
+    %functions.Properties {
+        Runtime == 'python3.12'
+        Timeout <= 900
+        Role exists
+    }
+}
+
+rule non_executor_timeout when %short_functions !empty {
+    %short_functions.Properties.Timeout <= 300
+}
+
+rule encrypted_journal_and_approval_state when %tables !empty {
+    %tables.Properties {
+        SSESpecification.SSEEnabled == true
+        PointInTimeRecoverySpecification.PointInTimeRecoveryEnabled == true
+    }
+}
+
+rule fixed_read_facade when Resources.SessionReadFunction exists {
+    Resources.SessionReadFunction.Properties.Handler == 'session_read.lambda_handler'
+    Resources.SessionReadRole.Properties.Policies[0].PolicyDocument.Statement[0].Action == 'dynamodb:GetItem'
+    Resources.SessionReadRole.Properties.Policies[0].PolicyDocument.Statement[1].Action == 'lambda:InvokeFunction'
+    Resources.SessionReadRole.Properties.Policies[0].PolicyDocument.Statement[1].Resource.'Fn::Sub' == 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${EnvName}-diag'
+}

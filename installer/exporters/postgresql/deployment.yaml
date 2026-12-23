@@ -1,0 +1,190 @@
+# =============================================================================
+# [EXPORTER-HA 경고] 이 파일은 참조용(reference-only)이며 어떤 배포 스크립트도
+# kubectl apply 하지 않는다. 실제 배포 매니페스트는 deploy.sh 내부 히어독이
+# 생성한다. 아래 내용의 prometheus.io/* 어노테이션과 단일 replica 구성은
+# 현재 운영 계약(endpoints 기반 전용 job + replicas 2 + required anti-affinity)과
+# 일치하지 않는다. 수정할 경우 deploy.sh 를 수정해야 한다.
+# =============================================================================
+# =============================================================================
+# PostgreSQL Exporter Deployment
+# PostgreSQL 익스포터 배포 매니페스트
+# -----------------------------------------------------------------------------
+# Aurora PostgreSQL / RDS PostgreSQL 인스턴스의 메트릭을 수집하는 Prometheus 익스포터
+# deploy.sh에 의해 envsubst로 플레이스홀더가 치환됩니다.
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  # 배포 이름 - config.yaml의 exporter 이름으로 치환
+  name: ${EXPORTER_NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    app: ${EXPORTER_NAME}
+    component: database-exporter
+    exporter-type: postgresql
+    managed-by: deploy-sh
+spec:
+  # 기본 1 replica, HA 모드에서는 2 replicas (deploy.sh가 조정)
+  replicas: ${REPLICAS:-1}
+  selector:
+    matchLabels:
+      app: ${EXPORTER_NAME}
+  # 롤링 업데이트 전략 - 무중단 배포 보장
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: ${EXPORTER_NAME}
+        component: database-exporter
+        exporter-type: postgresql
+      annotations:
+        # Prometheus 자동 스크래핑 설정
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9187"
+        prometheus.io/path: "/metrics"
+    spec:
+      # HA 모드: Pod Anti-Affinity로 동일 노드 배치 방지
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    - key: app
+                      operator: In
+                      values:
+                        - ${EXPORTER_NAME}
+                topologyKey: kubernetes.io/hostname
+      # 서비스 계정 (IRSA 사용 시 필요)
+      serviceAccountName: ${EXPORTER_NAME}
+      # 보안 컨텍스트 - 최소 권한 원칙
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        fsGroup: 65534
+      containers:
+        - name: postgres-exporter
+          image: prometheuscommunity/postgres-exporter:v0.16.0
+          imagePullPolicy: IfNotPresent
+          # PG-WIRE-1: 커스텀 쿼리(pg_replication_lag 등)를 로드. 이 수동 템플릿에도
+          #   deploy.sh / discovery.sh 와 동일한 등급별 ConfigMap(${PG_QUERIES_CM})을 연결한다.
+          #   ⚠️ --extend.query-path 는 postgres_exporter deprecated(v0.16.0 에서는 동작).
+          args:
+            - "--extend.query-path=/etc/postgres-exporter/queries.yaml"
+            # PG-WALRCV-1: postgres_exporter v0.16 의 stat_wal_receiver 는 defaultDisabled 컬렉터로
+            #   플래그 없이는 수집되지 않는다(E+ 경로 — 커스텀 쿼리로 중복 구현하지 않는다).
+            #   이 파일은 수동 적용용이라 PG_ENABLE_WAL_RECEIVER 를 읽어 줄 스크립트가 없으므로
+            #   안전한 기본값(OFF)을 리터럴로 고정한다. streaming standby 를 직접 모니터링할 때만
+            #   아래 줄을 "--collector.stat_wal_receiver" 로 바꿀 것.
+            #   Aurora PostgreSQL Reader 는 물리 복제가 아닌 공유 스토리지 기반이므로
+            #   pg_stat_wal_receiver 가 비어 있고, 켜도 얻을 것이 없다.
+            #   ⚠️ v0.16 컬렉터는 slot_name 이 NULL 인 행을 버린다 → primary_slot_name 미설정
+            #      standby 는 ON 으로 둬도 지표가 나오지 않는다(내장 컬렉터의 제약).
+            - "--no-collector.stat_wal_receiver"
+          ports:
+            - name: metrics
+              containerPort: 9187
+              protocol: TCP
+          env:
+            # PostgreSQL 접속 URI - Secret에서 주입
+            # 형식: host:port/dbname?sslmode=require
+            - name: DATA_SOURCE_URI
+              valueFrom:
+                secretKeyRef:
+                  name: ${EXPORTER_NAME}-secret
+                  key: DATA_SOURCE_URI
+            # PostgreSQL 사용자명 - Secret에서 주입
+            - name: DATA_SOURCE_USER
+              valueFrom:
+                secretKeyRef:
+                  name: ${EXPORTER_NAME}-secret
+                  key: DATA_SOURCE_USER
+            # PostgreSQL 비밀번호 - Secret에서 주입
+            - name: DATA_SOURCE_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: ${EXPORTER_NAME}-secret
+                  key: DATA_SOURCE_PASS
+            # 대상 DB 엔드포인트 (참조용 환경변수)
+            - name: DB_ENDPOINT
+              value: "${DB_ENDPOINT}"
+            - name: DB_PORT
+              value: "${DB_PORT}"
+            # 모든 데이터베이스 자동 탐색 (per-DB 메트릭 수집)
+            - name: PG_EXPORTER_AUTO_DISCOVER_DATABASES
+              value: "true"
+            # rdsadmin/template DB 제외 (Aurora/RDS 불필요 메트릭·권한오류 방지)
+            - name: PG_EXPORTER_EXCLUDE_DATABASES
+              value: "rdsadmin,template0,template1"
+          # PG-WIRE-1: 커스텀 쿼리 ConfigMap 마운트
+          volumeMounts:
+            - name: custom-queries
+              mountPath: /etc/postgres-exporter
+              readOnly: true
+          # 리소스 요청/제한 - 모니터링 워크로드에 적합한 크기
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          # Liveness Probe - 컨테이너 생존 확인
+          livenessProbe:
+            httpGet:
+              # v0.16의 루트 페이지로 프로세스 응답 확인. DB 연결은 수집 지표로 확인.
+              path: /
+              port: metrics
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          # Readiness Probe - 트래픽 수신 준비 확인
+          readinessProbe:
+            httpGet:
+              path: /
+              port: metrics
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          # --- CSI Secret Volume Mount (선택) ---
+          # config.yaml의 monitoring.secret_provider: "csi" 사용 시 활성화
+          # volumeMounts:
+          #   - name: secrets-store
+          #     mountPath: "/mnt/secrets"
+          #     readOnly: true
+      # 종료 시 graceful shutdown 대기 시간
+      terminationGracePeriodSeconds: 30
+      dnsPolicy: ClusterFirst
+      restartPolicy: Always
+      # PG-WIRE-1: 등급별 커스텀 쿼리 중앙본. ${PG_QUERIES_CM} 은 envsubst 로 치환해야 하며
+      #   (예: PG_QUERIES_CM=postgresql-custom-queries-gold envsubst < deployment.yaml | kubectl apply -f -)
+      #   ConfigMap 이 아직 없어도 Pod 가 뜨도록 optional: true 로 둔다.
+      volumes:
+        - name: custom-queries
+          configMap:
+            name: ${PG_QUERIES_CM}
+            optional: true
+      # --- CSI Secret Volume (선택) ---
+      # Secrets Store CSI Driver를 사용하여 AWS Secrets Manager에서 직접 마운트
+      # 패스워드 로테이션이 자동 반영됩니다.
+      # config.yaml의 monitoring.secret_provider: "csi" 사용 시 아래 주석 해제
+      #
+      # volumes:
+      #   - name: secrets-store
+      #     csi:
+      #       driver: secrets-store.csi.k8s.io
+      #       readOnly: true
+      #       volumeAttributes:
+      #         secretProviderClass: "db-credentials-postgresql"
+      #
+      # 위 설정 사용 시 env의 secretKeyRef 대신 파일 기반으로 비밀번호를 읽습니다:
+      #   DATA_SOURCE_PASS_FILE=/mnt/secrets/pg-password
+      #
+      # 참조: infrastructure/secrets-store-csi.yaml

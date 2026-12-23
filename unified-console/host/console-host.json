@@ -1,0 +1,1849 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Unified AI DBOps, central management and installation console: Cognito + CloudFront + streaming REST API + private NLB/EC2. Reuses existing monitoring.",
+  "Metadata": {
+    "AWSToolsMetrics": {
+      "AWSAgentToolkit": "aws-cloudformation@3"
+    },
+    "Context": {
+      "Must": [
+        "Preserve account VPC Block Public Access",
+        "No public EC2 address or SSH",
+        "Preserve Cognito PKCE, approval isolation and all three application contracts"
+      ],
+      "Rationale": "HTTP API buffers AI SSE; REST private integration uses STREAM response transfer."
+    }
+  },
+  "Parameters": {
+    "EnvName": {
+      "Type": "String",
+      "Default": "dbops-unified",
+      "AllowedPattern": "^[a-z0-9-]{1,24}$"
+    },
+    "InfraPrefix": {
+      "Type": "String",
+      "Default": "db-ai-ops",
+      "Description": "networking 스택 이름 접두사 (Export <InfraPrefix>-VpcId, -PrivateSubnets)"
+    },
+    "CodeKey": {
+      "Type": "String",
+      "AllowedPattern": "^unified-console/[a-f0-9]{64}\\.tgz$"
+    },
+    "InstanceType": {
+      "Type": "String",
+      "Default": "t3.large",
+      "AllowedValues": [
+        "t3.large",
+        "m5.large"
+      ]
+    },
+    "AmiId": {
+      "Type": "AWS::EC2::Image::Id"
+    },
+    "MfaMode": {
+      "Type": "String",
+      "Default": "OFF",
+      "AllowedValues": [
+        "OFF",
+        "OPTIONAL",
+        "ON"
+      ],
+      "Description": "통합 콘솔 MFA 설정. 기본 OFF(아이디·비밀번호 로그인)."
+    },
+    "ApproverGroup": {
+      "Type": "String",
+      "Default": "dbops-approver",
+      "AllowedPattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "AllowedCidrs": {
+      "Type": "CommaDelimitedList",
+      "Default": "",
+      "Description": "접속을 허용할 공인 IPv4 대역 (예 203.0.113.10/32). CloudFront Function 이 나머지를 403 으로 막는다. 비우면 IP 검사 없이 Cognito 로그인만으로 막는다"
+    },
+    "EksClusterName": {
+      "Type": "String",
+      "Default": "recording-dbmon-eks"
+    },
+    "DomainName": {
+      "Type": "String",
+      "Default": "",
+      "MaxLength": 253,
+      "AllowedPattern": "^$|^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$",
+      "Description": "선택. 콘솔 주소로 쓸 자체 도메인 이름 (소문자, 예 console.example.com). 비우면 CloudFront 기본 주소"
+    },
+    "CertificateArn": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "^$|^arn:aws[a-z-]*:acm:us-east-1:[0-9]{12}:certificate/[0-9a-f-]{36}$",
+      "Description": "DomainName 을 넣을 때만. 그 이름을 담은 us-east-1 리전 ACM 인증서 ARN"
+    },
+    "CreateApiGatewayAccountRole": {
+      "Type": "String",
+      "Default": "true",
+      "AllowedValues": [
+        "true",
+        "false"
+      ],
+      "Description": "true: set a new API Gateway CloudWatch Logs role as this Region's account setting (replaces the current one). false: only if that role is already set; else the API stage fails."
+    },
+    "CodeSha256": {
+      "Type": "String",
+      "AllowedPattern": "^[a-f0-9]{64}$"
+    },
+    "VpcCidr": {
+      "Type": "String",
+      "Default": "10.0.0.0/16",
+      "Description": "Existing VPC CIDR for private EKS/Prometheus connections"
+    },
+    "CentralOptionsJson": {
+      "Type": "String",
+      "Default": "[]",
+      "Description": "Validated central serve argument array; no credentials"
+    },
+    "MetricsSourceJson": {
+      "Type": "String",
+      "Default": "{}",
+      "Description": "Verified cluster/namespace/service/service_port/local_port connection"
+    }
+  },
+  "Rules": {
+    "CustomDomainInputs": {
+      "Assertions": [
+        {
+          "Assert": {
+            "Fn::Or": [
+              {
+                "Fn::And": [
+                  {
+                    "Fn::Equals": [
+                      {
+                        "Ref": "DomainName"
+                      },
+                      ""
+                    ]
+                  },
+                  {
+                    "Fn::Equals": [
+                      {
+                        "Ref": "CertificateArn"
+                      },
+                      ""
+                    ]
+                  }
+                ]
+              },
+              {
+                "Fn::And": [
+                  {
+                    "Fn::Not": [
+                      {
+                        "Fn::Equals": [
+                          {
+                            "Ref": "DomainName"
+                          },
+                          ""
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "Fn::Not": [
+                      {
+                        "Fn::Equals": [
+                          {
+                            "Ref": "CertificateArn"
+                          },
+                          ""
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "AssertDescription": "DomainName and CertificateArn must be set together (us-east-1 ACM certificate), or both left empty."
+        }
+      ]
+    }
+  },
+  "Conditions": {
+    "IpAllowOn": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Fn::Join": [
+                "",
+                {
+                  "Ref": "AllowedCidrs"
+                }
+              ]
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "CustomDomain": {
+      "Fn::And": [
+        {
+          "Fn::Not": [
+            {
+              "Fn::Equals": [
+                {
+                  "Ref": "DomainName"
+                },
+                ""
+              ]
+            }
+          ]
+        },
+        {
+          "Fn::Not": [
+            {
+              "Fn::Equals": [
+                {
+                  "Ref": "CertificateArn"
+                },
+                ""
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "MfaEnabled": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "MfaMode"
+            },
+            "OFF"
+          ]
+        }
+      ]
+    },
+    "CreateApiGatewayAccountRole": {
+      "Fn::Equals": [
+        {
+          "Ref": "CreateApiGatewayAccountRole"
+        },
+        "true"
+      ]
+    }
+  },
+  "Resources": {
+    "UserPool": {
+      "Type": "AWS::Cognito::UserPool",
+      "Properties": {
+        "UserPoolName": {
+          "Fn::Sub": "${EnvName}-console"
+        },
+        "UsernameAttributes": [
+          "email"
+        ],
+        "AutoVerifiedAttributes": [
+          "email"
+        ],
+        "AdminCreateUserConfig": {
+          "AllowAdminCreateUserOnly": true
+        },
+        "MfaConfiguration": {
+          "Ref": "MfaMode"
+        },
+        "EnabledMfas": {
+          "Fn::If": [
+            "MfaEnabled",
+            [
+              "SOFTWARE_TOKEN_MFA"
+            ],
+            {
+              "Ref": "AWS::NoValue"
+            }
+          ]
+        },
+        "AccountRecoverySetting": {
+          "RecoveryMechanisms": [
+            {
+              "Name": "verified_email",
+              "Priority": 1
+            }
+          ]
+        },
+        "Policies": {
+          "PasswordPolicy": {
+            "MinimumLength": 12,
+            "RequireLowercase": true,
+            "RequireUppercase": true,
+            "RequireNumbers": true,
+            "RequireSymbols": true,
+            "TemporaryPasswordValidityDays": 3
+          }
+        },
+        "UserPoolTags": {
+          "Project": "ai-dbops-workshop",
+          "Component": "dbops-agent"
+        }
+      },
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Metadata": {
+        "com.aws.cloudformation.Context": {
+          "why": "Shared password sign-in; MFA defaults OFF at the operator's request and remains configurable.",
+          "must": [
+            "Preserve the user pool identity and existing users/groups",
+            "Keep self-signup disabled",
+            "Omit enabled MFA methods when MfaMode is OFF; Cognito rejects OFF with an enabled method"
+          ]
+        }
+      }
+    },
+    "UserPoolDomain": {
+      "Type": "AWS::Cognito::UserPoolDomain",
+      "Properties": {
+        "UserPoolId": {
+          "Ref": "UserPool"
+        },
+        "Domain": {
+          "Fn::Join": [
+            "-",
+            [
+              {
+                "Ref": "EnvName"
+              },
+              "console",
+              {
+                "Fn::Select": [
+                  0,
+                  {
+                    "Fn::Split": [
+                      "-",
+                      {
+                        "Fn::Select": [
+                          2,
+                          {
+                            "Fn::Split": [
+                              "/",
+                              {
+                                "Ref": "AWS::StackId"
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "ApproverUserGroup": {
+      "Type": "AWS::Cognito::UserPoolGroup",
+      "Properties": {
+        "UserPoolId": {
+          "Ref": "UserPool"
+        },
+        "GroupName": {
+          "Ref": "ApproverGroup"
+        },
+        "Description": "Can approve actions (users in no group can only view, investigate and ask) / 조치 승인 가능 (그룹이 없는 사용자는 조회·조사·질문만)"
+      }
+    },
+    "UserPoolClient": {
+      "Type": "AWS::Cognito::UserPoolClient",
+      "Properties": {
+        "UserPoolId": {
+          "Ref": "UserPool"
+        },
+        "ClientName": {
+          "Fn::Sub": "${EnvName}-console-web"
+        },
+        "GenerateSecret": false,
+        "AllowedOAuthFlowsUserPoolClient": true,
+        "AllowedOAuthFlows": [
+          "code"
+        ],
+        "AllowedOAuthScopes": [
+          "openid",
+          "email"
+        ],
+        "SupportedIdentityProviders": [
+          "COGNITO"
+        ],
+        "CallbackURLs": [
+          {
+            "Fn::Sub": [
+              "https://${PublicHost}/auth/callback",
+              {
+                "PublicHost": {
+                  "Fn::If": [
+                    "CustomDomain",
+                    {
+                      "Ref": "DomainName"
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "Distribution",
+                        "DomainName"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ],
+        "LogoutURLs": [
+          {
+            "Fn::Sub": [
+              "https://${PublicHost}/auth/signed-out",
+              {
+                "PublicHost": {
+                  "Fn::If": [
+                    "CustomDomain",
+                    {
+                      "Ref": "DomainName"
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "Distribution",
+                        "DomainName"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ],
+        "ExplicitAuthFlows": [
+          "ALLOW_USER_SRP_AUTH",
+          "ALLOW_REFRESH_TOKEN_AUTH"
+        ],
+        "PreventUserExistenceErrors": "ENABLED",
+        "EnableTokenRevocation": true,
+        "IdTokenValidity": 8,
+        "AccessTokenValidity": 8,
+        "RefreshTokenValidity": 1,
+        "TokenValidityUnits": {
+          "IdToken": "hours",
+          "AccessToken": "hours",
+          "RefreshToken": "days"
+        }
+      }
+    },
+    "WebConfigParam": {
+      "Type": "AWS::SSM::Parameter",
+      "Properties": {
+        "Name": {
+          "Fn::Sub": "/${EnvName}/console-web/config"
+        },
+        "Type": "String",
+        "Description": "AI DBOps web console settings (no secrets)",
+        "Value": {
+          "Fn::Sub": [
+            "{\"user_pool_id\":\"${UserPool}\",\"client_id\":\"${UserPoolClient}\",\"domain\":\"${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com\",\"public_host\":\"${PublicHost}\",\"approver_group\":\"${ApproverGroup}\",\"code_bucket\":\"${Bucket}\",\"code_key\":\"${CodeKey}\",\"code_sha256\":\"${CodeSha256}\",\"origin_secret_arn\":\"${OriginSecret}\",\"account_id\":\"${AWS::AccountId}\",\"eks_cluster_name\":\"${EksClusterName}\",\"central_options\":${CentralOptionsJson},\"metrics_source\":${MetricsSourceJson}}",
+            {
+              "Bucket": {
+                "Fn::ImportValue": {
+                  "Fn::Sub": "${EnvName}-ArtifactsBucket"
+                }
+              },
+              "PublicHost": {
+                "Fn::If": [
+                  "CustomDomain",
+                  {
+                    "Ref": "DomainName"
+                  },
+                  {
+                    "Fn::GetAtt": [
+                      "Distribution",
+                      "DomainName"
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    "ConsoleRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": {
+          "Fn::Sub": "${EnvName}-console-web"
+        },
+        "Description": "Unified console host: infrastructure installer plus isolated AI approval interface",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ec2.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+          },
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/AdministratorAccess"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "dbops-console-web",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "ReadWebConfig",
+                  "Effect": "Allow",
+                  "Action": "ssm:GetParameter",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${EnvName}/console-web/config"
+                  }
+                },
+                {
+                  "Sid": "ReadCodeBundle",
+                  "Effect": "Allow",
+                  "Action": "s3:GetObject",
+                  "Resource": {
+                    "Fn::Sub": [
+                      "arn:${AWS::Partition}:s3:::${Bucket}/unified-console/*",
+                      {
+                        "Bucket": {
+                          "Fn::ImportValue": {
+                            "Fn::Sub": "${EnvName}-ArtifactsBucket"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "Sid": "LabDescribeCluster",
+                  "Effect": "Allow",
+                  "Action": "eks:DescribeCluster",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:eks:${AWS::Region}:${AWS::AccountId}:cluster/${EksClusterName}"
+                  }
+                },
+                {
+                  "Sid": "DiscoverStacks",
+                  "Effect": "Allow",
+                  "Action": "cloudformation:ListExports",
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "StartIncident",
+                  "Effect": "Allow",
+                  "Action": "states:StartExecution",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${EnvName}-incident"
+                  }
+                },
+                {
+                  "Sid": "ViewExecutions",
+                  "Effect": "Allow",
+                  "Action": [
+                    "states:DescribeExecution",
+                    "states:GetExecutionHistory"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:execution:${EnvName}-incident:*"
+                  }
+                },
+                {
+                  "Sid": "ReadJournal",
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:GetItem",
+                    "dynamodb:Query",
+                    "dynamodb:Scan"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": [
+                      "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Table}",
+                      {
+                        "Table": {
+                          "Fn::Sub": "${EnvName}-journal"
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "Sid": "ReadApprovalRecords",
+                  "Effect": "Allow",
+                  "Action": "dynamodb:GetItem",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EnvName}-approvals"
+                  }
+                },
+                {
+                  "Sid": "ReadReports",
+                  "Effect": "Allow",
+                  "Action": "s3:GetObject",
+                  "Resource": {
+                    "Fn::Sub": [
+                      "arn:${AWS::Partition}:s3:::${Bucket}/journal/*",
+                      {
+                        "Bucket": {
+                          "Fn::ImportValue": {
+                            "Fn::Sub": "${EnvName}-ArtifactsBucket"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "Sid": "WriteChat",
+                  "Effect": "Allow",
+                  "Action": "s3:PutObject",
+                  "Resource": [
+                    {
+                      "Fn::Sub": [
+                        "arn:${AWS::Partition}:s3:::${Bucket}/journal/*/chat/*",
+                        {
+                          "Bucket": {
+                            "Fn::ImportValue": {
+                              "Fn::Sub": "${EnvName}-ArtifactsBucket"
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "Fn::Sub": [
+                        "arn:${AWS::Partition}:s3:::${Bucket}/journal/*/steer/*",
+                        {
+                          "Bucket": {
+                            "Fn::ImportValue": {
+                              "Fn::Sub": "${EnvName}-ArtifactsBucket"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "Sid": "ListChat",
+                  "Effect": "Allow",
+                  "Action": "s3:ListBucket",
+                  "Resource": {
+                    "Fn::Sub": [
+                      "arn:${AWS::Partition}:s3:::${Bucket}",
+                      {
+                        "Bucket": {
+                          "Fn::ImportValue": {
+                            "Fn::Sub": "${EnvName}-ArtifactsBucket"
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "Condition": {
+                    "StringLike": {
+                      "s3:prefix": [
+                        "journal/*/chat/*",
+                        "journal/*/steer/*"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "Sid": "QueryMetrics",
+                  "Effect": "Allow",
+                  "Action": [
+                    "aps:QueryMetrics",
+                    "aps:ListWorkspaces"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "ReadCloudWatchMetrics",
+                  "Effect": "Allow",
+                  "Action": "cloudwatch:GetMetricData",
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "SubmitApproval",
+                  "Effect": "Allow",
+                  "Action": "lambda:InvokeFunction",
+                  "Resource": {
+                    "Fn::Sub": [
+                      "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Fn}",
+                      {
+                        "Fn": {
+                          "Fn::Sub": "${EnvName}-approval"
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "Sid": "RecheckPlannedSession",
+                  "Effect": "Allow",
+                  "Action": "lambda:InvokeFunction",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${EnvName}-session-read"
+                  }
+                },
+                {
+                  "Sid": "FleetView",
+                  "Effect": "Allow",
+                  "Action": [
+                    "rds:DescribeDBClusters",
+                    "rds:DescribeDBInstances",
+                    "elasticache:DescribeReplicationGroups"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "DenyTaskTokenUse",
+                  "Effect": "Deny",
+                  "Action": [
+                    "states:SendTaskSuccess",
+                    "states:SendTaskFailure",
+                    "states:SendTaskHeartbeat"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "DenyExecutionTampering",
+                  "Effect": "Deny",
+                  "Action": [
+                    "states:StopExecution",
+                    "states:UpdateStateMachine",
+                    "states:DeleteStateMachine",
+                    "states:RedriveExecution"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "DenyDirectExecutor",
+                  "Effect": "Deny",
+                  "Action": "lambda:InvokeFunction",
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${EnvName}-executor"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${EnvName}-diag"
+                    },
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${EnvName}-steps"
+                    }
+                  ]
+                },
+                {
+                  "Sid": "DenyAgentFunctionChanges",
+                  "Effect": "Deny",
+                  "Action": [
+                    "lambda:UpdateFunctionCode",
+                    "lambda:UpdateFunctionConfiguration",
+                    "lambda:AddPermission",
+                    "lambda:PutFunctionConcurrency",
+                    "lambda:DeleteFunction",
+                    "lambda:CreateFunctionUrlConfig"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${EnvName}-*"
+                  }
+                },
+                {
+                  "Sid": "DenyRecordWrites",
+                  "Effect": "Deny",
+                  "Action": [
+                    "dynamodb:PutItem",
+                    "dynamodb:UpdateItem",
+                    "dynamodb:DeleteItem",
+                    "dynamodb:BatchWriteItem",
+                    "dynamodb:PartiQLInsert",
+                    "dynamodb:PartiQLUpdate",
+                    "dynamodb:PartiQLDelete"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EnvName}-approvals"
+                    },
+                    {
+                      "Fn::Sub": [
+                        "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Table}",
+                        {
+                          "Table": {
+                            "Fn::Sub": "${EnvName}-journal"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "Sid": "DenyAgentSecrets",
+                  "Effect": "Deny",
+                  "Action": [
+                    "secretsmanager:GetSecretValue",
+                    "secretsmanager:PutSecretValue",
+                    "secretsmanager:UpdateSecret"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${EnvName}/*"
+                  }
+                },
+                {
+                  "Sid": "ReadOriginSecret",
+                  "Effect": "Allow",
+                  "Action": "secretsmanager:GetSecretValue",
+                  "Resource": {
+                    "Ref": "OriginSecret"
+                  }
+                },
+                {
+                  "Sid": "ReadApprovalSession",
+                  "Effect": "Allow",
+                  "Action": "lambda:InvokeFunction",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${EnvName}-session-read"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "ai-dbops-workshop"
+          },
+          {
+            "Key": "Component",
+            "Value": "dbops-agent"
+          }
+        ]
+      },
+      "Metadata": {
+        "Must": "Only trusted deployment administrators receive console accounts",
+        "Rationale": "Installer provisions IAM, EKS, networking and optional integrations; its existing admin scope is retained. Task-token use, direct AI executors, approval record writes and AI DB secrets remain explicitly denied. This is an administrative console, not a tenant or untrusted-user boundary."
+      }
+    },
+    "ConsoleInstanceProfile": {
+      "Type": "AWS::IAM::InstanceProfile",
+      "Properties": {
+        "Roles": [
+          {
+            "Ref": "ConsoleRole"
+          }
+        ]
+      }
+    },
+    "ConsoleSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "Private unified host accepts only its internal NLB",
+        "VpcId": {
+          "Fn::ImportValue": {
+            "Fn::Sub": "${InfraPrefix}-VpcId"
+          }
+        },
+        "SecurityGroupIngress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 8800,
+            "ToPort": 8800,
+            "SourceSecurityGroupId": {
+              "Ref": "NlbSecurityGroup"
+            },
+            "Description": "Internal NLB"
+          }
+        ],
+        "SecurityGroupEgress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "0.0.0.0/0",
+            "Description": "AWS APIs, Cognito and verified package downloads via existing NAT"
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 1,
+            "ToPort": 65535,
+            "CidrIp": {
+              "Ref": "VpcCidr"
+            },
+            "Description": "Selected private monitoring and EKS endpoints"
+          }
+        ]
+      },
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain"
+    },
+    "ConsoleInstance": {
+      "Type": "AWS::EC2::Instance",
+      "Properties": {
+        "ImageId": {
+          "Ref": "AmiId"
+        },
+        "InstanceType": {
+          "Ref": "InstanceType"
+        },
+        "IamInstanceProfile": {
+          "Ref": "ConsoleInstanceProfile"
+        },
+        "SubnetId": {
+          "Fn::Select": [
+            0,
+            {
+              "Fn::Split": [
+                ",",
+                {
+                  "Fn::ImportValue": {
+                    "Fn::Sub": "${InfraPrefix}-PrivateSubnets"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "SecurityGroupIds": [
+          {
+            "Ref": "ConsoleSecurityGroup"
+          }
+        ],
+        "MetadataOptions": {
+          "HttpTokens": "required",
+          "HttpPutResponseHopLimit": 1,
+          "HttpEndpoint": "enabled"
+        },
+        "BlockDeviceMappings": [
+          {
+            "DeviceName": "/dev/xvda",
+            "Ebs": {
+              "VolumeSize": 50,
+              "VolumeType": "gp3",
+              "Encrypted": true,
+              "DeleteOnTermination": false
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": {
+              "Fn::Sub": "${EnvName}-console-web"
+            }
+          },
+          {
+            "Key": "Project",
+            "Value": "ai-dbops-workshop"
+          },
+          {
+            "Key": "Component",
+            "Value": "dbops-agent"
+          }
+        ],
+        "UserData": {
+          "Fn::Base64": {
+            "Fn::Sub": "#!/bin/bash\nset -euo pipefail\ndnf install -y python3.11 python3.11-pip nginx docker git jq gettext postgresql15 tar gzip bzip2 unzip redis6\npython3.11 -m venv /opt/dbops-runtime\n/opt/dbops-runtime/bin/pip install --disable-pip-version-check boto3==1.44.4 PyYAML==6.0.3\nid dbops >/dev/null 2>&1 || useradd --system --home-dir /var/lib/dbops-unified --shell /sbin/nologin dbops\nusermod -a -G docker dbops\ninstall -d -m 750 /opt/dbops-unified/app\n/opt/dbops-runtime/bin/python - <<'PY'\nimport boto3, hashlib, json, time\nfrom pathlib import Path\ns = boto3.Session(region_name='${AWS::Region}')\nssm = s.client('ssm')\nfor attempt in range(120):\n    try:\n        cfg = json.loads(ssm.get_parameter(Name='/${EnvName}/console-web/config')['Parameter']['Value'])\n        break\n    except ssm.exceptions.ParameterNotFound:\n        time.sleep(10)\nelse:\n    raise RuntimeError('Console configuration was not created within 20 minutes')\ns.client('s3').download_file(cfg['code_bucket'], cfg['code_key'], '/tmp/unified-console.tgz')\nassert hashlib.sha256(Path('/tmp/unified-console.tgz').read_bytes()).hexdigest() == cfg['code_sha256']\nPY\ntar -xzf /tmp/unified-console.tgz -C /opt/dbops-unified/app --no-same-owner\nrm /tmp/unified-console.tgz\n# kubectl verifies the upstream SHA256 before installation.\nKVER=$(curl --fail --silent --show-error https://dl.k8s.io/release/stable.txt)\ncurl -fsSL \"https://dl.k8s.io/release/$KVER/bin/linux/amd64/kubectl\" -o /tmp/kubectl\ncurl -fsSL \"https://dl.k8s.io/release/$KVER/bin/linux/amd64/kubectl.sha256\" -o /tmp/kubectl.sha256\nprintf '%s  /tmp/kubectl\\n' \"$(cat /tmp/kubectl.sha256)\" | sha256sum -c -\ninstall -m 755 /tmp/kubectl /usr/local/bin/kubectl\nmkdir -p /tmp/eksctl-install\ncurl -fsSL https://github.com/eksctl-io/eksctl/releases/latest/download/eksctl_Linux_amd64.tar.gz -o /tmp/eksctl-install/eksctl_Linux_amd64.tar.gz\ncurl -fsSL https://github.com/eksctl-io/eksctl/releases/latest/download/eksctl_checksums.txt -o /tmp/eksctl-install/checksums.txt\n(cd /tmp/eksctl-install && grep 'eksctl_Linux_amd64.tar.gz$' checksums.txt | sha256sum -c - && tar -xzf eksctl_Linux_amd64.tar.gz)\ninstall -m 755 /tmp/eksctl-install/eksctl /usr/local/bin/eksctl\ncurl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 -o /tmp/get-helm.sh\nbash /tmp/get-helm.sh\ncurl -fsSL https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 -o /usr/local/bin/yq\nchmod 755 /usr/local/bin/yq\nmkdir -p /tmp/sqlcmd-install\ncurl -fsSL https://github.com/microsoft/go-sqlcmd/releases/download/v1.10.0/sqlcmd-linux-amd64.tar.bz2 -o /tmp/sqlcmd-install/sqlcmd.tar.bz2\ntar -xjf /tmp/sqlcmd-install/sqlcmd.tar.bz2 -C /tmp/sqlcmd-install\ninstall -m 755 /tmp/sqlcmd-install/sqlcmd /usr/local/bin/sqlcmd\nln -sf /usr/bin/redis6-cli /usr/local/bin/redis-cli\n/opt/dbops-runtime/bin/python /opt/dbops-unified/app/unified-console/host/prepare.py --region '${AWS::Region}' --env-name '${EnvName}' --infra-prefix '${InfraPrefix}'\n"
+          }
+        }
+      },
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Metadata": {
+        "Must": "Retain host and its encrypted state during deletion/replacement; migrate state before replacing the host",
+        "Rationale": "Deployment jobs and generated monitoring state persist in /var/lib/dbops-unified."
+      }
+    },
+    "IpAllowFunction": {
+      "Type": "AWS::CloudFront::Function",
+      "Condition": "IpAllowOn",
+      "Properties": {
+        "Name": {
+          "Fn::Sub": "${EnvName}-console-ip-allow"
+        },
+        "AutoPublish": true,
+        "FunctionConfig": {
+          "Comment": "AI DBOps console - allow listed viewer IPv4 ranges only",
+          "Runtime": "cloudfront-js-2.0"
+        },
+        "FunctionCode": {
+          "Fn::Sub": [
+            "var ALLOWED = [\"${Cidrs}\"];\nfunction ipv4(ip) {\n  var p = ip.split(\".\");\n  if (p.length !== 4) return -1;\n  var n = 0;\n  for (var i = 0; i < 4; i++) {\n    if (!/^[0-9]{1,3}$/.test(p[i])) return -1;\n    var x = parseInt(p[i], 10);\n    if (x > 255) return -1;\n    n = n * 256 + x;\n  }\n  return n;\n}\nfunction inCidr(ip, cidr) {\n  var s = cidr.trim().split(\"/\");\n  var bits = s.length > 1 ? parseInt(s[1], 10) : 32;\n  var base = ipv4(s[0]), v = ipv4(ip);\n  if (v < 0 || base < 0 || isNaN(bits) || bits < 0 || bits > 32) return false;\n  var size = Math.pow(2, 32 - bits);\n  return Math.floor(v / size) === Math.floor(base / size);\n}\nfunction handler(event) {\n  var ip = event.viewer.ip;\n  for (var i = 0; i < ALLOWED.length; i++) {\n    if (inCidr(ip, ALLOWED[i])) return event.request;\n  }\n  // 접속한 사람이 자기 IP 를 알 수 있게 본문에 적는다 (허용 목록에 넣을 값)\n  return { statusCode: 403, statusDescription: \"Forbidden\",\n           headers: { \"content-type\": { value: \"text/plain; charset=utf-8\" }, \"cache-control\": { value: \"no-store\" } },\n           body: { encoding: \"text\", data: \"403 Forbidden: this IP is not in the allow list: \" + ip } };\n}\n",
+            {
+              "Cidrs": {
+                "Fn::Join": [
+                  "\",\"",
+                  {
+                    "Ref": "AllowedCidrs"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    "AccessLogBucket": {
+      "Type": "AWS::S3::Bucket",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "AES256"
+              }
+            }
+          ]
+        },
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "BlockPublicPolicy": true,
+          "IgnorePublicAcls": true,
+          "RestrictPublicBuckets": true
+        },
+        "OwnershipControls": {
+          "Rules": [
+            {
+              "ObjectOwnership": "BucketOwnerPreferred"
+            }
+          ]
+        },
+        "VersioningConfiguration": {
+          "Status": "Enabled"
+        },
+        "LoggingConfiguration": {
+          "LogFilePrefix": "s3-access/self/"
+        },
+        "LifecycleConfiguration": {
+          "Rules": [
+            {
+              "Id": "expire-access-logs",
+              "Status": "Enabled",
+              "ExpirationInDays": 90,
+              "NoncurrentVersionExpiration": {
+                "NoncurrentDays": 1
+              },
+              "AbortIncompleteMultipartUpload": {
+                "DaysAfterInitiation": 1
+              }
+            }
+          ]
+        }
+      }
+    },
+    "AccessLogBucketPolicy": {
+      "Type": "AWS::S3::BucketPolicy",
+      "Properties": {
+        "Bucket": {
+          "Ref": "AccessLogBucket"
+        },
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "DenyInsecureTransport",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:*",
+              "Resource": [
+                {
+                  "Fn::GetAtt": [
+                    "AccessLogBucket",
+                    "Arn"
+                  ]
+                },
+                {
+                  "Fn::Sub": "${AccessLogBucket.Arn}/*"
+                }
+              ],
+              "Condition": {
+                "Bool": {
+                  "aws:SecureTransport": false
+                }
+              }
+            },
+            {
+              "Sid": "AllowS3ServerAccessLogs",
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "logging.s3.amazonaws.com"
+              },
+              "Action": "s3:PutObject",
+              "Resource": {
+                "Fn::Sub": "${AccessLogBucket.Arn}/s3-access/*"
+              },
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "Distribution": {
+      "Type": "AWS::CloudFront::Distribution",
+      "Properties": {
+        "DistributionConfig": {
+          "Comment": {
+            "Fn::Sub": "${EnvName}: unified AI, central and installer console"
+          },
+          "Logging": {
+            "Bucket": {
+              "Fn::GetAtt": [
+                "AccessLogBucket",
+                "DomainName"
+              ]
+            },
+            "Prefix": "cloudfront/",
+            "IncludeCookies": false
+          },
+          "Enabled": true,
+          "HttpVersion": "http2",
+          "IPV6Enabled": false,
+          "PriceClass": "PriceClass_100",
+          "Origins": [
+            {
+              "Id": "console",
+              "DomainName": {
+                "Fn::Sub": "${RestApi}.execute-api.${AWS::Region}.amazonaws.com"
+              },
+              "OriginPath": "/console",
+              "CustomOriginConfig": {
+                "OriginProtocolPolicy": "https-only",
+                "OriginSSLProtocols": [
+                  "TLSv1.2"
+                ],
+                "OriginReadTimeout": 60,
+                "OriginKeepaliveTimeout": 5
+              },
+              "OriginCustomHeaders": [
+                {
+                  "HeaderName": "X-DBOps-Origin",
+                  "HeaderValue": {
+                    "Fn::Sub": "{{resolve:secretsmanager:${OriginSecret}:SecretString}}"
+                  }
+                },
+                {
+                  "HeaderName": "x-api-key",
+                  "HeaderValue": {
+                    "Fn::Sub": "{{resolve:secretsmanager:${OriginSecret}:SecretString}}"
+                  }
+                }
+              ]
+            }
+          ],
+          "DefaultCacheBehavior": {
+            "TargetOriginId": "console",
+            "ViewerProtocolPolicy": "redirect-to-https",
+            "AllowedMethods": [
+              "GET",
+              "HEAD",
+              "OPTIONS",
+              "PUT",
+              "PATCH",
+              "POST",
+              "DELETE"
+            ],
+            "CachedMethods": [
+              "GET",
+              "HEAD"
+            ],
+            "Compress": false,
+            "CachePolicyId": "4135ea2d-6df8-44a3-9df3-4b5a84be39ad",
+            "OriginRequestPolicyId": "b689b0a8-53d0-40ab-baf2-68738e2966ac",
+            "FunctionAssociations": {
+              "Fn::If": [
+                "IpAllowOn",
+                [
+                  {
+                    "EventType": "viewer-request",
+                    "FunctionARN": {
+                      "Fn::GetAtt": [
+                        "IpAllowFunction",
+                        "FunctionMetadata.FunctionARN"
+                      ]
+                    }
+                  }
+                ],
+                {
+                  "Ref": "AWS::NoValue"
+                }
+              ]
+            }
+          },
+          "Aliases": {
+            "Fn::If": [
+              "CustomDomain",
+              [
+                {
+                  "Ref": "DomainName"
+                }
+              ],
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          },
+          "ViewerCertificate": {
+            "CloudFrontDefaultCertificate": {
+              "Fn::If": [
+                "CustomDomain",
+                {
+                  "Ref": "AWS::NoValue"
+                },
+                true
+              ]
+            },
+            "AcmCertificateArn": {
+              "Fn::If": [
+                "CustomDomain",
+                {
+                  "Ref": "CertificateArn"
+                },
+                {
+                  "Ref": "AWS::NoValue"
+                }
+              ]
+            },
+            "SslSupportMethod": {
+              "Fn::If": [
+                "CustomDomain",
+                "sni-only",
+                {
+                  "Ref": "AWS::NoValue"
+                }
+              ]
+            },
+            "MinimumProtocolVersion": "TLSv1.2_2021"
+          },
+          "CustomErrorResponses": [
+            {
+              "ErrorCode": 400,
+              "ErrorCachingMinTTL": 0
+            },
+            {
+              "ErrorCode": 403,
+              "ErrorCachingMinTTL": 0
+            },
+            {
+              "ErrorCode": 404,
+              "ErrorCachingMinTTL": 0
+            },
+            {
+              "ErrorCode": 500,
+              "ErrorCachingMinTTL": 0
+            },
+            {
+              "ErrorCode": 502,
+              "ErrorCachingMinTTL": 0
+            },
+            {
+              "ErrorCode": 503,
+              "ErrorCachingMinTTL": 0
+            },
+            {
+              "ErrorCode": 504,
+              "ErrorCachingMinTTL": 0
+            }
+          ]
+        },
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "ai-dbops-workshop"
+          }
+        ]
+      }
+    },
+    "InstallerUserGroup": {
+      "Type": "AWS::Cognito::UserPoolGroup",
+      "Properties": {
+        "UserPoolId": {
+          "Ref": "UserPool"
+        },
+        "GroupName": "dbops-installers",
+        "Description": "Install · deploy screens: configure, run, stop and clean up, and AI stack deployment (deployment administrators only) / 설치 · 배포 화면의 설정·실행·중지·정리와 AI 스택 배포 (배포 관리자만)"
+      }
+    },
+    "CentralAdminGroup": {
+      "Type": "AWS::Cognito::UserPoolGroup",
+      "Properties": {
+        "UserPoolId": {
+          "Ref": "UserPool"
+        },
+        "GroupName": "dbops-central-admin",
+        "Description": "Central management administrator (write, approve and save change drafts) / 중앙 관리 관리자 (변경안 작성·승인·저장)"
+      }
+    },
+    "CentralEditorGroup": {
+      "Type": "AWS::Cognito::UserPoolGroup",
+      "Properties": {
+        "UserPoolId": {
+          "Ref": "UserPool"
+        },
+        "GroupName": "dbops-central-editor",
+        "Description": "Central management: write change drafts / 중앙 관리 변경안 작성"
+      }
+    },
+    "CentralApproverGroup": {
+      "Type": "AWS::Cognito::UserPoolGroup",
+      "Properties": {
+        "UserPoolId": {
+          "Ref": "UserPool"
+        },
+        "GroupName": "dbops-central-approver",
+        "Description": "Central management: approve change drafts / 중앙 관리 변경안 승인"
+      }
+    },
+    "MetricsAccessEntry": {
+      "Type": "AWS::EKS::AccessEntry",
+      "Properties": {
+        "ClusterName": {
+          "Ref": "EksClusterName"
+        },
+        "PrincipalArn": {
+          "Fn::GetAtt": [
+            "ConsoleRole",
+            "Arn"
+          ]
+        },
+        "Type": "STANDARD",
+        "KubernetesGroups": [
+          "dbops-unified-metrics"
+        ],
+        "AccessPolicies": [
+          {
+            "PolicyArn": {
+              "Fn::Sub": "arn:${AWS::Partition}:eks::aws:cluster-access-policy/AmazonEKSViewPolicy"
+            },
+            "AccessScope": {
+              "Type": "cluster"
+            }
+          }
+        ]
+      },
+      "Metadata": {
+        "Must": "Prometheus port-forward additionally requires the scoped db-monitoring RoleBinding"
+      }
+    },
+    "OriginSecretKey": {
+      "Type": "AWS::KMS::Key",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "EnableKeyRotation": true,
+        "KeyPolicy": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "AllowAccountAdministration",
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": {
+                  "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+                }
+              },
+              "Action": "kms:*",
+              "Resource": "*"
+            }
+          ]
+        }
+      }
+    },
+    "OriginSecret": {
+      "Type": "AWS::SecretsManager::Secret",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "Description": "CloudFront-only origin authentication for the unified console",
+        "KmsKeyId": {
+          "Ref": "OriginSecretKey"
+        },
+        "GenerateSecretString": {
+          "PasswordLength": 48,
+          "ExcludePunctuation": true
+        }
+      },
+      "Metadata": {
+        "Must": "Never expose this secret in browser code, output, or request logs"
+      }
+    },
+    "NlbSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "PrivateLink ingress only, no public ingress rules",
+        "VpcId": {
+          "Fn::ImportValue": {
+            "Fn::Sub": "${InfraPrefix}-VpcId"
+          }
+        },
+        "SecurityGroupEgress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 8800,
+            "ToPort": 8800,
+            "CidrIp": {
+              "Ref": "VpcCidr"
+            },
+            "Description": "Private unified-console target"
+          }
+        ]
+      },
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain"
+    },
+    "LoadBalancer": {
+      "Type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+      "Properties": {
+        "Type": "network",
+        "Scheme": "internal",
+        "SecurityGroups": [
+          {
+            "Ref": "NlbSecurityGroup"
+          }
+        ],
+        "Subnets": {
+          "Fn::Split": [
+            ",",
+            {
+              "Fn::ImportValue": {
+                "Fn::Sub": "${InfraPrefix}-PrivateSubnets"
+              }
+            }
+          ]
+        },
+        "EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic": "off",
+        "LoadBalancerAttributes": [
+          {
+            "Key": "load_balancing.cross_zone.enabled",
+            "Value": "true"
+          }
+        ]
+      },
+      "Metadata": {
+        "Rationale": "REST VPC Link uses PrivateLink; SG has no public ingress. Keep account BPA enabled."
+      }
+    },
+    "TargetGroup": {
+      "Type": "AWS::ElasticLoadBalancingV2::TargetGroup",
+      "Properties": {
+        "Port": 8800,
+        "Protocol": "TCP",
+        "TargetType": "instance",
+        "VpcId": {
+          "Fn::ImportValue": {
+            "Fn::Sub": "${InfraPrefix}-VpcId"
+          }
+        },
+        "HealthCheckProtocol": "HTTP",
+        "HealthCheckPath": "/_host_health",
+        "HealthCheckIntervalSeconds": 10,
+        "HealthyThresholdCount": 2,
+        "UnhealthyThresholdCount": 2,
+        "Targets": [
+          {
+            "Id": {
+              "Ref": "ConsoleInstance"
+            },
+            "Port": 8800
+          }
+        ],
+        "TargetGroupAttributes": [
+          {
+            "Key": "deregistration_delay.timeout_seconds",
+            "Value": "30"
+          }
+        ]
+      }
+    },
+    "Listener": {
+      "Type": "AWS::ElasticLoadBalancingV2::Listener",
+      "Properties": {
+        "LoadBalancerArn": {
+          "Ref": "LoadBalancer"
+        },
+        "Port": 8800,
+        "Protocol": "TCP",
+        "DefaultActions": [
+          {
+            "Type": "forward",
+            "TargetGroupArn": {
+              "Ref": "TargetGroup"
+            }
+          }
+        ]
+      }
+    },
+    "VpcLink": {
+      "Type": "AWS::ApiGateway::VpcLink",
+      "Properties": {
+        "Name": {
+          "Fn::Sub": "${EnvName}-console"
+        },
+        "TargetArns": [
+          {
+            "Ref": "LoadBalancer"
+          }
+        ]
+      }
+    },
+    "RestApi": {
+      "Type": "AWS::ApiGateway::RestApi",
+      "Properties": {
+        "Name": {
+          "Fn::Sub": "${EnvName}-console"
+        },
+        "EndpointConfiguration": {
+          "Types": [
+            "REGIONAL"
+          ]
+        },
+        "BinaryMediaTypes": [
+          "*/*"
+        ]
+      }
+    },
+    "ProxyResource": {
+      "Type": "AWS::ApiGateway::Resource",
+      "Properties": {
+        "RestApiId": {
+          "Ref": "RestApi"
+        },
+        "ParentId": {
+          "Fn::GetAtt": [
+            "RestApi",
+            "RootResourceId"
+          ]
+        },
+        "PathPart": "{proxy+}"
+      }
+    },
+    "ProxyMethod": {
+      "Type": "AWS::ApiGateway::Method",
+      "Properties": {
+        "RestApiId": {
+          "Ref": "RestApi"
+        },
+        "ResourceId": {
+          "Ref": "ProxyResource"
+        },
+        "HttpMethod": "ANY",
+        "AuthorizationType": "NONE",
+        "ApiKeyRequired": true,
+        "Integration": {
+          "Type": "HTTP_PROXY",
+          "IntegrationHttpMethod": "ANY",
+          "ConnectionType": "VPC_LINK",
+          "ConnectionId": {
+            "Ref": "VpcLink"
+          },
+          "ResponseTransferMode": "STREAM",
+          "TimeoutInMillis": 900000,
+          "Uri": {
+            "Fn::Sub": "http://${LoadBalancer.DNSName}:8800/{proxy}"
+          },
+          "RequestParameters": {
+            "integration.request.path.proxy": "method.request.path.proxy"
+          }
+        },
+        "RequestParameters": {
+          "method.request.path.proxy": true
+        }
+      },
+      "Metadata": {
+        "Must": "API key from CloudFront required here; origin secret and Cognito still enforced by the private host."
+      }
+    },
+    "RootMethod": {
+      "Type": "AWS::ApiGateway::Method",
+      "Properties": {
+        "RestApiId": {
+          "Ref": "RestApi"
+        },
+        "ResourceId": {
+          "Fn::GetAtt": [
+            "RestApi",
+            "RootResourceId"
+          ]
+        },
+        "HttpMethod": "ANY",
+        "AuthorizationType": "NONE",
+        "ApiKeyRequired": true,
+        "Integration": {
+          "Type": "HTTP_PROXY",
+          "IntegrationHttpMethod": "ANY",
+          "ConnectionType": "VPC_LINK",
+          "ConnectionId": {
+            "Ref": "VpcLink"
+          },
+          "ResponseTransferMode": "STREAM",
+          "TimeoutInMillis": 900000,
+          "Uri": {
+            "Fn::Sub": "http://${LoadBalancer.DNSName}:8800/"
+          }
+        }
+      },
+      "Metadata": {
+        "Must": "API key from CloudFront required here; origin secret and Cognito still enforced by the private host."
+      }
+    },
+    "ApiGatewayLogsRole": {
+      "Type": "AWS::IAM::Role",
+      "Condition": "CreateApiGatewayAccountRole",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "apigateway.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonAPIGatewayPushToCloudWatchLogs"
+          }
+        ]
+      }
+    },
+    "ApiGatewayAccount": {
+      "Type": "AWS::ApiGateway::Account",
+      "Condition": "CreateApiGatewayAccountRole",
+      "Properties": {
+        "CloudWatchRoleArn": {
+          "Fn::GetAtt": [
+            "ApiGatewayLogsRole",
+            "Arn"
+          ]
+        }
+      }
+    },
+    "ApiGatewayAccountReady": {
+      "Type": "AWS::CloudFormation::WaitConditionHandle",
+      "Metadata": {
+        "AccountSetting": {
+          "Fn::If": [
+            "CreateApiGatewayAccountRole",
+            {
+              "Ref": "ApiGatewayAccount"
+            },
+            ""
+          ]
+        }
+      }
+    },
+    "ApiAccessLogs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/apigateway/${EnvName}-console-access"
+        },
+        "RetentionInDays": 90
+      }
+    },
+    "ApiStage": {
+      "Type": "AWS::ApiGateway::Stage",
+      "DependsOn": [
+        "ApiGatewayAccountReady",
+        "Distribution"
+      ],
+      "Properties": {
+        "RestApiId": {
+          "Ref": "RestApi"
+        },
+        "DeploymentId": {
+          "Ref": "ApiDeploymentaa94be82b519"
+        },
+        "StageName": "console",
+        "TracingEnabled": true,
+        "AccessLogSetting": {
+          "DestinationArn": {
+            "Fn::GetAtt": [
+              "ApiAccessLogs",
+              "Arn"
+            ]
+          },
+          "Format": "{\"requestId\":\"$context.requestId\",\"ip\":\"$context.identity.sourceIp\",\"requestTime\":\"$context.requestTime\",\"httpMethod\":\"$context.httpMethod\",\"path\":\"$context.path\",\"status\":\"$context.status\",\"responseLength\":\"$context.responseLength\"}"
+        },
+        "MethodSettings": [
+          {
+            "HttpMethod": "*",
+            "ResourcePath": "/*",
+            "DataTraceEnabled": false,
+            "ThrottlingBurstLimit": 100,
+            "ThrottlingRateLimit": 50
+          }
+        ]
+      }
+    },
+    "OriginApiKey": {
+      "Type": "AWS::ApiGateway::ApiKey",
+      "Properties": {
+        "Name": {
+          "Fn::Sub": "${EnvName}-console-cloudfront"
+        },
+        "Enabled": true,
+        "Description": "Sent by CloudFront only (x-api-key origin header)",
+        "Value": {
+          "Fn::Sub": "{{resolve:secretsmanager:${OriginSecret}:SecretString}}"
+        }
+      }
+    },
+    "OriginUsagePlan": {
+      "Type": "AWS::ApiGateway::UsagePlan",
+      "Properties": {
+        "UsagePlanName": {
+          "Fn::Sub": "${EnvName}-console-cloudfront"
+        },
+        "ApiStages": [
+          {
+            "ApiId": {
+              "Ref": "RestApi"
+            },
+            "Stage": {
+              "Ref": "ApiStage"
+            }
+          }
+        ]
+      }
+    },
+    "OriginUsagePlanKey": {
+      "Type": "AWS::ApiGateway::UsagePlanKey",
+      "Properties": {
+        "KeyId": {
+          "Ref": "OriginApiKey"
+        },
+        "KeyType": "API_KEY",
+        "UsagePlanId": {
+          "Ref": "OriginUsagePlan"
+        }
+      }
+    },
+    "ApiDeploymentaa94be82b519": {
+      "Type": "AWS::ApiGateway::Deployment",
+      "DependsOn": [
+        "RootMethod",
+        "ProxyMethod",
+        "Listener"
+      ],
+      "Properties": {
+        "RestApiId": {
+          "Ref": "RestApi"
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "ConsoleUrl": {
+      "Value": {
+        "Fn::Sub": [
+          "https://${PublicHost}/",
+          {
+            "PublicHost": {
+              "Fn::If": [
+                "CustomDomain",
+                {
+                  "Ref": "DomainName"
+                },
+                {
+                  "Fn::GetAtt": [
+                    "Distribution",
+                    "DomainName"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "DistributionId": {
+      "Value": {
+        "Ref": "Distribution"
+      }
+    },
+    "DistributionDomainName": {
+      "Value": {
+        "Fn::GetAtt": [
+          "Distribution",
+          "DomainName"
+        ]
+      }
+    },
+    "UserPoolId": {
+      "Value": {
+        "Ref": "UserPool"
+      }
+    },
+    "UserPoolClientId": {
+      "Value": {
+        "Ref": "UserPoolClient"
+      }
+    },
+    "CognitoDomain": {
+      "Value": {
+        "Fn::Sub": "${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com"
+      }
+    },
+    "ApproverGroup": {
+      "Value": {
+        "Ref": "ApproverUserGroup"
+      }
+    },
+    "InstanceId": {
+      "Value": {
+        "Ref": "ConsoleInstance"
+      }
+    },
+    "WebConfigParamName": {
+      "Value": {
+        "Ref": "WebConfigParam"
+      }
+    },
+    "OriginApiId": {
+      "Value": {
+        "Ref": "RestApi"
+      }
+    },
+    "HostRoleArn": {
+      "Value": {
+        "Fn::GetAtt": [
+          "ConsoleRole",
+          "Arn"
+        ]
+      }
+    },
+    "TargetGroupArn": {
+      "Value": {
+        "Ref": "TargetGroup"
+      }
+    }
+  }
+}

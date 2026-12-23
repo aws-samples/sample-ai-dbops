@@ -1,0 +1,500 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  AI DBOps 에이전트 기반 스택 - 아티팩트 버킷, DB 클라이언트 SG, 에이전트 DB 계정 시크릿,
+  DB 계정 부트스트랩 Lambda(Custom Resource). Workshop 인프라(integrated-db-monitoring-*) Export 를 참조합니다.
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  TemplateContext:
+    Skills: [aws-cloudformation@3]
+    Purpose: Reuse existing workshop databases without changing master credentials.
+
+Parameters:
+  EnvName:
+    Type: String
+    Default: dbops-agent
+    Description: 에이전트 리소스 이름/Export 접두사
+  InfraPrefix:
+    Type: String
+    Default: integrated-db-monitoring
+    Description: Workshop 인프라 스택 Export 접두사
+  VpcCidr:
+    Type: String
+    Default: 10.0.0.0/16
+    Description: DB 포트 egress 허용 범위 (Workshop VPC CIDR)
+  MasterUsername:
+    Type: String
+    Default: dbadmin
+    Description: Workshop DB 마스터 계정 이름 (deploy-all.sh DB_MASTER_USERNAME)
+  MasterPasswordSecretName:
+    Type: String
+    Default: integrated-db-monitoring/deploy/master-password
+    Description: 마스터 비밀번호 시크릿 이름 (평문 문자열 또는 {"password":...})
+  PostgreSQLMasterSecretArn:
+    Type: String
+    Default: ""
+    Description: PostgreSQL 전용 마스터 시크릿 ARN. 비우면 공통 마스터 시크릿을 사용합니다.
+  MySQLMasterSecretArn:
+    Type: String
+    Default: ""
+    Description: MySQL 전용 마스터 시크릿 ARN. 비우면 공통 마스터 시크릿을 사용합니다.
+  SQLServerMasterSecretArn:
+    Type: String
+    Default: ""
+    Description: SQL Server 전용 마스터 시크릿 ARN. 비우면 공통 마스터 시크릿을 사용합니다.
+  # 쓰는 엔진만 켠다. 꺼 둔 엔진의 계정 시크릿·DB 계정·Export 는 만들지 않고, 그 엔진의 endpoint Export 도 가져오지 않는다.
+  # 기본값은 셋 다 true 이며 그때 만들어지는 리소스는 이 파라미터가 없던 때와 같다.
+  EnablePostgreSQL:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Aurora PostgreSQL 을 에이전트 대상으로 쓰면 true
+  EnableMySQL:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Aurora MySQL 을 에이전트 대상으로 쓰면 true
+  EnableSQLServer:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: RDS SQL Server 를 에이전트 대상으로 쓰면 true
+  ReadonlyUsername:
+    Type: String
+    Default: dbagent_readonly
+    AllowedPattern: "^[a-z][a-z0-9_]{1,31}$"
+    Description: 설치 전용 진단 DB 사용자 이름. 기존 설치와 다른 이름을 사용합니다.
+  ActionUsername:
+    Type: String
+    Default: dbagent_action
+    AllowedPattern: "^[a-z][a-z0-9_]{1,31}$"
+    Description: 설치 전용 승인 조치 DB 사용자 이름. 기존 설치와 다른 이름을 사용합니다.
+  BootstrapCodeKey:
+    Type: String
+    Default: ""
+    Description: 부트스트랩 Lambda 패키지 S3 키. 비우면 Lambda/Custom Resource 를 만들지 않음 (1단계 배포)
+  RunVersion:
+    Type: String
+    Default: "1"
+    Description: 값을 바꾸면 계정 부트스트랩을 다시 실행 (재실행 안전)
+  TargetSource:
+    Type: String
+    Default: prefix
+    AllowedValues: [prefix, monitoring]
+    Description: >-
+      조사 대상을 정하는 곳. monitoring 이면 대상은 콘솔이 모니터링 대상으로 만든 목록에서 오고 진단은 모니터링 계정으로
+      하므로, 에이전트 계정을 만들 엔진이 하나도 없어도 된다 (그때는 버킷과 보안 그룹만 만든다)
+
+  ExtraTargets:
+    Type: String
+    Default: "[]"
+    MaxLength: 4000
+    Description: >-
+      같은 엔진의 DB 를 더 조치 대상으로 쓸 때의 목록 (JSON). 항목은 engine(postgresql|mysql), id(DB 식별자), host, port,
+      master_secret_arn 이다. 이 DB 들의 계정 시크릿(<EnvName>/db/<식별자>/readonly, action)은 부트스트랩 Lambda 가 만들고 지운다
+  ExtraMasterSecretArns:
+    Type: CommaDelimitedList
+    Default: ""
+    Description: ExtraTargets 의 DB 들이 쓰는 마스터 시크릿 ARN (쉼표로 구분). 부트스트랩 Lambda 가 읽을 수 있게 한다
+  ExtraRetiredTargets:
+    Type: String
+    Default: ""
+    MaxLength: 1024
+    AllowedPattern: "^$|^[A-Za-z][A-Za-z0-9-]{0,62}(,[A-Za-z][A-Za-z0-9-]{0,62})*$"
+    Description: >-
+      전에 ExtraTargets 에 있다가 빠진 DB 의 식별자 (쉼표로 구분). 그 DB 의 계정 시크릿은 남아 있고 (다시 더하면 그대로 쓴다),
+      스택을 지울 때 부트스트랩 Lambda 가 지운다
+
+Rules:
+  # 엔진을 하나도 쓰지 않는 스택은 만들지 않는다 (조사 대상을 모니터링 대상 목록에서 읽는 배포는 예외)
+  AtLeastOneEngine:
+    Assertions:
+      - Assert: !Or
+          - !Equals [!Ref EnablePostgreSQL, "true"]
+          - !Equals [!Ref EnableMySQL, "true"]
+          - !Equals [!Ref EnableSQLServer, "true"]
+          - !Equals [!Ref TargetSource, "monitoring"]
+        AssertDescription: EnablePostgreSQL, EnableMySQL, EnableSQLServer 가운데 하나 이상이 true 여야 합니다 (TargetSource 가 monitoring 이면 없어도 됩니다).
+
+Conditions:
+  HasBootstrapCode: !Not [!Equals [!Ref BootstrapCodeKey, ""]]
+  UsePostgreSQL: !Equals [!Ref EnablePostgreSQL, "true"]
+  UseMySQL: !Equals [!Ref EnableMySQL, "true"]
+  UseSQLServer: !Equals [!Ref EnableSQLServer, "true"]
+  UseAnyEngine: !Or
+    - !Equals [!Ref EnablePostgreSQL, "true"]
+    - !Equals [!Ref EnableMySQL, "true"]
+    - !Equals [!Ref EnableSQLServer, "true"]
+  # 추가 대상 (같은 엔진의 다른 DB). 엔진마다 고른 DB 가 있을 때만 쓴다 (UseAnyEngine 이 참일 때)
+  HasExtraTargets: !Not [!Equals [!Ref ExtraTargets, "[]"]]
+  HasRetiredTargets: !Not [!Equals [!Ref ExtraRetiredTargets, ""]]
+  # Lambda 가 만든 계정 시크릿이 있을 수 있는 스택: 지금 추가 대상이 있거나, 전에 있었다
+  HasExtraSecrets: !Or [!Condition HasExtraTargets, !Condition HasRetiredTargets]
+  # 계정을 만들 엔진이 없으면 부트스트랩 Lambda 와 계정 생성 단계를 만들지 않는다
+  RunBootstrap: !And [!Condition HasBootstrapCode, !Condition UseAnyEngine]
+  HasPostgreSQLMaster: !Not [!Equals [!Ref PostgreSQLMasterSecretArn, ""]]
+  HasMySQLMaster: !Not [!Equals [!Ref MySQLMasterSecretArn, ""]]
+  HasSQLServerMaster: !Not [!Equals [!Ref SQLServerMasterSecretArn, ""]]
+
+Resources:
+  # ───────────────────────────── 아티팩트 버킷 (비공개) ─────────────────────────────
+  ArtifactsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      VersioningConfiguration: { Status: Enabled }
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      # 서버 액세스 로그는 이 버킷의 access-logs/ 아래에 쌓는다 (DestinationBucketName 을 비우면 같은 버킷).
+      # 버킷을 따로 두지 않아 스택을 지울 때 남는 것은 지금처럼 이 버킷 하나이고, 로그는 아래 수명 주기로 지운다.
+      # 로그 전달 권한은 ArtifactsBucketPolicy 의 AllowS3ServerAccessLogs 가 준다 (ACL 은 쓰지 않는다)
+      LoggingConfiguration:
+        LogFilePrefix: access-logs/
+      LifecycleConfiguration:
+        Rules:
+          # 실행 기록만 만료한다. 재배포에 필요한 Lambda/웹 코드 아티팩트는 보존한다.
+          - Id: expire-journal-records
+            Status: Enabled
+            Prefix: journal/
+            ExpirationInDays: 30
+          # 서버 액세스 로그는 90일 뒤 지운다 (버전이 켜져 있으므로 지워진 이전 버전도 하루 뒤 지운다)
+          - Id: expire-access-logs
+            Status: Enabled
+            Prefix: access-logs/
+            ExpirationInDays: 90
+            NoncurrentVersionExpiration: { NoncurrentDays: 1 }
+
+  ArtifactsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ArtifactsBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource: [!GetAtt ArtifactsBucket.Arn, !Sub "${ArtifactsBucket.Arn}/*"]
+            Condition: { Bool: { aws:SecureTransport: false } }
+          # S3 서버 액세스 로그 전달 (이 버킷의 access-logs/ 에만, 이 버킷에서 온 로그만)
+          - Sid: AllowS3ServerAccessLogs
+            Effect: Allow
+            Principal: { Service: logging.s3.amazonaws.com }
+            Action: s3:PutObject
+            Resource: !Sub "${ArtifactsBucket.Arn}/access-logs/*"
+            Condition:
+              ArnLike: { aws:SourceArn: !GetAtt ArtifactsBucket.Arn }
+              StringEquals: { aws:SourceAccount: !Ref AWS::AccountId }
+
+  # ───────────────────────────── DB 클라이언트 SG ─────────────────────────────
+  # DB/캐시 SG 는 private 서브넷 CIDR 인바운드를 이미 허용하므로 인프라 SG 는 수정하지 않는다.
+  AgentDbClientSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: AI DBOps agent Lambdas (egress to DB ports and HTTPS only)
+      VpcId: { "Fn::ImportValue": !Sub "${InfraPrefix}-VpcId" }
+      SecurityGroupEgress:
+        - { IpProtocol: tcp, FromPort: 5432, ToPort: 5432, CidrIp: !Ref VpcCidr, Description: Aurora PostgreSQL }
+        - { IpProtocol: tcp, FromPort: 3306, ToPort: 3306, CidrIp: !Ref VpcCidr, Description: Aurora MySQL }
+        - { IpProtocol: tcp, FromPort: 1433, ToPort: 1433, CidrIp: !Ref VpcCidr, Description: RDS SQL Server }
+        - { IpProtocol: tcp, FromPort: 6379, ToPort: 6379, CidrIp: !Ref VpcCidr, Description: ElastiCache Valkey }
+        # AWS API 호출 (Workshop VPC 는 NAT 경유)
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: AWS APIs over HTTPS }
+      Tags:
+        - { Key: Name, Value: !Sub "${EnvName}-db-client" }
+
+  # ───────────────────────────── 에이전트 DB 계정 시크릿 ─────────────────────────────
+  # 아래 시크릿 다섯 개를 암호화하는 고객 관리형 키 (계정을 만들 엔진이 있을 때만). 키 정책은 계정에 위임만 한다:
+  # 시크릿을 읽는 역할(부트스트랩 Lambda, gateway 의 진단 Lambda, executor)은 각자의 IAM 정책에서
+  # Secrets Manager 를 거친 kms:Decrypt 만 받는다. 스택을 지우면 키는 7일 뒤 삭제되도록 예약된다
+  AgentSecretsKey:
+    Type: AWS::KMS::Key
+    Condition: UseAnyEngine
+    Properties:
+      Description: !Sub "${EnvName} AI DBOps agent DB account secrets"
+      EnableKeyRotation: true
+      PendingWindowInDays: 7
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AccountAdministration
+            Effect: Allow
+            Principal: { AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root" }
+            Action: [kms:CancelKeyDeletion, kms:CreateAlias, kms:CreateGrant, kms:Decrypt, kms:DeleteAlias, kms:DescribeKey,
+                     kms:DisableKey, kms:DisableKeyRotation, kms:EnableKey, kms:EnableKeyRotation, kms:Encrypt,
+                     kms:GenerateDataKey, kms:GenerateDataKeyWithoutPlaintext, kms:GetKeyPolicy, kms:GetKeyRotationStatus,
+                     kms:ListGrants, kms:ListKeyPolicies, kms:ListKeyRotations, kms:ListResourceTags, kms:PutKeyPolicy,
+                     kms:ReEncryptFrom, kms:ReEncryptTo, kms:RetireGrant, kms:RevokeGrant, kms:RotateKeyOnDemand,
+                     kms:ScheduleKeyDeletion, kms:TagResource, kms:UntagResource, kms:UpdateAlias, kms:UpdateKeyDescription]
+            Resource: "*"
+      # 스택 작업 역할(deployer-stack.yaml)이 이 태그로 키를 만들고, 이 태그가 있는 키만 지운다
+      Tags:
+        - { Key: "dbops:env", Value: !Ref EnvName }
+
+  # 비밀번호는 영숫자만 생성 → SQL 문 삽입 시 이스케이프 문제 없음 (Lambda 에서도 재검증)
+  PgReadonlySecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: UsePostgreSQL
+    Properties:
+      Name: !Sub "${EnvName}/postgresql/readonly"
+      Description: dbagent_readonly on Aurora PostgreSQL (diagnosis)
+      KmsKeyId: !Ref AgentSecretsKey
+      GenerateSecretString:
+        SecretStringTemplate: !Sub
+          - '{"username":"${ReadonlyUsername}","engine":"postgres","host":"${Host}","port":5432,"dbname":"postgres"}'
+          - Host: { "Fn::ImportValue": !Sub "${InfraPrefix}-postgresql-cluster-endpoint" }
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+        RequireEachIncludedType: true
+
+  PgActionSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: UsePostgreSQL
+    Properties:
+      Name: !Sub "${EnvName}/postgresql/action"
+      Description: dbagent_action on Aurora PostgreSQL (approved actions only)
+      KmsKeyId: !Ref AgentSecretsKey
+      GenerateSecretString:
+        SecretStringTemplate: !Sub
+          - '{"username":"${ActionUsername}","engine":"postgres","host":"${Host}","port":5432,"dbname":"postgres"}'
+          - Host: { "Fn::ImportValue": !Sub "${InfraPrefix}-postgresql-cluster-endpoint" }
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+        RequireEachIncludedType: true
+
+  MysqlReadonlySecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: UseMySQL
+    Properties:
+      Name: !Sub "${EnvName}/mysql/readonly"
+      Description: dbagent_readonly on Aurora MySQL (diagnosis)
+      KmsKeyId: !Ref AgentSecretsKey
+      GenerateSecretString:
+        SecretStringTemplate: !Sub
+          - '{"username":"${ReadonlyUsername}","engine":"mysql","host":"${Host}","port":3306,"dbname":"information_schema"}'
+          - Host: { "Fn::ImportValue": !Sub "${InfraPrefix}-mysql-cluster-endpoint" }
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+        RequireEachIncludedType: true
+
+  MysqlActionSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: UseMySQL
+    Properties:
+      Name: !Sub "${EnvName}/mysql/action"
+      Description: dbagent_action on Aurora MySQL (approved actions only)
+      KmsKeyId: !Ref AgentSecretsKey
+      GenerateSecretString:
+        SecretStringTemplate: !Sub
+          - '{"username":"${ActionUsername}","engine":"mysql","host":"${Host}","port":3306,"dbname":"information_schema"}'
+          - Host: { "Fn::ImportValue": !Sub "${InfraPrefix}-mysql-cluster-endpoint" }
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+        RequireEachIncludedType: true
+
+  SqlServerReadonlySecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: UseSQLServer
+    Properties:
+      Name: !Sub "${EnvName}/sqlserver/readonly"
+      Description: dbagent_readonly login on RDS SQL Server (diagnosis)
+      KmsKeyId: !Ref AgentSecretsKey
+      GenerateSecretString:
+        SecretStringTemplate: !Sub
+          - '{"username":"${ReadonlyUsername}","engine":"sqlserver","host":"${Host}","port":1433,"dbname":"master"}'
+          - Host: { "Fn::ImportValue": !Sub "${InfraPrefix}-sqlserver-endpoint" }
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+        RequireEachIncludedType: true
+
+  # ───────────────────────────── 부트스트랩 Lambda ─────────────────────────────
+  BootstrapLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${EnvName}-db-bootstrap"
+      RetentionInDays: 30
+
+  BootstrapRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+      # 계정을 만들 엔진이 없으면 읽을 시크릿도 없다: 빈 Resource 목록은 IAM 이 받지 않으므로 정책 자체를 넣지 않는다
+      Policies: !If
+        - UseAnyEngine
+        - - PolicyName: db-bootstrap-secrets
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Sid: ReadMasterAndAgentSecrets
+                  Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource:
+                    - !If
+                      - UsePostgreSQL
+                      - !If
+                        - HasPostgreSQLMaster
+                        - !Ref PostgreSQLMasterSecretArn
+                        - !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${MasterPasswordSecretName}-??????"
+                      - !Ref "AWS::NoValue"
+                    - !If
+                      - UseMySQL
+                      - !If
+                        - HasMySQLMaster
+                        - !Ref MySQLMasterSecretArn
+                        - !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${MasterPasswordSecretName}-??????"
+                      - !Ref "AWS::NoValue"
+                    - !If
+                      - UseSQLServer
+                      - !If
+                        - HasSQLServerMaster
+                        - !Ref SQLServerMasterSecretArn
+                        - !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${MasterPasswordSecretName}-??????"
+                      - !Ref "AWS::NoValue"
+                    - !If [UsePostgreSQL, !Ref PgReadonlySecret, !Ref "AWS::NoValue"]
+                    - !If [UsePostgreSQL, !Ref PgActionSecret, !Ref "AWS::NoValue"]
+                    - !If [UseMySQL, !Ref MysqlReadonlySecret, !Ref "AWS::NoValue"]
+                    - !If [UseMySQL, !Ref MysqlActionSecret, !Ref "AWS::NoValue"]
+                    - !If [UseSQLServer, !Ref SqlServerReadonlySecret, !Ref "AWS::NoValue"]
+                # 위 계정 시크릿 다섯 개의 고객 관리형 키. Secrets Manager 를 거친 복호화만 (마스터 시크릿은 기본 키를 쓴다)
+                - Sid: DecryptAgentSecrets
+                  Effect: Allow
+                  Action: kms:Decrypt
+                  Resource: !GetAtt AgentSecretsKey.Arn
+                  Condition:
+                    StringEquals: { kms:ViaService: !Sub "secretsmanager.${AWS::Region}.amazonaws.com" }
+          # 추가 대상 (같은 엔진의 다른 DB): 그 DB 의 마스터 시크릿을 읽고, 계정 시크릿은 Lambda 가
+          # <환경 이름>/db/ 아래에만 만들고 지운다. 지금 추가 대상이 없어도 전에 추가 대상이었던 DB 의 계정 시크릿이
+          # 남아 있으면 (ExtraRetiredTargets) 스택을 지울 때 그것을 지울 수 있어야 한다. 둘 다 없으면 이 정책은 없다.
+          - !If
+            - HasExtraSecrets
+            - PolicyName: db-bootstrap-extra-targets
+              PolicyDocument:
+                Version: "2012-10-17"
+                Statement:
+                  - !If
+                    - HasExtraTargets
+                    - Sid: ReadExtraMasterSecrets
+                      Effect: Allow
+                      Action: secretsmanager:GetSecretValue
+                      Resource: !Ref ExtraMasterSecretArns
+                    - !Ref "AWS::NoValue"
+                  - Sid: ManageExtraAccountSecrets
+                    Effect: Allow
+                    Action:
+                      - secretsmanager:CreateSecret
+                      - secretsmanager:GetSecretValue
+                      - secretsmanager:PutSecretValue
+                      - secretsmanager:DeleteSecret
+                      - secretsmanager:TagResource
+                    Resource: !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${EnvName}/db/*"
+            - !Ref "AWS::NoValue"
+        - !Ref "AWS::NoValue"
+
+  BootstrapFunction:
+    Type: AWS::Lambda::Function
+    Condition: RunBootstrap
+    DependsOn: BootstrapLogGroup
+    Properties:
+      FunctionName: !Sub "${EnvName}-db-bootstrap"
+      Description: Creates/updates AI DBOps agent DB accounts (idempotent)
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: bootstrap.lambda_handler
+      Role: !GetAtt BootstrapRole.Arn
+      Timeout: 300
+      MemorySize: 256
+      Code:
+        S3Bucket: !Ref ArtifactsBucket
+        S3Key: !Ref BootstrapCodeKey
+      VpcConfig:
+        SubnetIds: !Split [",", { "Fn::ImportValue": !Sub "${InfraPrefix}-PrivateSubnets" }]
+        SecurityGroupIds: [!Ref AgentDbClientSg]
+      Environment:
+        Variables:
+          MASTER_SECRET_ID: !Ref MasterPasswordSecretName
+          MASTER_USERNAME: !Ref MasterUsername
+          # 꺼 둔 엔진의 변수는 넣지 않는다. bootstrap.py 는 <엔진>_READONLY_SECRET_ARN 이 있는 엔진만 실행한다.
+          PG_MASTER_SECRET_ID: !If [UsePostgreSQL, !Ref PostgreSQLMasterSecretArn, !Ref "AWS::NoValue"]
+          MYSQL_MASTER_SECRET_ID: !If [UseMySQL, !Ref MySQLMasterSecretArn, !Ref "AWS::NoValue"]
+          MSSQL_MASTER_SECRET_ID: !If [UseSQLServer, !Ref SQLServerMasterSecretArn, !Ref "AWS::NoValue"]
+          PG_READONLY_SECRET_ARN: !If [UsePostgreSQL, !Ref PgReadonlySecret, !Ref "AWS::NoValue"]
+          PG_ACTION_SECRET_ARN: !If [UsePostgreSQL, !Ref PgActionSecret, !Ref "AWS::NoValue"]
+          MYSQL_READONLY_SECRET_ARN: !If [UseMySQL, !Ref MysqlReadonlySecret, !Ref "AWS::NoValue"]
+          MYSQL_ACTION_SECRET_ARN: !If [UseMySQL, !Ref MysqlActionSecret, !Ref "AWS::NoValue"]
+          MSSQL_READONLY_SECRET_ARN: !If [UseSQLServer, !Ref SqlServerReadonlySecret, !Ref "AWS::NoValue"]
+          # 추가 대상이 있을 때만: Lambda 가 <환경 이름>/db/<식별자>/readonly · action 시크릿을 만들고 그 DB 에 같은 이름의 계정을 만든다
+          ENV_NAME: !If [HasExtraSecrets, !Ref EnvName, !Ref "AWS::NoValue"]      # 시크릿 이름을 만든다 (지울 때도 쓴다)
+          READONLY_USERNAME: !If [HasExtraTargets, !Ref ReadonlyUsername, !Ref "AWS::NoValue"]
+          ACTION_USERNAME: !If [HasExtraTargets, !Ref ActionUsername, !Ref "AWS::NoValue"]
+          EXTRA_TARGETS: !If [HasExtraTargets, !Ref ExtraTargets, !Ref "AWS::NoValue"]
+
+  DbAccounts:
+    Type: Custom::DbAgentAccounts
+    Condition: RunBootstrap
+    Properties:
+      ServiceToken: !GetAtt BootstrapFunction.Arn
+      RunVersion: !Ref RunVersion
+      # 추가 대상이 바뀌면 다시 실행한다. Lambda 는 지울 때 이 목록의 계정 시크릿을 지운다
+      ExtraTargets: !If [HasExtraTargets, !Ref ExtraTargets, !Ref "AWS::NoValue"]
+      # 전에 추가 대상이었던 DB: 계정 시크릿을 남겨 두었다가 스택을 지울 때 지운다
+      ExtraRetiredTargets: !If [HasRetiredTargets, !Ref ExtraRetiredTargets, !Ref "AWS::NoValue"]
+      # 비밀번호 회전/시크릿 교체 시에도 재실행되도록 ARN 을 속성에 포함
+      Secrets:
+        - !If [UsePostgreSQL, !Ref PgReadonlySecret, !Ref "AWS::NoValue"]
+        - !If [UsePostgreSQL, !Ref PgActionSecret, !Ref "AWS::NoValue"]
+        - !If [UseMySQL, !Ref MysqlReadonlySecret, !Ref "AWS::NoValue"]
+        - !If [UseMySQL, !Ref MysqlActionSecret, !Ref "AWS::NoValue"]
+        - !If [UseSQLServer, !Ref SqlServerReadonlySecret, !Ref "AWS::NoValue"]
+
+Outputs:
+  ArtifactsBucket:
+    Value: !Ref ArtifactsBucket
+    Export: { Name: !Sub "${EnvName}-ArtifactsBucket" }
+  AgentDbClientSgId:
+    Value: !Ref AgentDbClientSg
+    Export: { Name: !Sub "${EnvName}-AgentDbClientSgId" }
+  PgReadonlySecretArn:
+    Condition: UsePostgreSQL
+    Value: !Ref PgReadonlySecret
+    Export: { Name: !Sub "${EnvName}-PgReadonlySecretArn" }
+  PgActionSecretArn:
+    Condition: UsePostgreSQL
+    Value: !Ref PgActionSecret
+    Export: { Name: !Sub "${EnvName}-PgActionSecretArn" }
+  MysqlReadonlySecretArn:
+    Condition: UseMySQL
+    Value: !Ref MysqlReadonlySecret
+    Export: { Name: !Sub "${EnvName}-MysqlReadonlySecretArn" }
+  MysqlActionSecretArn:
+    Condition: UseMySQL
+    Value: !Ref MysqlActionSecret
+    Export: { Name: !Sub "${EnvName}-MysqlActionSecretArn" }
+  SqlServerReadonlySecretArn:
+    Condition: UseSQLServer
+    Value: !Ref SqlServerReadonlySecret
+    Export: { Name: !Sub "${EnvName}-SqlServerReadonlySecretArn" }
+  BootstrapResult:
+    Condition: RunBootstrap
+    Value: !GetAtt DbAccounts.Summary

@@ -1,0 +1,30 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: dbops-unified-prometheus-read
+  namespace: db-monitoring
+  labels:
+    app.kubernetes.io/managed-by: dbops-unified-console
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/portforward"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dbops-unified-prometheus-read
+  namespace: db-monitoring
+  labels:
+    app.kubernetes.io/managed-by: dbops-unified-console
+subjects:
+  - kind: Group
+    name: dbops-unified-metrics
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: Role
+  name: dbops-unified-prometheus-read
+  apiGroup: rbac.authorization.k8s.io

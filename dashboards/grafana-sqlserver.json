@@ -1,0 +1,288 @@
+{
+  "dashboard": {
+    "title": "AI DBOps — RDS SQL Server Overview",
+    "tags": [
+      "aiops",
+      "sqlserver",
+      "mssql"
+    ],
+    "timezone": "browser",
+    "refresh": "30s",
+    "panels": [
+      {
+        "title": "Buffer Cache Hit Ratio (%)",
+        "type": "gauge",
+        "gridPos": {
+          "h": 6,
+          "w": 6,
+          "x": 0,
+          "y": 0
+        },
+        "targets": [
+          {
+            "expr": "sqlserver:buffer_cache_hit_ratio:max{instance=~'$instance'}",
+            "legendFormat": "{{instance}}"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "thresholds": {
+              "steps": [
+                {
+                  "color": "red",
+                  "value": 0
+                },
+                {
+                  "color": "yellow",
+                  "value": 90
+                },
+                {
+                  "color": "green",
+                  "value": 95
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "title": "Page Life Expectancy (sec)",
+        "type": "stat",
+        "gridPos": {
+          "h": 6,
+          "w": 6,
+          "x": 6,
+          "y": 0
+        },
+        "targets": [
+          {
+            "expr": "sqlserver:page_life_expectancy:max{instance=~'$instance'}",
+            "legendFormat": "PLE"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "thresholds": {
+              "steps": [
+                {
+                  "color": "red",
+                  "value": 0
+                },
+                {
+                  "color": "yellow",
+                  "value": 300
+                },
+                {
+                  "color": "green",
+                  "value": 1000
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "title": "Batch Requests/sec",
+        "type": "timeseries",
+        "gridPos": {
+          "h": 6,
+          "w": 12,
+          "x": 12,
+          "y": 0
+        },
+        "targets": [
+          {
+            "expr": "sqlserver:batch_requests_per_second:max{instance=~'$instance'}",
+            "legendFormat": "Batch Req/s"
+          }
+        ]
+      },
+      {
+        "title": "Wait Stats — Top Wait Types (ms/sec)",
+        "type": "timeseries",
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 6
+        },
+        "targets": [
+          {
+            "expr": "topk(5, dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{instance=~'$instance'})",
+            "legendFormat": "{{wait_type}}"
+          }
+        ]
+      },
+      {
+        "title": "User Connections & Blocked Processes",
+        "type": "timeseries",
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 6
+        },
+        "targets": [
+          {
+            "expr": "sqlserver:user_connections:max{instance=~'$instance'}",
+            "legendFormat": "Connections"
+          },
+          {
+            "expr": "dbha:sqlserver_rt_blocking_sessions_blocked_count:max{instance=~'$instance'}",
+            "legendFormat": "Blocked Processes"
+          }
+        ]
+      },
+      {
+        "title": "Lock Waits/sec & Deadlocks/sec",
+        "type": "timeseries",
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 14
+        },
+        "targets": [
+          {
+            "expr": "dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{wait_type=~'LCK_M_.*',instance=~'$instance'}",
+            "legendFormat": "Lock Waits/s"
+          },
+          {
+            "expr": "sqlserver:deadlocks_per_second:max{instance=~'$instance'}",
+            "legendFormat": "Deadlocks/s"
+          }
+        ]
+      },
+      {
+        "title": "SQL Compilations & Recompilations/sec",
+        "type": "timeseries",
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 14
+        },
+        "targets": [
+          {
+            "expr": "dbha:sqlserver_rt_sql_compilations_sec_cntr_value:rate5m{instance=~'$instance'}",
+            "legendFormat": "Compilations/s"
+          },
+          {
+            "expr": "dbha:sqlserver_rt_sql_recompilations_sec_cntr_value:rate5m{instance=~'$instance'}",
+            "legendFormat": "Recompilations/s"
+          }
+        ]
+      },
+      {
+        "title": "Memory Grants Pending",
+        "type": "stat",
+        "gridPos": {
+          "h": 6,
+          "w": 6,
+          "x": 0,
+          "y": 22
+        },
+        "targets": [
+          {
+            "expr": "db:mssql_memory_grants_pending{instance=~'$instance'}",
+            "legendFormat": "Pending"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "thresholds": {
+              "steps": [
+                {
+                  "color": "green",
+                  "value": 0
+                },
+                {
+                  "color": "red",
+                  "value": 1
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "title": "AI DBOps Correlation Signals",
+        "type": "stat",
+        "gridPos": {
+          "h": 6,
+          "w": 18,
+          "x": 6,
+          "y": 22
+        },
+        "targets": [
+          {
+            "expr": "aiops:mssql:missing_index_signal{instance=~'$instance'}",
+            "legendFormat": "Missing Index"
+          },
+          {
+            "expr": "aiops:mssql:cpu_pressure_signal{instance=~'$instance'}",
+            "legendFormat": "CPU Pressure"
+          },
+          {
+            "expr": "aiops:mssql:blocking_signal{instance=~'$instance'}",
+            "legendFormat": "Blocking"
+          },
+          {
+            "expr": "aiops:mssql:memory_pressure_signal{instance=~'$instance'}",
+            "legendFormat": "Memory Pressure"
+          },
+          {
+            "expr": "aiops:mssql:tempdb_pressure_signal{instance=~'$instance'}",
+            "legendFormat": "TempDB Pressure"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "thresholds": {
+              "steps": [
+                {
+                  "color": "green",
+                  "value": 0
+                },
+                {
+                  "color": "yellow",
+                  "value": 1
+                },
+                {
+                  "color": "red",
+                  "value": 2
+                }
+              ]
+            },
+            "mappings": [
+              {
+                "type": "value",
+                "options": {
+                  "0": {
+                    "text": "OK"
+                  },
+                  "1": {
+                    "text": "⚠️"
+                  },
+                  "2": {
+                    "text": "🔴"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "templating": {
+      "list": [
+        {
+          "name": "instance",
+          "type": "query",
+          "query": "label_values(dbha:mssql_page_life_expectancy:max, instance)",
+          "refresh": 2
+        }
+      ]
+    }
+  }
+}

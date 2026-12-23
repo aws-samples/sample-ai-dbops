@@ -1,0 +1,178 @@
+# ─────────────────────────────────────────────────────────────────────
+# Exporter HA — offline PromQL semantics validation (promtool test rules)
+# ─────────────────────────────────────────────────────────────────────
+#
+# 검증 대상: AI 소비자 계층(`tools/prometheus_tools.py` 의 `to_canonical`)이 실제로
+# 발행하는 **query-time 정규식**과, rules 소유자가 발행하는 recorded 계약의 의미.
+# AMP/실서비스 없이 promtool 로만 돌아간다.
+#
+#   promtool test rules ha_canonical_promql_tests.yaml
+#
+# 라벨 규약(contract v1): 레플리카 축 = pod/node/container/endpoint/pod_template_hash,
+# 신원/의미 라벨(account_id, region, namespace, job, instance, db_instance, db_engine,
+# datname ...)은 전부 보존. 집계자는 max(사용자 확정, avg 아님).
+rule_files:
+  - ha_canonical_rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # ── T1/T2/T3: 둘 다 정상 → 논리 1 개, 하나 사망 → 생존자 현재값, 둘 다 사망 → 결측
+  - interval: 1m
+    name: gauge max dedup across replicas (healthy / one dead / both dead)
+    input_series:
+      # exp-a 는 4 분째 이후 사라진다(파드 사망). exp-b 는 8 분째 이후 사라진다.
+      - series: 'mysql_global_status_threads_running{instance="db1",db_instance="db1",db_engine="mysql",account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="db-exporters",pod="exp-a"}'
+        values: '10 11 12 13 14 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _'
+      - series: 'mysql_global_status_threads_running{instance="db1",db_instance="db1",db_engine="mysql",account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="db-exporters",pod="exp-b"}'
+        values: '20 21 22 23 24 25 26 27 28 _ _ _ _ _ _ _ _ _ _ _'
+    promql_expr_test:
+      # T1: 둘 다 정상 — 정확히 1 개 시계열, pod 라벨 없음, 값은 두 레플리카의 max
+      - expr: 'max without(pod, node, container, endpoint, pod_template_hash) (mysql_global_status_threads_running{instance="db1"})'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{account_id="123456789012",db_engine="mysql",db_instance="db1",instance="db1",job="db-exporters",namespace="dbops",region="ap-northeast-2"}'
+            value: 22
+      # T1-b: 중복 제거 전 원시 시계열은 2 개다(테스트 전제 확인)
+      - expr: 'count(mysql_global_status_threads_running{instance="db1"})'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+      # T2: exp-a 사망 후 — 생존자(exp-b)의 **현재값**, 평균/2 분할 없음
+      - expr: 'max without(pod, node, container, endpoint, pod_template_hash) (mysql_global_status_threads_running{instance="db1"})'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{account_id="123456789012",db_engine="mysql",db_instance="db1",instance="db1",job="db-exporters",namespace="dbops",region="ap-northeast-2"}'
+            value: 28
+      # T3: 둘 다 사망 + lookback(5m) 경과 — 빈 벡터(0 이 아니고, 마지막 값 고정도 아님)
+      - expr: 'max without(pod, node, container, endpoint, pod_template_hash) (mysql_global_status_threads_running{instance="db1"})'
+        eval_time: 15m
+        exp_samples: []
+
+  # ── T4: 카운터는 레플리카별 rate 를 먼저 계산한 뒤 max (한쪽 리셋 흡수)
+  - interval: 1m
+    name: counter rate per replica before max (reset on one replica only)
+    input_series:
+      # exp-a: 6 분째에 0 으로 리셋(파드 재시작)
+      - series: 'mysql_global_status_queries{instance="db1",db_instance="db1",db_engine="mysql",account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="db-exporters",pod="exp-a"}'
+        values: '0+600x6 0+600x14'
+      # exp-b: 리셋 없이 분당 1200 증가
+      - series: 'mysql_global_status_queries{instance="db1",db_instance="db1",db_engine="mysql",account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="db-exporters",pod="exp-b"}'
+        values: '0+1200x20'
+      - series: 'mysql_global_status_queries{instance="db2",db_instance="db2",db_engine="mysql",account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="db-exporters",pod="exp-a"}'
+        values: '0+60x20'
+    promql_expr_test:
+      # exp-b 의 rate = 1200/60 = 20/s. 리셋을 겪은 exp-a 도 rate 가 음수로 튀지 않는다.
+      - expr: 'max without(pod, node, container, endpoint, pod_template_hash) (rate(mysql_global_status_queries{instance="db1"}[5m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{account_id="123456789012",db_engine="mysql",db_instance="db1",instance="db1",job="db-exporters",namespace="dbops",region="ap-northeast-2"}'
+            value: 20
+      # 반증 테스트 — 레플리카를 먼저 접지 않고 sum 하면 두 레플리카의 rate 가 더해져
+      #   정답(20/s)보다 부풀고(28/s), exp-a 의 리셋 보정까지 섞여 값의 의미가 사라진다.
+      - expr: 'sum(rate(mysql_global_status_queries{instance="db1"}[5m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 28
+      # 다중 DB: 신원 라벨로 범위를 잡으면 DB 마다 1 개씩 나온다(섞이지 않는다)
+      - expr: 'max without(pod, node, container, endpoint, pod_template_hash) (rate(mysql_global_status_queries[5m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{account_id="123456789012",db_engine="mysql",db_instance="db1",instance="db1",job="db-exporters",namespace="dbops",region="ap-northeast-2"}'
+            value: 20
+          - labels: '{account_id="123456789012",db_engine="mysql",db_instance="db2",instance="db2",job="db-exporters",namespace="dbops",region="ap-northeast-2"}'
+            value: 1
+
+  # ── T5: 의미적 sum/count 는 레플리카 중복 제거 이후에만 (이중 계산 금지)
+  - interval: 1m
+    name: semantic sum only after replica dedup (no double count)
+    input_series:
+      - series: 'pg_stat_activity_count{instance="db1",db_instance="db1",db_engine="postgresql",account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="db-exporters",datname="app",state="active",pod="exp-a"}'
+        values: '7x20'
+      - series: 'pg_stat_activity_count{instance="db1",db_instance="db1",db_engine="postgresql",account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="db-exporters",datname="app",state="active",pod="exp-b"}'
+        values: '7x20'
+      - series: 'pg_stat_activity_count{instance="db1",db_instance="db1",db_engine="postgresql",account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="db-exporters",datname="report",state="idle",pod="exp-a"}'
+        values: '3x20'
+      - series: 'pg_stat_activity_count{instance="db1",db_instance="db1",db_engine="postgresql",account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="db-exporters",datname="report",state="idle",pod="exp-b"}'
+        values: '3x20'
+    promql_expr_test:
+      # 정규 경로: 레플리카를 먼저 접고 datname/state 를 보존한 뒤 신원 라벨로 합산 → 10
+      - expr: 'sum by (account_id, region, namespace, job, instance, db_instance, db_engine) (max without(pod, node, container, endpoint, pod_template_hash) (pg_stat_activity_count{instance="db1"}))'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{account_id="123456789012",db_engine="postgresql",db_instance="db1",instance="db1",job="db-exporters",namespace="dbops",region="ap-northeast-2"}'
+            value: 10
+      # 중복 제거 없는 기존 식은 20 — 두 레플리카를 더한 이중 계산(반증 테스트)
+      - expr: 'sum(pg_stat_activity_count{instance="db1"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 20
+      # 의미 차원(datname/state)은 보존된다 — 레플리카만 접힌다
+      - expr: 'max without(pod, node, container, endpoint, pod_template_hash) (pg_stat_activity_count{instance="db1",datname="report"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{account_id="123456789012",datname="report",db_engine="postgresql",db_instance="db1",instance="db1",job="db-exporters",namespace="dbops",region="ap-northeast-2",state="idle"}'
+            value: 3
+
+  # ── T6: 소스 시각(observed_at) — 값이 "현재값"임을 증명하는 유일한 근거
+  - interval: 1m
+    name: source timestamp (observed_at) is the original sample time, not eval time
+    input_series:
+      # exp-a 는 1 분째 이후 멈췄다(up 은 1 이어도 샘플이 낡음)
+      - series: 'mysql_global_status_threads_running{instance="db1",db_instance="db1",db_engine="mysql",account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="db-exporters",pod="exp-a"}'
+        values: '10 11 _ _ _ _ _ _ _ _ _ _ _ _ _'
+      - series: 'mysql_global_status_threads_running{instance="db1",db_instance="db1",db_engine="mysql",account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="db-exporters",pod="exp-b"}'
+        values: '20 21 22 23 24 25 26 27 28 29 30 31 32 33 34'
+    promql_expr_test:
+      # 보수적(min) 소스 시각: 낡은 exp-a 의 마지막 샘플 시각(60s)을 그대로 돌려준다.
+      # 평가 시각(300s)이 아니다 — 소비자는 이 차이로 신선도를 판단한다.
+      - expr: 'min(timestamp(mysql_global_status_threads_running{instance="db1"}))'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 60
+      # 레플리카별 소스 시각은 각각 보존된다(exp-a=60s, exp-b=300s)
+      - expr: 'timestamp(mysql_global_status_threads_running{instance="db1",pod="exp-b"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{account_id="123456789012",db_engine="mysql",db_instance="db1",instance="db1",job="db-exporters",namespace="dbops",pod="exp-b",region="ap-northeast-2"}'
+            value: 300
+      # 둘 다 멈춘 뒤에는 소스 시각 자체가 없다 → 신선도를 증명할 수 없다 → 결측
+      - expr: 'min(timestamp(mysql_global_status_threads_running{instance="db1"}))'
+        eval_time: 25m
+        exp_samples: []
+
+  # ── T7: recorded 계약(rules 소유자 발행)을 소비할 때의 의미 — fixture rule 로 검증
+  - interval: 1m
+    name: recorded contract semantics consumed by the AI layer
+    input_series:
+      - series: 'mysql_global_status_threads_running{instance="db1",db_instance="db1",db_engine="mysql",account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="db-exporters",pod="exp-a"}'
+        values: '10+1x20'
+      - series: 'mysql_global_status_threads_running{instance="db1",db_instance="db1",db_engine="mysql",account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="db-exporters",pod="exp-b"}'
+        values: '20+1x20'
+      - series: 'mysql_global_status_queries{instance="db1",db_instance="db1",db_engine="mysql",account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="db-exporters",pod="exp-a"}'
+        values: '0+600x20'
+      - series: 'mysql_global_status_queries{instance="db1",db_instance="db1",db_engine="mysql",account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="db-exporters",pod="exp-b"}'
+        values: '0+1200x20'
+    promql_expr_test:
+      # gauge: dbha:<raw>:max — 레플리카 중 max, pod 없음
+      - expr: 'dbha:mysql_global_status_threads_running:max'
+        eval_time: 10m
+        exp_samples:
+          - labels: 'dbha:mysql_global_status_threads_running:max{account_id="123456789012",db_engine="mysql",db_instance="db1",instance="db1",job="db-exporters",namespace="dbops",region="ap-northeast-2"}'
+            value: 30
+      # counter: dbha:<raw>:rate5m — 레플리카별 rate 후 max (1200/60 = 20/s)
+      - expr: 'dbha:mysql_global_status_queries:rate5m'
+        eval_time: 10m
+        exp_samples:
+          - labels: 'dbha:mysql_global_status_queries:rate5m{account_id="123456789012",db_engine="mysql",db_instance="db1",instance="db1",job="db-exporters",namespace="dbops",region="ap-northeast-2"}'
+            value: 20
+      # observed_at: 원본 샘플 시각(유닉스초). rule 평가 시각이 아니다.
+      - expr: 'dbha:mysql_global_status_threads_running:observed_at'
+        eval_time: 10m
+        exp_samples:
+          - labels: 'dbha:mysql_global_status_threads_running:observed_at{account_id="123456789012",db_engine="mysql",db_instance="db1",instance="db1",job="db-exporters",namespace="dbops",region="ap-northeast-2"}'
+            value: 600

@@ -1,0 +1,63 @@
+# =============================================================================
+# promtool unit test — E2E4-m7 PostgreSQLCacheHitRatioLow 이 블록 접근 0 인 DB 에서 발화하지 않는다
+# =============================================================================
+# Run (offline, no cluster/AWS/AMP/network):
+#   promtool test rules installer/alerting/tests/pg_cache_hit_ratio_test.yaml
+#
+# template0 처럼 접속 불가한 DB 는 blks_hit = blks_read = 0 이라 기록 규칙의 clamp_min(분모, 1) 로
+# 적중률 0% 가 되어 예전 식(postgresql:cache_hit_ratio:max < 90)은 상시 발화했다.
+# 블록 접근이 있는 DB(app=50%)는 그대로 발화하고, 정상 DB(busy=99%)와 template0 은 발화하지 않아야 한다.
+# =============================================================================
+rule_files:
+  - ../../prometheus/recording-rules-ha-canonical.yaml
+  - ../../prometheus/recording-rules-ha-aliases.yaml
+  - ../alert-rules/postgresql-alerts.yaml
+
+evaluation_interval: 30s
+
+tests:
+  - interval: 30s
+    name: m7_cache_hit_ratio_ignores_never_accessed_db
+    input_series:
+      - series: 'up{job="postgresql",instance="pg1",db_instance="pg1",db_engine="postgresql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="pg-exp-a"}'
+        values: '1x40'
+      - series: 'pg_stat_database_blks_hit{job="postgresql",instance="pg1",db_instance="pg1",db_engine="postgresql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="pg-exp-a",datname="template0"}'
+        values: '0x40'
+      - series: 'pg_stat_database_blks_read{job="postgresql",instance="pg1",db_instance="pg1",db_engine="postgresql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="pg-exp-a",datname="template0"}'
+        values: '0x40'
+      - series: 'pg_stat_database_blks_hit{job="postgresql",instance="pg1",db_instance="pg1",db_engine="postgresql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="pg-exp-a",datname="app"}'
+        values: '50x40'
+      - series: 'pg_stat_database_blks_read{job="postgresql",instance="pg1",db_instance="pg1",db_engine="postgresql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="pg-exp-a",datname="app"}'
+        values: '50x40'
+      - series: 'pg_stat_database_blks_hit{job="postgresql",instance="pg1",db_instance="pg1",db_engine="postgresql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="pg-exp-a",datname="busy"}'
+        values: '99x40'
+      - series: 'pg_stat_database_blks_read{job="postgresql",instance="pg1",db_instance="pg1",db_engine="postgresql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="pg-exp-a",datname="busy"}'
+        values: '1x40'
+    promql_expr_test:
+      # 기록 규칙 자체는 그대로: template0 은 0% 로 계산된다(경보 식에서만 거른다)
+      - expr: postgresql:cache_hit_ratio:max{datname="template0"}
+        eval_time: 5m
+        exp_samples:
+          - labels: 'postgresql:cache_hit_ratio:max{job="postgresql",instance="pg1",db_instance="pg1",db_engine="postgresql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",datname="template0",source="recording_rule"}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: PostgreSQLCacheHitRatioLow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: postgresql
+              instance: pg1
+              db_instance: pg1
+              db_engine: postgresql
+              namespace: dbops
+              account_id: "111122223333"
+              region: ap-northeast-2
+              datname: app
+              source: recording_rule
+              service: postgresql
+              team: dba
+            exp_annotations:
+              summary: "PostgreSQL Cache Hit Ratio 저하 (instance: pg1)"
+              description: "PostgreSQL 인스턴스 pg1의 캐시 적중률이\n50.0%로 낮습니다 (권장: >99%).\nshared_buffers 증설 또는 워크로드 분석이 필요합니다.\n"
+              runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"

@@ -1,0 +1,540 @@
+# =============================================================================
+# SQL Server 커스텀 Collector — Non-AWS 환경 전용 (EC2/온프레미스)
+# =============================================================================
+# CloudWatch Database Insights가 없는 환경에서 PI가 제공하는 핵심 메트릭을
+# sql_exporter (burningalchemist/sql_exporter) 커스텀 쿼리로 보완.
+#
+# AWS 환경 (RDS SQL Server)에서는 Database Insights가 아래 메트릭을
+# 이미 제공하므로, 이 파일은 불필요합니다.
+#
+# 대상 환경:
+#   - EC2 자체 설치 SQL Server
+#   - 온프레미스 SQL Server
+#   - Azure SQL Database / Managed Instance (일부 DMV 제한 있을 수 있음)
+#
+# 사용법:
+#   sql_exporter --config.file=/etc/sql-exporter/config.yaml
+#   config.yaml의 collector_files에 이 파일 경로 추가
+#
+# 사전 요구사항:
+#   - GRANT VIEW SERVER STATE TO [exporter_user];
+#   - GRANT VIEW ANY DEFINITION TO [exporter_user];
+#   - Query Store 활성화 권장 (ALTER DATABASE SET QUERY_STORE = ON)
+# =============================================================================
+
+collector_name: mssql_nonaws_custom
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 공유 쿼리 (queries) — sql_exporter 계약
+#   값 컬럼이 2개 이상인 메트릭은 value_label 없이는 로드되지 않는다. 따라서
+#   SQL 1건을 여기 queries: 에 정의하고, metrics: 에서 값 컬럼마다 스칼라 메트릭
+#   (<쿼리명>_<값 컬럼>)으로 분리해 query_ref 로 공유한다 — 같은 SQL 은 1회만 실행.
+#   값 컬럼이 1개인 기존 메트릭은 이름/인라인 query 를 그대로 둔다(이름 호환 유지).
+# ─────────────────────────────────────────────────────────────────────────────
+queries:
+
+  - query_name: mssql_top_sql_by_cpu
+    query: |
+      SELECT TOP 20
+        CONVERT(VARCHAR(64), HASHBYTES('SHA1', qs.sql_handle), 2) AS sql_handle_hash,
+        DB_NAME(st.dbid) AS database_name,
+        qs.execution_count,
+        qs.total_worker_time / 1000 AS total_cpu_ms,
+        qs.total_elapsed_time / 1000 AS total_elapsed_ms,
+        qs.total_logical_reads,
+        qs.total_logical_writes,
+        qs.total_physical_reads,
+        qs.total_rows
+      FROM sys.dm_exec_query_stats qs
+      CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) st
+      WHERE st.dbid IS NOT NULL
+        AND st.dbid > 4  -- 시스템 DB 제외
+      ORDER BY qs.total_worker_time DESC
+
+  - query_name: mssql_query_store_top_sql
+    query: |
+      SELECT TOP 20
+        CAST(q.query_id AS VARCHAR(20)) AS query_id,
+        CONVERT(VARCHAR(64), q.query_hash, 2) AS query_hash,
+        SUM(rs.count_executions) AS count_executions,
+        AVG(rs.avg_duration) / 1000 AS avg_duration_ms,
+        AVG(rs.avg_cpu_time) / 1000 AS avg_cpu_time_ms,
+        AVG(rs.avg_logical_io_reads) AS avg_logical_io_reads,
+        AVG(rs.avg_physical_io_reads) AS avg_physical_io_reads,
+        AVG(rs.avg_rowcount) AS avg_rowcount
+      FROM sys.query_store_runtime_stats rs
+      JOIN sys.query_store_plan p ON rs.plan_id = p.plan_id
+      JOIN sys.query_store_query q ON p.query_id = q.query_id
+      GROUP BY q.query_id, q.query_hash
+      ORDER BY AVG(rs.avg_duration) DESC
+
+  - query_name: mssql_tempdb_usage
+    query: |
+      SELECT 'user_objects' AS usage_type,
+             SUM(user_object_reserved_page_count) AS pages,
+             SUM(user_object_reserved_page_count) * 8 / 1024 AS size_mb
+      FROM tempdb.sys.dm_db_file_space_usage
+      UNION ALL
+      SELECT 'internal_objects',
+             SUM(internal_object_reserved_page_count),
+             SUM(internal_object_reserved_page_count) * 8 / 1024
+      FROM tempdb.sys.dm_db_file_space_usage
+      UNION ALL
+      SELECT 'version_store',
+             SUM(version_store_reserved_page_count),
+             SUM(version_store_reserved_page_count) * 8 / 1024
+      FROM tempdb.sys.dm_db_file_space_usage
+      UNION ALL
+      SELECT 'free_space',
+             SUM(unallocated_extent_page_count),
+             SUM(unallocated_extent_page_count) * 8 / 1024
+      FROM tempdb.sys.dm_db_file_space_usage
+
+metrics:
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # [GAP 1] DB Load (AAS) — Average Active Sessions
+  # ═══════════════════════════════════════════════════════════════════════════
+  # CloudWatch PI: db.load.avg, DBLoadCPU, DBLoadNonCPU
+  # Exporter: mssql_connections (순간값만)
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # 활성 세션 수 by Wait Type (AAS 근사치)
+  # ─────────────────────────────────────────────────────────────────────────
+  - metric_name: mssql_active_sessions_by_wait_type
+    type: gauge
+    help: "Wait Type별 활성 세션 수 (AAS 근사치)"
+    key_labels:
+      - wait_type
+      - wait_category
+    values:
+      - session_count
+    query: |
+      SELECT
+        CASE WHEN r.wait_type IS NULL THEN 'CPU'
+             ELSE r.wait_type END AS wait_type,
+        CASE
+          WHEN r.wait_type IS NULL THEN 'CPU'
+          WHEN r.wait_type LIKE 'LCK%' THEN 'Lock'
+          WHEN r.wait_type LIKE 'PAGEIO%' OR r.wait_type LIKE 'WRITELOG%' THEN 'IO'
+          WHEN r.wait_type LIKE 'LATCH%' OR r.wait_type LIKE 'PAGELATCH%' THEN 'Latch'
+          WHEN r.wait_type LIKE 'ASYNC_NETWORK%' THEN 'Network'
+          WHEN r.wait_type LIKE 'CXPACKET%' OR r.wait_type LIKE 'CXCONSUMER%' THEN 'Parallelism'
+          WHEN r.wait_type LIKE 'SOS_SCHEDULER%' THEN 'CPU_Scheduler'
+          WHEN r.wait_type LIKE 'MEMORY%' OR r.wait_type LIKE 'RESOURCE_SEMAPHORE%' THEN 'Memory'
+          ELSE 'Other'
+        END AS wait_category,
+        COUNT(*) AS session_count
+      FROM sys.dm_exec_requests r
+      WHERE r.session_id > 50
+        AND (r.status IN ('running', 'runnable') OR r.wait_type IS NOT NULL)
+      GROUP BY
+        CASE WHEN r.wait_type IS NULL THEN 'CPU' ELSE r.wait_type END,
+        CASE
+          WHEN r.wait_type IS NULL THEN 'CPU'
+          WHEN r.wait_type LIKE 'LCK%' THEN 'Lock'
+          WHEN r.wait_type LIKE 'PAGEIO%' OR r.wait_type LIKE 'WRITELOG%' THEN 'IO'
+          WHEN r.wait_type LIKE 'LATCH%' OR r.wait_type LIKE 'PAGELATCH%' THEN 'Latch'
+          WHEN r.wait_type LIKE 'ASYNC_NETWORK%' THEN 'Network'
+          WHEN r.wait_type LIKE 'CXPACKET%' OR r.wait_type LIKE 'CXCONSUMER%' THEN 'Parallelism'
+          WHEN r.wait_type LIKE 'SOS_SCHEDULER%' THEN 'CPU_Scheduler'
+          WHEN r.wait_type LIKE 'MEMORY%' OR r.wait_type LIKE 'RESOURCE_SEMAPHORE%' THEN 'Memory'
+          ELSE 'Other'
+        END
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # 총 활성 세션 + Blocked 세션 요약
+  # ─────────────────────────────────────────────────────────────────────────
+  - metric_name: mssql_sessions_summary
+    type: gauge
+    help: "세션 상태 요약 (활성, CPU, 대기, 차단)"
+    key_labels:
+      - metric
+    values:
+      - value
+    query: |
+      SELECT 'active_sessions' AS metric,
+             COUNT(*) AS value
+      FROM sys.dm_exec_requests WHERE session_id > 50
+      UNION ALL
+      SELECT 'cpu_sessions',
+             COUNT(*)
+      FROM sys.dm_exec_requests WHERE session_id > 50 AND wait_type IS NULL AND status = 'running'
+      UNION ALL
+      SELECT 'blocked_sessions',
+             COUNT(*)
+      FROM sys.dm_exec_requests WHERE session_id > 50 AND blocking_session_id > 0
+      UNION ALL
+      SELECT 'max_wait_time_ms',
+             ISNULL(MAX(wait_time), 0)
+      FROM sys.dm_exec_requests WHERE session_id > 50 AND blocking_session_id > 0
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # [GAP 2] Wait Stats 상세 (누적)
+  # ═══════════════════════════════════════════════════════════════════════════
+  # 기존 custom-metrics에 이미 있지만, PI 대응으로 카테고리 매핑 추가
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  # (기존 mssql-custom-collectors.yaml의 wait_stats와 중복 방지를 위해 
+  #  여기서는 PI 카테고리 매핑 버전으로 제공)
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # [GAP 3] Top SQL 식별
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Top SQL by CPU time (dm_exec_query_stats)
+  # ─────────────────────────────────────────────────────────────────────────
+  - metric_name: mssql_top_sql_by_cpu_execution_count
+    type: gauge
+    help: "CPU 시간 기준 Top SQL (dm_exec_query_stats) [execution_count]"
+    key_labels:
+      - sql_handle_hash
+      - database_name
+    values:
+      - execution_count
+    query_ref: mssql_top_sql_by_cpu
+  - metric_name: mssql_top_sql_by_cpu_total_cpu_ms
+    type: gauge
+    help: "CPU 시간 기준 Top SQL (dm_exec_query_stats) [total_cpu_ms]"
+    key_labels:
+      - sql_handle_hash
+      - database_name
+    values:
+      - total_cpu_ms
+    query_ref: mssql_top_sql_by_cpu
+  - metric_name: mssql_top_sql_by_cpu_total_elapsed_ms
+    type: gauge
+    help: "CPU 시간 기준 Top SQL (dm_exec_query_stats) [total_elapsed_ms]"
+    key_labels:
+      - sql_handle_hash
+      - database_name
+    values:
+      - total_elapsed_ms
+    query_ref: mssql_top_sql_by_cpu
+  - metric_name: mssql_top_sql_by_cpu_total_logical_reads
+    type: gauge
+    help: "CPU 시간 기준 Top SQL (dm_exec_query_stats) [total_logical_reads]"
+    key_labels:
+      - sql_handle_hash
+      - database_name
+    values:
+      - total_logical_reads
+    query_ref: mssql_top_sql_by_cpu
+  - metric_name: mssql_top_sql_by_cpu_total_logical_writes
+    type: gauge
+    help: "CPU 시간 기준 Top SQL (dm_exec_query_stats) [total_logical_writes]"
+    key_labels:
+      - sql_handle_hash
+      - database_name
+    values:
+      - total_logical_writes
+    query_ref: mssql_top_sql_by_cpu
+  - metric_name: mssql_top_sql_by_cpu_total_physical_reads
+    type: gauge
+    help: "CPU 시간 기준 Top SQL (dm_exec_query_stats) [total_physical_reads]"
+    key_labels:
+      - sql_handle_hash
+      - database_name
+    values:
+      - total_physical_reads
+    query_ref: mssql_top_sql_by_cpu
+  - metric_name: mssql_top_sql_by_cpu_total_rows
+    type: gauge
+    help: "CPU 시간 기준 Top SQL (dm_exec_query_stats) [total_rows]"
+    key_labels:
+      - sql_handle_hash
+      - database_name
+    values:
+      - total_rows
+    query_ref: mssql_top_sql_by_cpu
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Top SQL by Query Store (SQL Server 2016+)
+  # ─────────────────────────────────────────────────────────────────────────
+  - metric_name: mssql_query_store_top_sql_count_executions
+    type: gauge
+    help: "Query Store 기준 Top SQL [count_executions]"
+    key_labels:
+      - query_id
+      - query_hash
+    values:
+      - count_executions
+    query_ref: mssql_query_store_top_sql
+  - metric_name: mssql_query_store_top_sql_avg_duration_ms
+    type: gauge
+    help: "Query Store 기준 Top SQL [avg_duration_ms]"
+    key_labels:
+      - query_id
+      - query_hash
+    values:
+      - avg_duration_ms
+    query_ref: mssql_query_store_top_sql
+  - metric_name: mssql_query_store_top_sql_avg_cpu_time_ms
+    type: gauge
+    help: "Query Store 기준 Top SQL [avg_cpu_time_ms]"
+    key_labels:
+      - query_id
+      - query_hash
+    values:
+      - avg_cpu_time_ms
+    query_ref: mssql_query_store_top_sql
+  - metric_name: mssql_query_store_top_sql_avg_logical_io_reads
+    type: gauge
+    help: "Query Store 기준 Top SQL [avg_logical_io_reads]"
+    key_labels:
+      - query_id
+      - query_hash
+    values:
+      - avg_logical_io_reads
+    query_ref: mssql_query_store_top_sql
+  - metric_name: mssql_query_store_top_sql_avg_physical_io_reads
+    type: gauge
+    help: "Query Store 기준 Top SQL [avg_physical_io_reads]"
+    key_labels:
+      - query_id
+      - query_hash
+    values:
+      - avg_physical_io_reads
+    query_ref: mssql_query_store_top_sql
+  - metric_name: mssql_query_store_top_sql_avg_rowcount
+    type: gauge
+    help: "Query Store 기준 Top SQL [avg_rowcount]"
+    key_labels:
+      - query_id
+      - query_hash
+    values:
+      - avg_rowcount
+    query_ref: mssql_query_store_top_sql
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # [GAP 4] PI Native Counter 중 Exporter 미수집 (대량 갭)
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # PI 대응 Performance Counter 일괄 수집
+  # dm_os_performance_counters에서 PI가 제공하는 카운터 전부
+  # ─────────────────────────────────────────────────────────────────────────
+  - metric_name: mssql_pi_counter_value
+    type: gauge
+    help: "PI Native Counter 대응 Performance Counter 값"
+    key_labels:
+      - object_name
+      - counter_name
+      - instance_name
+    values:
+      - cntr_value
+    query: |
+      SELECT
+        RTRIM(object_name) AS object_name,
+        RTRIM(counter_name) AS counter_name,
+        RTRIM(instance_name) AS instance_name,
+        cntr_value
+      FROM sys.dm_os_performance_counters
+      WHERE (
+        -- Buffer Manager
+        (object_name LIKE '%Buffer Manager%' AND counter_name IN (
+          'Buffer cache hit ratio', 'Buffer cache hit ratio base',
+          'Page lookups/sec', 'Page reads/sec', 'Page writes/sec',
+          'Lazy writes/sec', 'Checkpoint pages/sec',
+          'Page life expectancy', 'Free pages', 'Total pages',
+          'Database pages', 'Target pages'
+        ))
+        OR
+        -- SQL Statistics
+        (object_name LIKE '%SQL Statistics%' AND counter_name IN (
+          'Batch Requests/sec', 'SQL Compilations/sec', 'SQL Re-Compilations/sec',
+          'Auto-Param Attempts/sec', 'Failed Auto-Params/sec',
+          'Safe Auto-Params/sec', 'Unsafe Auto-Params/sec'
+        ))
+        OR
+        -- Access Methods
+        (object_name LIKE '%Access Methods%' AND counter_name IN (
+          'Forwarded Records/sec', 'Full Scans/sec',
+          'Index Searches/sec', 'Page Splits/sec',
+          'Probe Scans/sec', 'Range Scans/sec',
+          'Table Lock Escalations/sec', 'Worktables Created/sec'
+        ))
+        OR
+        -- General Statistics
+        (object_name LIKE '%General Statistics%' AND counter_name IN (
+          'Processes blocked', 'User Connections',
+          'Logins/sec', 'Logouts/sec',
+          'Temp Tables Creation Rate', 'Transactions'
+        ))
+        OR
+        -- Locks
+        (object_name LIKE '%Locks%' AND counter_name IN (
+          'Lock Waits/sec', 'Lock Wait Time (ms)',
+          'Number of Deadlocks/sec', 'Lock Timeouts/sec',
+          'Lock Requests/sec'
+        ))
+        OR
+        -- Latches
+        (object_name LIKE '%Latches%' AND counter_name IN (
+          'Latch Waits/sec', 'Average Latch Wait Time (ms)',
+          'Total Latch Wait Time (ms)', 'SuperLatch Demotions/sec'
+        ))
+        OR
+        -- Memory Manager
+        (object_name LIKE '%Memory Manager%' AND counter_name IN (
+          'Memory Grants Pending', 'Memory Grants Outstanding',
+          'Total Server Memory (KB)', 'Target Server Memory (KB)',
+          'Database Cache Memory (KB)', 'Free Memory (KB)',
+          'Stolen Server Memory (KB)', 'SQL Cache Memory (KB)'
+        ))
+        OR
+        -- Databases
+        (object_name LIKE '%Databases%' AND counter_name IN (
+          'Active Transactions', 'Transactions/sec',
+          'Write Transactions/sec', 'Log Bytes Flushed/sec',
+          'Log Flush Wait Time', 'Log Growths', 'Log Shrinks',
+          'Data File(s) Size (KB)', 'Log File(s) Size (KB)',
+          'Log File(s) Used Size (KB)'
+        ))
+      )
+      -- [REL-058] 빈 instance_name('') 은 server-level 카운터(Memory Manager 등)의 정상값이므로
+      --   제외하면 서버 전역 지표가 통째로 누락된다. 중복 합계인 '_Total' 만 제외한다.
+      AND instance_name <> '_Total'
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # CPU Pressure 감지 (SOS Scheduler)
+  # PI: DBLoadCPU 대응
+  # ─────────────────────────────────────────────────────────────────────────
+  - metric_name: mssql_cpu_pressure
+    type: gauge
+    help: "CPU 압박 상태 감지 (dm_os_schedulers)"
+    key_labels:
+      - metric
+    values:
+      - value
+    query: |
+      SELECT 'runnable_tasks' AS metric,
+             SUM(runnable_tasks_count) AS value
+      FROM sys.dm_os_schedulers WHERE scheduler_id < 255
+      UNION ALL
+      SELECT 'pending_io_requests',
+             SUM(pending_disk_io_count)
+      FROM sys.dm_os_schedulers WHERE scheduler_id < 255
+      UNION ALL
+      SELECT 'active_workers',
+             SUM(active_workers_count)
+      FROM sys.dm_os_schedulers WHERE scheduler_id < 255
+      UNION ALL
+      SELECT 'context_switches_per_sec',
+             SUM(context_switches_count)
+      FROM sys.dm_os_schedulers WHERE scheduler_id < 255
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # TempDB 사용량 상세 (PI에서는 일부만 제공)
+  # ─────────────────────────────────────────────────────────────────────────
+  - metric_name: mssql_tempdb_usage_pages
+    type: gauge
+    help: "TempDB 사용량 상세 (dm_db_file_space_usage) [pages]"
+    key_labels:
+      - usage_type
+    values:
+      - pages
+    query_ref: mssql_tempdb_usage
+  - metric_name: mssql_tempdb_usage_size_mb
+    type: gauge
+    help: "TempDB 사용량 상세 (dm_db_file_space_usage) [size_mb]"
+    key_labels:
+      - usage_type
+    values:
+      - size_mb
+    query_ref: mssql_tempdb_usage
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # [GAP 5] SQL Agent Job 실패 카운트 (self-managed 전용, CW 없음 — 가이드 §1)
+  # ═══════════════════════════════════════════════════════════════════════════
+  # CloudWatch FailedSQLServerAgentJobsCount 대응. self-managed에는 CW 자체가 없어
+  # msdb.dbo.sysjobhistory를 직접 조회 (Datadog agent_history.py와 동일 테이블).
+  # 계약 / 한계:
+  #   - sysjobhistory 에는 '(Job outcome)' 요약 행(step_id = 0)과 개별 실패 스텝 행
+  #     (step_id > 0)이 모두 run_status = 0 으로 남는다. 두 행을 한 시계열로 합치면
+  #     1회 실패가 2건으로 집계되므로 step_id 를 라벨로 분리한다.
+  #     → 잡 단위 실패 알람은 step_id="0" 시계열만 사용한다.
+  #   - 5분 고정 윈도우 gauge: sql_exporter 는 상태가 없어 '마지막 수집 이후' 증분을
+  #     계산할 수 없다. 수집 주기가 5분보다 길면 그 사이 실패가 누락될 수 있다.
+  #   - 카디널리티: 라벨 = 잡 수 × 실패 스텝 수(실패가 있을 때만 행 생성).
+  #   - 요구 권한: msdb 의 SQLAgentReaderRole 또는 sysjobs/sysjobhistory SELECT.
+  #     SQL Agent 가 없는 환경(Azure SQL Database)에서는 이 메트릭을 제외한다.
+  #   - run_date/run_time(int) → datetime 변환은 msdb.dbo.agent_datetime(서버 로컬시간).
+  # ─────────────────────────────────────────────────────────────────────────
+  - metric_name: mssql_agent_job_failures
+    type: gauge
+    help: "최근 5분 내 SQL Agent Job 실패 건수 (sysjobhistory run_status=0, step_id=0 은 잡 단위 요약 행)"
+    key_labels:
+      - job_name
+      - step_id
+      - step_name
+    values:
+      - failure_count
+    query: |
+      SELECT
+        j.name AS job_name,
+        CAST(h.step_id AS VARCHAR(10)) AS step_id,
+        h.step_name AS step_name,
+        COUNT(*) AS failure_count
+      FROM msdb.dbo.sysjobhistory h
+      JOIN msdb.dbo.sysjobs j ON h.job_id = j.job_id
+      WHERE h.run_status = 0
+        AND msdb.dbo.agent_datetime(h.run_date, h.run_time) >= DATEADD(MINUTE, -5, GETDATE())
+      GROUP BY j.name, h.step_id, h.step_name
+      OPTION (MAXDOP 1)
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # [GAP 6] 데드락 상세(피해자/생존자 세션) — 기본 수집 제외, 온디맨드 SQL로 분리
+  # ═══════════════════════════════════════════════════════════════════════════
+  # 폴링 메트릭으로 두지 않는 이유:
+  #   - sys.fn_xe_file_target_read_file('system_health*.xel', ...) 는 와일드카드로
+  #     보관된 모든 롤오버 .xel 파일을 매 수집마다 전수 파싱한다(수백 MB 가능).
+  #     기본 수집기에 넣을 비용이 아니다.
+  #   - 데드락 그래프의 process-list 순서는 승자/패자 순서를 보장하지 않는다.
+  #     피해자는 <victim-list><victimProcess id="..."/> 로만 식별되고, 피해자가
+  #     여럿일 수 있다. process[1]=승자 / process[2]=피해자 가정은 틀렸다.
+  # 대안(현 상태):
+  #   - 발생 건수: 위 [GAP 4] mssql_pi_counter_value 의 Locks →
+  #     'Number of Deadlocks/sec'(누적 카운터)로 이미 커버된다.
+  #   - 피해자/생존자 세션·원인 SQL 상세: 읽기 전용 온디맨드 스크립트로 조사한다.
+  #     custom-metrics/sqlserver/optional-deadlock-xel-ondemand.sql
+  #     (실행 중 system_health 세션의 '현재' .xel 파일 1개만 읽고 victim-list 로
+  #      피해자를 식별. 수동 실행 전용, 기본 배포 경로에서 참조하지 않음.)
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # [GAP 7] Query Store 플랜 XML 크기 (self-managed 전용 — 가이드 §4)
+  # ═══════════════════════════════════════════════════════════════════════════
+  # mssql_query_store_top_sql(집계)은 유지. 이 메트릭은 플랜 XML 을 '캡처/저장'하지
+  # 않는다 — 노출 값은 CPU 상위 20개 플랜의 XML 바이트 크기뿐이며, 플랜 원문 조회는
+  # custom-metrics/sqlserver/optional-queryplan-xml-ondemand.sql 로 분리했다.
+  # 한계:
+  #   - Query Store 는 DB 범위 객체 → 접속 중인 DB 1개 기준(교차 DB 집계 아님).
+  #   - query_plan 은 LOB 이라 GROUP BY 대상이 될 수 없어 런타임 통계는 CROSS APPLY
+  #     상관 집계로 계산한다(원래의 GROUP BY query_plan 은 실행 자체가 실패한다).
+  #   - 카디널리티: TOP 20 플랜 고정(query_id × plan_id).
+  #   - deep tier 권장(3600초).
+  # ─────────────────────────────────────────────────────────────────────────
+  - metric_name: mssql_query_store_plan_xml_bytes
+    type: gauge
+    help: "CPU 상위 20개 Query Store 플랜의 XML 크기(바이트). 플랜 원문은 노출하지 않음"
+    key_labels:
+      - query_id
+      - plan_id
+    values:
+      - plan_xml_bytes
+    query: |
+      SELECT TOP 20
+        CAST(p.query_id AS VARCHAR(20)) AS query_id,
+        CAST(p.plan_id AS VARCHAR(20)) AS plan_id,
+        DATALENGTH(p.query_plan) AS plan_xml_bytes
+      FROM sys.query_store_plan p
+      CROSS APPLY (
+        SELECT SUM(rs.count_executions * rs.avg_cpu_time) AS total_cpu_time
+        FROM sys.query_store_runtime_stats rs
+        WHERE rs.plan_id = p.plan_id
+      ) agg
+      WHERE agg.total_cpu_time IS NOT NULL
+      ORDER BY agg.total_cpu_time DESC
+      OPTION (MAXDOP 1)

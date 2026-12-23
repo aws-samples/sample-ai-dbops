@@ -1,0 +1,63 @@
+{
+  "Traces": [
+    {
+      "Id": "1-6af6f319-aaaabbbbccccdddd00000001", "Duration": 5.21, "LimitExceeded": false,
+      "Segments": [
+        {"Id": "aaaa000000000001", "Document": {
+          "id": "aaaa000000000001", "name": "order-api", "trace_id": "1-6af6f319-aaaabbbbccccdddd00000001",
+          "start_time": 1794915601.0, "end_time": 1794915606.2, "origin": "AWS::EKS::Container", "fault": true,
+          "annotations": {"aws.local.environment": "eks:shop-cluster/shop", "aws.local.service": "order-api",
+                          "aws.local.operation": "POST /orders"},
+          "http": {"request": {"method": "POST", "url": "http://__PRIVATE_IP__:8080/orders", "client_ip": "__PRIVATE_IP__"},
+                   "response": {"status": 502}},
+          "aws": {"account_id": "111122223333", "eks": {"cluster_name": "shop-cluster", "pod": "order-api-7d9c5-abcde"}},
+          "subsegments": [
+            {"id": "bbbb000000000001", "name": "payment-service", "namespace": "remote",
+             "start_time": 1794915601.1, "end_time": 1794915606.1, "fault": true,
+             "http": {"request": {"method": "POST", "url": "http://__PRIVATE_IP__:8080/payments"},
+                      "response": {"status": 500}}},
+            {"id": "bbbb000000000002", "name": "mysql", "namespace": "remote",
+             "start_time": 1794915601.0, "end_time": 1794915601.02,
+             "sql": {"sanitized_query": "INSERT INTO orders (sku, qty) VALUES (?, ?)", "database_type": "MySQL",
+                     "url": "__RDS_HOST__", "user": "shop_app"}}
+          ]}},
+        {"Id": "aaaa000000000002", "Document": {
+          "id": "aaaa000000000002", "name": "payment-service", "trace_id": "1-6af6f319-aaaabbbbccccdddd00000001",
+          "start_time": 1794915601.1, "end_time": 1794915606.1, "origin": "AWS::EKS::Container", "fault": true,
+          "annotations": {"aws.local.environment": "eks:shop-cluster/shop", "aws.local.service": "payment-service",
+                          "aws.local.operation": "POST /payments"},
+          "http": {"request": {"method": "POST", "url": "http://__PRIVATE_IP__:8080/payments"},
+                   "response": {"status": 500}},
+          "cause": {"exceptions": [{"type": "OperationalError",
+                                     "message": "(20003) Adaptive Server connection timed out (__RDS_HOST__:1433) from __PRIVATE_IP__"}]},
+          "subsegments": [
+            {"id": "cccc000000000001", "name": "mssql", "namespace": "remote",
+             "start_time": 1794915601.1, "end_time": 1794915606.1, "fault": true,
+             "sql": {"sanitized_query": "UPDATE dbo.accounts SET balance = balance - ? WHERE id = ?",
+                     "database_type": "Microsoft SQL Server"},
+             "cause": {"exceptions": [{"type": "OperationalError", "message": "timed out after 5 s"}]}}
+          ]}}
+      ]
+    },
+    {
+      "Id": "1-6af6f319-aaaabbbbccccdddd0000000f", "Duration": 0.18, "LimitExceeded": false,
+      "Segments": [
+        {"Id": "dddd000000000001", "Document": {
+          "id": "dddd000000000001", "name": "billing-api", "trace_id": "1-6af6f319-aaaabbbbccccdddd0000000f",
+          "start_time": 1794915700.0, "end_time": 1794915700.18, "origin": "AWS::EKS::Container",
+          "annotations": {"aws.local.environment": "eks:other-cluster/default", "aws.local.service": "billing-api",
+                          "aws.local.operation": "GET /invoices"},
+          "http": {"request": {"method": "GET", "url": "http://__PRIVATE_IP__:8080/invoices"},
+                   "response": {"status": 200}}}}
+      ]
+    },
+    {
+      "Id": "1-6af6f319-aaaabbbbccccdddd000000aa", "Duration": 0.05, "LimitExceeded": false,
+      "Segments": [
+        {"Id": "eeee000000000001", "Document": {
+          "id": "eeee000000000001", "name": "nightly-report", "trace_id": "1-6af6f319-aaaabbbbccccdddd000000aa",
+          "start_time": 1794915800.0, "end_time": 1794915800.05, "origin": "AWS::Lambda::Function"}}
+      ]
+    }
+  ]
+}

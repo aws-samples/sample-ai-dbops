@@ -1,0 +1,87 @@
+# optional-pg-visibility.yaml — opt-in (기본 배포에 포함되지 않음 / 매트릭스 Custom 열 D)
+#
+# 매트릭스 PG-045 (FSM/VM 상태): e0=X, ep=X, cw=X, custom=△(기존은 추정 기반 bloat 뿐) 공백.
+#
+# 활성화(enable):
+#   python3 scripts/build-pg-queries.py <출력경로> --optional pg-visibility
+#   또는 PG_OPTIONAL_QUERIES=pg-visibility (쉼표로 다중 지정 가능)
+# 비활성화(disable): 옵션/환경변수 제거(기본 OFF).
+#
+# 전제 조건:
+#   1) CREATE EXTENSION pg_visibility; (기본 미설치)
+#   2) 공식 문서: "these functions are executable only by superusers and roles with privileges of the
+#      pg_stat_scan_tables role" — pg_monitor 가 pg_stat_scan_tables 를 포함하므로 모니터링 역할로
+#      실행 가능(실환경 미검증). 권한이 없으면 대상 선별 CTE 가 0 행이 되어 지표만 비고 쿼리는 성공한다.
+#   3) pg_truncate_visibility_map 등 쓰기 함수는 사용하지 않는다(읽기 전용: VM 요약만).
+#
+# 수집/진단: all_frozen 페이지 비율은 "다음 anti-wraparound VACUUM 이 얼마나 많은 페이지를 다시
+#   읽어야 하는지"를 뜻한다. pg_deep_xid_age 는 XID 나이만 보므로 "동결 진척도"는 공백이었다.
+#   비율이 낮은 대형 테이블 = freeze 비용 폭탄 후보.
+#
+# 기본 OFF 인 이유 / 부하 근거:
+#   - pg_visibility_map_summary() 는 테이블 전체가 아니라 가시성 맵(VM)만 읽는다(테이블 1GB ≈ VM 32KB 수준).
+#     하지만 테이블 수가 많으면 호출 수만큼 선형 증가하고, 확장 설치가 전제이며 값 변화가 느리다.
+#   - 따라서 기본 제외하고, 켤 경우에도 아래 가드로 비용 상한을 둔다.
+# 가드:
+#   - 대상: 영구 일반 테이블(relkind='r', relpersistence='p') 중 relpages 상위 5개, LIMIT 5
+#   - relpages 상한 131072(기본 블록 8KB 기준 1GB) — 초대형 테이블 제외(optional-pgstattuple-bloat 와 동일 패턴)
+#   - candidates CTE MATERIALIZED 고정 → LIMIT 밖 테이블로 함수 호출이 번지는 것을 차단
+#   - cache_seconds 86400(1일 1회), 라벨 2개(schema_name/table_name) × 최대 5행
+#   - 역할 단위 statement_timeout = 30s (create-monitoring-user.sh)가 상한
+pg_opt_visibility_map:
+  query: |
+    WITH g AS (
+      SELECT to_regprocedure('pg_visibility_map_summary(regclass)') AS f
+    ), candidates AS MATERIALIZED (
+      SELECT c.oid AS reloid,
+             n.nspname AS schema_name,
+             c.relname AS table_name,
+             c.relpages AS rel_pages
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relkind = 'r'
+        AND c.relpersistence = 'p'
+        AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+        AND c.relpages BETWEEN 1 AND 131072
+        AND has_function_privilege(current_user, (SELECT f FROM g)::oid, 'EXECUTE')
+      ORDER BY c.relpages DESC
+      LIMIT 5
+    )
+    SELECT
+      cand.schema_name,
+      cand.table_name,
+      cand.rel_pages,
+      COALESCE((xpath('/row/av/text()', v.d))[1]::text::bigint, -1) AS all_visible_pages,
+      COALESCE((xpath('/row/af/text()', v.d))[1]::text::bigint, -1) AS all_frozen_pages,
+      CASE WHEN cand.rel_pages > 0 AND v.d IS NOT NULL
+           THEN round(COALESCE((xpath('/row/af/text()', v.d))[1]::text::numeric, 0)
+                      / cand.rel_pages, 4)
+           ELSE -1 END AS all_frozen_ratio
+    FROM candidates cand
+    CROSS JOIN LATERAL (
+      SELECT query_to_xml(
+               'SELECT all_visible AS av, all_frozen AS af'
+               || ' FROM pg_visibility_map_summary(' || cand.reloid::text || '::regclass)',
+               false, true, '') AS d
+    ) v
+  master: true
+  cache_seconds: 86400
+  metrics:
+    - schema_name:
+        usage: "LABEL"
+        description: "Schema name / 스키마 이름"
+    - table_name:
+        usage: "LABEL"
+        description: "Table name / 테이블 이름"
+    - rel_pages:
+        usage: "GAUGE"
+        description: "Relation pages from pg_class.relpages / 테이블 페이지 수(통계값)"
+    - all_visible_pages:
+        usage: "GAUGE"
+        description: "Pages marked all-visible in VM (-1 = unavailable) / VM all-visible 페이지 수"
+    - all_frozen_pages:
+        usage: "GAUGE"
+        description: "Pages marked all-frozen in VM (-1 = unavailable) / VM all-frozen 페이지 수"
+    - all_frozen_ratio:
+        usage: "GAUGE"
+        description: "all_frozen_pages / relpages (0~1, -1 = unavailable) / 동결 진척 비율"

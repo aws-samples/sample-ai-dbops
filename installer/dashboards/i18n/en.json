@@ -1,0 +1,3 @@
+{
+ "awaragi/prometheus-mssql-exporter 제공 메트릭(mssql_connections/deadlocks/batch_requests/page_life_expectancy)과 sql_exporter 사이드카 메트릭(sqlserver_rt_*/sqlserver_std_wait_stats_*)을 함께 사용하는 SQL Server 대시보드입니다. wait stats 패널은 사이드카 메트릭 sqlserver_std_wait_stats_wait_time_ms 를 참조합니다.": "SQL Server dashboard that uses the metrics of awaragi/prometheus-mssql-exporter (mssql_connections/deadlocks/batch_requests/page_life_expectancy) together with the sql_exporter sidecar metrics (sqlserver_rt_*/sqlserver_std_wait_stats_*). The wait stats panel reads the sidecar metric sqlserver_std_wait_stats_wait_time_ms."
+}

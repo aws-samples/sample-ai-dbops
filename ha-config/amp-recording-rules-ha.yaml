@@ -1,0 +1,156 @@
+# =============================================================================
+# AMP Rules — Exporter HA 알림 + CloudWatch/YACE 집계
+# =============================================================================
+# 이 파일에 있던 db:* 중복제거(dedup) recording rule 과 exporter_health 그룹은
+# 삭제된 것이 아니라 공용 HA 레이어로 이동했다:
+#
+#   prometheus/recording-rules-ha-canonical.yaml  dbha:<RAW>:max / :rate5m / :observed_at
+#                                                 (liveness/freshness gate 적용, DB당 1개 시계열)
+#   prometheus/recording-rules-ha-aliases.yaml    기존 이름 그대로 유지
+#                                                 (db:mysql_qps, mysql:connections:max, ...)
+#
+# 두 파일은 production/ 과 workshop/ 에서 byte-identical 이며 양쪽 환경 모두에
+# 로드되어야 한다. 같은 이름을 이 파일에서 다시 정의하면 서로 다른 식으로 같은
+# 시계열을 두 번 기록하게 되므로 중복 정의를 제거했다.
+#
+# 이 파일에 남는 것: exporter HA 알림과 CloudWatch(YACE) 집계.
+# CloudWatch 지표는 exporter 복제 대상이 아니므로 DB exporter health gate 를
+# 적용하지 않는다(기존 집계 형태 유지).
+#
+#   aws amp create-rule-groups-namespace \
+#     --workspace-id $AMP_WORKSPACE_ID \
+#     --name "db-monitoring-ha-rules" \
+#     --data fileb://amp-recording-rules-ha.yaml
+# =============================================================================
+
+groups:
+  - name: exporter_alerts
+    rules:
+      # ⚠️ Exporter Pod 1개 다운 (HA 열화, 수집은 계속됨)
+      - alert: ExporterReplicaDown
+        # HA(alert delegate): db:exporter_live_replicas 는 job 들 중 최댓값이라, 기본 exporter
+        #   job 이 2개 살아 있으면 같은 DB 의 사이드카 job 이 1개로 열화돼도 보이지 않았다.
+        #   staged deploy-all.sh 기준 DB Exporter 는 job 마다 replicas=2
+        #   (mysql/postgres/redis helm replicaCount:2, mysql-sqlexporter:1982, mssql-exporter:2234)
+        #   이므로 job 단위 '<2' 가 설계값과 일치한다. CloudWatch(replicas:1)는 db_instance 라벨이
+        #   없어 dbha:exporter_live 대상에서 제외되므로 이 식에 섞이지 않는다.
+        expr: dbha:exporter_live_replicas_by_job < 2
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Exporter HA 열화: {{ $labels.db_instance }}"
+          description: |
+            {{ $labels.db_instance }} ({{ $labels.db_engine }}) job={{ $labels.job }} 의 Exporter 중
+            1개가 다운/정지(stale)되었습니다. 모니터링은 계속되지만 HA가 보장되지 않습니다.
+            신선한 Pod 수: {{ $value }}개
+
+      # 🔴 모든 Exporter Pod 다운 (메트릭 수집 완전 중단)
+      # db:exporter_live_replicas 는 up 시계열이 존재하는 동안 0 을 명시적으로
+      # 내보내므로, scrape 성공했지만 샘플이 90초보다 오래된 "hung exporter" 도
+      # 여기서 잡힌다. 네이티브 staleness(약 5분)를 기다리지 않는다.
+      - alert: AllExporterReplicasDown
+        # HA(alert delegate): db:exporter_live_replicas 는 job 들 중 최댓값이라
+        #   기본 exporter 2개가 살아 있으면 사이드카 job 이 전멸해도 0 이 되지 않는다
+        #   (해당 job 의 지표만 통째로 사라지는데 경보가 없다). job 단위 시계열로 판정.
+        expr: dbha:exporter_live_replicas_by_job == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "모니터링 중단: {{ $labels.db_instance }}"
+          description: |
+            {{ $labels.db_instance }} ({{ $labels.db_engine }}) job={{ $labels.job }} 의 모든
+            Exporter가 다운되었거나 신선한 샘플을 내지 못합니다. dbha:* 캐노니컬 시계열은
+            이 시점부터 NO_DATA(0 이나 직전 값 유지가 아님)입니다. 즉시 확인 필요.
+
+      # ⚠️ scrape 소요 시간 과다 (성능 문제 징후)
+      - alert: ExporterSlowScrape
+        expr: db:exporter_scrape_duration > 25
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Exporter scrape 지연: {{ $labels.db_instance }}"
+          description: |
+            {{ $labels.db_instance }}의 메트릭 수집에 {{ $value }}초가 소요됩니다.
+            scrape_interval(30초)에 가까워 데이터 손실 위험이 있습니다.
+
+  # ① AWS 기본 모니터링(CloudWatch) 레코딩 룰 — YACE 수집 지표
+  # ===========================================================================
+  # YACE(cloudwatch-exporter)가 수집한 CloudWatch 지표를 인스턴스별로 집계.
+  # YACE 는 dimension 을 소문자 label 로 노출: dimension_DBInstanceIdentifier / dimension_CacheClusterId.
+  # AWS/RDS 는 엔진(MySQL/PG/SQLServer/Oracle) 구분 label 이 없으므로 인스턴스 단위로 관리
+  # (엔진 식별은 인스턴스명/태그로). cloudwatch.mode=off 이면 이 룰들은 no-data.
+  - name: cloudwatch_recording_rules
+    rules:
+      # ─ RDS (인스턴스별) ─────────────────────────────────────────────
+      - record: rds:cpu_utilization_percent:max
+        expr: label_replace(max by (dimension_DBInstanceIdentifier) (aws_rds_cpuutilization_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: rds:freeable_memory_bytes:min
+        expr: label_replace(min by (dimension_DBInstanceIdentifier) (aws_rds_freeable_memory_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: rds:free_storage_bytes:min
+        expr: label_replace(min by (dimension_DBInstanceIdentifier) (aws_rds_free_storage_space_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: rds:read_latency_seconds:max
+        expr: label_replace(max by (dimension_DBInstanceIdentifier) (aws_rds_read_latency_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: rds:write_latency_seconds:max
+        expr: label_replace(max by (dimension_DBInstanceIdentifier) (aws_rds_write_latency_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: rds:read_iops:max
+        expr: label_replace(max by (dimension_DBInstanceIdentifier) (aws_rds_read_iops_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: rds:write_iops:max
+        expr: label_replace(max by (dimension_DBInstanceIdentifier) (aws_rds_write_iops_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: rds:disk_queue_depth:max
+        expr: label_replace(max by (dimension_DBInstanceIdentifier) (aws_rds_disk_queue_depth_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: rds:swap_usage_bytes:max
+        expr: label_replace(max by (dimension_DBInstanceIdentifier) (aws_rds_swap_usage_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: rds:replica_lag_seconds:max
+        expr: label_replace(max by (dimension_DBInstanceIdentifier) (aws_rds_replica_lag_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: rds:aurora_replica_lag_ms:max
+        expr: label_replace(max by (dimension_DBInstanceIdentifier) (aws_rds_aurora_replica_lag_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: rds:burst_balance_percent:min
+        expr: label_replace(min by (dimension_DBInstanceIdentifier) (aws_rds_burst_balance_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      # ─ ElastiCache (노드별) ─────────────────────────────────────────
+      - record: elasticache:cpu_utilization_percent:max
+        expr: label_replace(max by (dimension_CacheClusterId) (aws_elasticache_cpuutilization_average), "db_instance", "$1", "dimension_CacheClusterId", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: elasticache:engine_cpu_utilization_percent:max
+        expr: label_replace(max by (dimension_CacheClusterId) (aws_elasticache_engine_cpuutilization_average), "db_instance", "$1", "dimension_CacheClusterId", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: elasticache:freeable_memory_bytes:min
+        expr: label_replace(min by (dimension_CacheClusterId) (aws_elasticache_freeable_memory_average), "db_instance", "$1", "dimension_CacheClusterId", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: elasticache:swap_usage_bytes:max
+        expr: label_replace(max by (dimension_CacheClusterId) (aws_elasticache_swap_usage_average), "db_instance", "$1", "dimension_CacheClusterId", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: elasticache:replication_lag_seconds:max
+        expr: label_replace(max by (dimension_CacheClusterId) (aws_elasticache_replication_lag_average), "db_instance", "$1", "dimension_CacheClusterId", "(.+)")
+        labels:
+          source: "cloudwatch"

@@ -1,0 +1,96 @@
+/* Cloudscape 위에 얹는 최소 스타일. 색은 Cloudscape 디자인 토큰(CSS 변수)을 써서 다크/라이트 모두 맞춘다 */
+
+/* ── 조사 타임라인 ── */
+.timeline { padding-block: 8px 24px; }
+.tl-entry { display: grid; grid-template-columns: 112px 28px minmax(0, 1fr); column-gap: 8px; }
+.tl-left { text-align: end; padding-block-start: 2px; }
+.tl-label { font-weight: 700; color: var(--dbops-text); }
+.tl-time { font-size: 12px; color: var(--dbops-text-2); font-variant-numeric: tabular-nums; }
+.tl-rail { position: relative; display: flex; justify-content: center; }
+.tl-rail::before { content: ""; position: absolute; inset-block: 0; inset-inline-start: 50%; border-inline-start: 1px solid var(--dbops-border); }
+.tl-dot { position: relative; margin-block-start: 6px; inline-size: 9px; block-size: 9px; border-radius: 50%;
+  background: var(--dbops-border); }
+.tl-accent .tl-dot { background: var(--dbops-accent); box-shadow: 0 0 0 3px var(--dbops-bg); }
+.tl-body { padding-block-end: 28px; min-inline-size: 0; }
+.tl-ask { margin-inline-start: 156px; margin-block-start: 8px; }
+
+/* 카드 */
+.tool-card { margin-block-end: 4px; }
+.tool-call { padding-block: 6px; border-block-end: 1px dashed var(--dbops-border); }
+.tool-call:last-child { border-block-end: 0; }
+.tool-input { font-family: Monaco, Menlo, Consolas, monospace; font-size: 12px; color: var(--dbops-text-2);
+  margin-block-start: 2px; word-break: break-all; }
+.tool-chip { font-family: Monaco, Menlo, Consolas, monospace; font-size: 12px; padding: 1px 8px; border-radius: 10px;
+  border: 1px solid var(--dbops-border); }
+.obs-card, .spec-card { padding: 12px 16px; border-radius: 12px; border: 1px solid var(--dbops-border);
+  background: var(--dbops-bg); }
+.ev-line { line-height: 1.6; overflow-wrap: anywhere; }
+
+/* 근본 원인 번호 카드 */
+.num-card { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 12px; padding: 16px; border-radius: 16px;
+  border: 1px solid var(--dbops-border); }
+.num-badge { inline-size: 32px; block-size: 32px; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-weight: 700;
+  background: var(--dbops-shade); }
+.num-body { display: flex; flex-direction: column; gap: 6px; min-inline-size: 0; }
+
+/* Markdown */
+.md { line-height: 1.6; overflow-wrap: anywhere; }
+.md-p { margin-block: 6px; }
+.md-list { margin-block: 4px; padding-inline-start: 20px; }
+.md-quote { border-inline-start: 3px solid var(--dbops-border); padding-inline-start: 10px; margin-block: 6px;
+  color: var(--dbops-text-2); }
+.md-code { font-family: Monaco, Menlo, Consolas, monospace; font-size: 0.9em; padding: 0 4px; border-radius: 4px;
+  background: var(--dbops-shade); }
+.md-pre { font-family: Monaco, Menlo, Consolas, monospace; font-size: 12px; white-space: pre-wrap; word-break: break-all; margin: 6px 0;
+  padding: 12px 14px; border-radius: 10px; background: var(--dbops-shade); max-block-size: 420px; overflow: auto; }
+.md-table-wrap { overflow-x: auto; margin-block: 8px; }
+.md-table { border-collapse: collapse; font-size: 13px; }
+.md-table th, .md-table td { border: 1px solid var(--dbops-border); padding: 4px 8px; text-align: start; vertical-align: top; }
+
+/* 왼쪽 히스토리 보조 정보 */
+.nav-info { font-size: 11px; color: var(--dbops-text-2); white-space: nowrap; }
+
+/* 상단 바 고정 (AppLayout headerSelector 가 이 높이만큼 본문을 띄운다) */
+#dbops-top { position: sticky; top: 0; z-index: 1002; }
+
+/* 조사 화면 탭 내용만 스크롤 */
+.tab-scroll { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding-inline-end: 4px; }
+
+/* 실시간 상태 미니 그래프 */
+.spark { display: block; }
+.spark-line { fill: none; stroke: var(--dbops-text-2); stroke-width: 1.6; }
+.spark-line.bad, .spark-dot.bad { stroke: #d91515; fill: #d91515; }
+.spark-line.bad { fill: none; }
+.spark-dot { fill: var(--dbops-text-2); }
+.spark-th { stroke: #d91515; stroke-width: 1; stroke-dasharray: 3 3; opacity: .6; }
+.spark-empty { font-size: 12px; color: var(--dbops-text-2); }
+
+@media (max-width: 800px) {
+  .tl-entry { grid-template-columns: 72px 20px minmax(0, 1fr); }
+  .tl-ask { margin-inline-start: 0; }
+}
+
+/* 동일 Cloudscape 헤더 두 개를 같은 최상위 레벨로 유지한다. */
+.settings-navigation > * + * { border-block-start: 1px solid var(--dbops-border); margin-block-start: 12px; }
+.settings-login { max-inline-size: 640px; margin: 8vh auto; padding: 24px; }
+.settings-diff { white-space: pre-wrap; overflow-wrap: anywhere; max-block-size: 300px; overflow: auto; font-size: 12px; }
+.settings-source { overflow-wrap: anywhere; font-size: 12px; }
+/* 표 칸의 짧은 선택 문구와 링크: 영어("Included", "View / edit")가 낱말 중간에서 꺾이지 않게 한 줄로 둔다 */
+.settings-nowrap, .settings-nowrap * { white-space: nowrap; }
+.settings-numeric { max-inline-size: 140px; }
+
+.settings-scope-note { max-inline-size: 58ch; min-inline-size: 0; white-space: normal; overflow-wrap: anywhere; }
+
+.activity-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
+.activity-cell { white-space: normal; overflow-wrap: anywhere; line-height: 1.55; }
+.activity-policy-edit { padding-block: 20px; border-block: 1px solid var(--dbops-border); }
+.activity-detail { scroll-margin-block-start: 70px; }
+.activity-detail:focus-visible { outline: 2px solid var(--dbops-accent); outline-offset: 4px; }
+
+.daily-policy-list { margin-block: 0; padding-inline-start: 24px; line-height: 1.8; }
+.daily-addresses { overflow-wrap: anywhere; max-inline-size: 48ch; }
+.plain-list { margin: 0; padding-left: 18px; line-height: 1.7; }
+
+/* 영어 화면: 상태 문구("Succeeded", "Running", "None (not needed for the EKS backend)")는 한국어("성공")보다 길다. 한국어 기준으로 잡은 좁은 칸에서 낱말
+   중간에 꺾이지 않게 한다: 줄은 빈칸에서만 바뀌고, 칸은 가장 긴 낱말만큼만 넓어진다. html 의 lang 은 main.jsx 가 고른 언어로 적는다 */
+html[lang="en"] [class*="awsui_status-"], html[lang="en"] [class*="awsui_status-"] * { overflow-wrap: normal; word-break: normal; }

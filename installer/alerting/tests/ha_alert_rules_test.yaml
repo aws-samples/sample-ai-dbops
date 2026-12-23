@@ -1,0 +1,293 @@
+# =============================================================================
+# promtool unit tests — exporter HA semantics of alerting/alert-rules/*.yaml
+# =============================================================================
+# Run (offline, no cluster/AWS/AMP/network):
+#   ~/.aki/tmp/prometheus-ha-test-2.54.1/promtool.exe test rules \
+#       production/alerting/tests/ha_alert_rules_test.yaml
+#
+# Job labels in the stubs are the ones the ACTIVE deploy script renders
+# (production/deploy.sh): mysql / postgresql / mssql / redis / oracle and the
+# sidecar jobs mysql-sqlexporter / mssql-sqlexporter. No *-exporter job exists.
+#
+# Topology: two exporter replicas (pod=...-a / ...-b) scrape the SAME database.
+# instance == db_instance == DB name; pod is the only replica-identity label
+# that differs. A second account carries the SAME db_instance name on purpose.
+# =============================================================================
+rule_files:
+  - ../../prometheus/recording-rules-ha-canonical.yaml
+  - ../alert-rules/availability-alerts.yaml
+  - ../alert-rules/mysql-alerts.yaml
+  - ../alert-rules/redis-alerts.yaml
+
+evaluation_interval: 30s
+
+tests:
+  # ---------------------------------------------------------------------------
+  # S1 두 replica 정상 + 다른 계정의 동일 db_instance
+  #    -> raw alert-only leaf 가 replica 당 1건이 아니라 DB 당 1건으로 dedup 되고,
+  #       계정이 서로 합쳐지지 않는다. AllReplicasDown/ExporterScrapeFailing 미발화.
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: S1_two_live_replicas_and_cross_account_same_db_name
+    input_series:
+      - series: 'up{job="mysql",instance="orders",db_instance="orders",db_engine="mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysqld-exp-a"}'
+        values: '1x30'
+      - series: 'up{job="mysql",instance="orders",db_instance="orders",db_engine="mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysqld-exp-b"}'
+        values: '1x30'
+      - series: 'up{job="mysql",instance="orders",db_instance="orders",db_engine="mysql",namespace="dbops",account_id="999988887777",region="ap-northeast-2",pod="mysqld-exp-z"}'
+        values: '1x30'
+      - series: 'mysql_rt_lock_wait_edges_chained_blockers{job="mysql",instance="orders",db_instance="orders",db_engine="mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysqld-exp-a"}'
+        values: '2x30'
+      - series: 'mysql_rt_lock_wait_edges_chained_blockers{job="mysql",instance="orders",db_instance="orders",db_engine="mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysqld-exp-b"}'
+        values: '3x30'
+      - series: 'mysql_rt_lock_wait_edges_chained_blockers{job="mysql",instance="orders",db_instance="orders",db_engine="mysql",namespace="dbops",account_id="999988887777",region="ap-northeast-2",pod="mysqld-exp-z"}'
+        values: '7x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: MySQLLockWaitChainDetected
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: mysql
+              team: dba
+              account_id: "111122223333"
+              region: ap-northeast-2
+              db_instance: orders
+            exp_annotations:
+              summary: "MySQL 락 대기 체인 감지 (orders)"
+              description: "스스로도 대기 중인 블로커 3개 (체인 깊이 2 이상 신호). data_lock_waits 로 상세 확인."
+          - exp_labels:
+              severity: warning
+              service: mysql
+              team: dba
+              account_id: "999988887777"
+              region: ap-northeast-2
+              db_instance: orders
+            exp_annotations:
+              summary: "MySQL 락 대기 체인 감지 (orders)"
+              description: "스스로도 대기 중인 블로커 7개 (체인 깊이 2 이상 신호). data_lock_waits 로 상세 확인."
+      - eval_time: 10m
+        alertname: AllReplicasDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: ExporterScrapeFailing
+        exp_alerts: []
+
+  # ---------------------------------------------------------------------------
+  # S2 replica 1개 사망(up=0) -> 생존 replica 값으로 계속, AllReplicasDown 미발화,
+  #    ExporterScrapeFailing 은 '죽은 replica 1건만' 발화(이전 max by(job,db_instance)
+  #    집계로는 replica 단위 구분이 불가능했다).
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: S2_one_replica_dead_survivor_continues
+    input_series:
+      - series: 'up{job="mysql",instance="orders",db_instance="orders",db_engine="mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysqld-exp-a"}'
+        values: '0x30'
+      - series: 'up{job="mysql",instance="orders",db_instance="orders",db_engine="mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysqld-exp-b"}'
+        values: '1x30'
+      - series: 'mysql_rt_lock_wait_edges_chained_blockers{job="mysql",instance="orders",db_instance="orders",db_engine="mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysqld-exp-a"}'
+        values: '9x30'
+      - series: 'mysql_rt_lock_wait_edges_chained_blockers{job="mysql",instance="orders",db_instance="orders",db_engine="mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysqld-exp-b"}'
+        values: '4x30'
+    promql_expr_test:
+      # 죽은 replica(up=0)의 9 는 제외되고 생존 replica 의 4 만 남는다.
+      - expr: |
+          max by (account_id, region, db_instance) (
+            mysql_rt_lock_wait_edges_chained_blockers
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+            and ((time() - timestamp(mysql_rt_lock_wait_edges_chained_blockers)) <= 90)
+          )
+        eval_time: 10m
+        exp_samples:
+          - labels: '{account_id="111122223333",db_instance="orders",region="ap-northeast-2"}'
+            value: 4
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AllReplicasDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: ExporterScrapeFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: platform
+              category: availability
+              account_id: "111122223333"
+              region: ap-northeast-2
+              job: mysql
+              instance: orders
+              pod: mysqld-exp-a
+              db_instance: orders
+            exp_annotations:
+              summary: "수집 실패 (orders)"
+              description: "up==0 — exporter scrape 실패(엔드포인트/네트워크/인증) 확인"
+
+  # ---------------------------------------------------------------------------
+  # S3 두 replica 모두 사망(up=0) -> AllReplicasDown 발화, gate 된 raw leaf 는
+  #    빈 벡터(NO_DATA)이므로 과거 값으로 경보가 계속 뜨지 않는다.
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: S3_both_replicas_dead_no_data_not_zero
+    input_series:
+      - series: 'up{job="mysql",instance="orders",db_instance="orders",db_engine="mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysqld-exp-a"}'
+        values: '0x30'
+      - series: 'up{job="mysql",instance="orders",db_instance="orders",db_engine="mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysqld-exp-b"}'
+        values: '0x30'
+      - series: 'mysql_rt_lock_wait_edges_chained_blockers{job="mysql",instance="orders",db_instance="orders",db_engine="mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysqld-exp-a"}'
+        values: '5x30'
+      - series: 'mysql_rt_lock_wait_edges_chained_blockers{job="mysql",instance="orders",db_instance="orders",db_engine="mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysqld-exp-b"}'
+        values: '5x30'
+    promql_expr_test:
+      - expr: |
+          max by (account_id, region, db_instance) (
+            mysql_rt_lock_wait_edges_chained_blockers
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+          )
+        eval_time: 10m
+        exp_samples: []
+      - expr: dbha:exporter_live
+        eval_time: 10m
+        exp_samples: []
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AllReplicasDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: platform
+              category: availability
+              account_id: "111122223333"
+              region: ap-northeast-2
+              db_instance: orders
+              db_engine: mysql
+            exp_annotations:
+              summary: "모든 Exporter Replica 다운: orders"
+              description: "orders 의 모든 Exporter Pod 이 다운 — 메트릭 수집 완전 중단."
+      - eval_time: 10m
+        alertname: MySQLLockWaitChainDetected
+        exp_alerts: []
+
+  # ---------------------------------------------------------------------------
+  # S4 up==1 이지만 샘플이 90s 넘게 오래된(hung) replica -> freshness gate 로 제외.
+  #    두 replica 모두 hung 이면 AllReplicasDown 이 발화한다(과거 식은 미발화).
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: S4_stale_up_sample_hung_exporter
+    input_series:
+      - series: 'up{job="mysql",instance="orders",db_instance="orders",db_engine="mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysqld-exp-a"}'
+        values: '1x4'
+      - series: 'up{job="mysql",instance="orders",db_instance="orders",db_engine="mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysqld-exp-b"}'
+        values: '1x4'
+      - series: 'mysql_rt_lock_wait_edges_chained_blockers{job="mysql",instance="orders",db_instance="orders",db_engine="mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysqld-exp-a"}'
+        values: '6x4'
+      - series: 'mysql_rt_lock_wait_edges_chained_blockers{job="mysql",instance="orders",db_instance="orders",db_engine="mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysqld-exp-b"}'
+        values: '6x4'
+    promql_expr_test:
+      # 마지막 샘플 t=120s, 평가 t=240s -> 120s > 90s 이므로 전부 제외
+      - expr: dbha:exporter_live
+        eval_time: 4m
+        exp_samples: []
+      - expr: |
+          max by (account_id, region, db_instance) (
+            mysql_rt_lock_wait_edges_chained_blockers
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+          )
+        eval_time: 4m
+        exp_samples: []
+      # 아직 fresh 한 구간(t=120s)에서는 정상적으로 dedup 된 1건이 남는다.
+      - expr: |
+          max by (account_id, region, db_instance) (
+            mysql_rt_lock_wait_edges_chained_blockers
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+          )
+        eval_time: 2m
+        exp_samples:
+          - labels: '{account_id="111122223333",db_instance="orders",region="ap-northeast-2"}'
+            value: 6
+    alert_rule_test:
+      # 240s 에 gate 가 꺼지고 for:30s 를 채운 뒤 발화하므로 5m 에서 확인한다.
+      - eval_time: 5m
+        alertname: AllReplicasDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              team: platform
+              category: availability
+              account_id: "111122223333"
+              region: ap-northeast-2
+              db_instance: orders
+              db_engine: mysql
+            exp_annotations:
+              summary: "모든 Exporter Replica 다운: orders"
+              description: "orders 의 모든 Exporter Pod 이 다운 — 메트릭 수집 완전 중단."
+
+  # ---------------------------------------------------------------------------
+  # S5 counter: replica 별 rate() 선계산 후 gate -> dedup.
+  #    replica b 는 재시작으로 counter reset, replica a 는 30s 당 +1 (=0.0333/s).
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: S5_counter_rate_before_dedup_with_single_replica_reset
+    input_series:
+      - series: 'up{job="redis",instance="cache01",db_instance="cache01",db_engine="redis",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="redis-exp-a"}'
+        values: '1x30'
+      - series: 'up{job="redis",instance="cache01",db_instance="cache01",db_engine="redis",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="redis-exp-b"}'
+        values: '1x30'
+      - series: 'redis_script_values{key="evicted_clients_total",job="redis",instance="cache01",db_instance="cache01",db_engine="redis",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="redis-exp-a"}'
+        values: '0+1x30'
+      - series: 'redis_script_values{key="evicted_clients_total",job="redis",instance="cache01",db_instance="cache01",db_engine="redis",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="redis-exp-b"}'
+        values: '0+1x10 0+1x19'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RedisEvictedClientsSpike
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: redis
+              team: dba
+              account_id: "111122223333"
+              region: ap-northeast-2
+              db_instance: cache01
+            exp_annotations:
+              summary: "Redis 클라이언트 축출 발생 (cache01)"
+              description: "maxmemory-clients 한도로 클라이언트 연결이 끊기고 있음. 메모리 압박(키 eviction)과는 별개 신호."
+
+  # ---------------------------------------------------------------------------
+  # S6 exporter 는 살아 있으나 코어 지표만 결측 -> MySQLCoreMetricMissing 발화,
+  #    AllReplicasDown 은 미발화('양쪽 다운' 과 '지표 결측' 의 구분).
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: S6_live_exporter_but_core_metric_missing
+    input_series:
+      - series: 'up{job="mysql",instance="orders",db_instance="orders",db_engine="mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysqld-exp-a"}'
+        values: '1x40'
+      - series: 'up{job="mysql",instance="orders",db_instance="orders",db_engine="mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysqld-exp-b"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: MySQLCoreMetricMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              team: platform
+              category: availability
+              account_id: "111122223333"
+              region: ap-northeast-2
+              db_instance: orders
+            exp_annotations:
+              summary: "MySQL 기본 지표 결측 (orders)"
+              description: "exporter 는 살아 있으나 mysql_global_status_* 가 비어 있음 — DB 접속/권한 확인"
+      - eval_time: 15m
+        alertname: AllReplicasDown
+        exp_alerts: []

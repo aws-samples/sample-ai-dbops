@@ -1,0 +1,199 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  AI DBOps 에이전트 운영자 역할 (Production 준비). 로컬 콘솔·start_incident.py 를 이 역할로 실행한다.
+  허용: 인시던트 시작·조회, 승인 Lambda 호출. 금지: task token 직접 사용(SendTask*), Executor 직접 호출,
+  승인 레코드·Journal 쓰기, 에이전트 시크릿 읽기, 에이전트 Lambda·상태 머신 변경.
+  승인자 제한은 workflow 스택 AllowedApproverPrefixes 에 이 역할의 세션 ARN 접두사를 넣어 완성한다 (README_ko.md).
+
+Parameters:
+  EnvName:
+    Type: String
+    Default: dbops-agent
+  TrustedPrincipalArns:
+    Type: CommaDelimitedList
+    Description: >-
+      이 역할을 맡을 수 있는 주체 ARN (예: IAM Identity Center 권한 세트 역할, 운영자 IAM 역할).
+      계정 루트(arn:aws:iam::<계정>:root)는 넣지 않는다.
+  RequireMfa:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: AssumeRole 시 MFA 요구 (Identity Center 세션처럼 MFA 컨텍스트가 없는 주체만 쓰면 false)
+  MaxSessionSeconds:
+    Type: Number
+    Default: 3600
+    MinValue: 3600
+    MaxValue: 43200
+
+Conditions:
+  MfaRequired: !Equals [!Ref RequireMfa, "true"]
+
+Resources:
+  OperatorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${EnvName}-operator"
+      Description: AI DBOps operator (start/view incidents, submit approvals via approval Lambda only)
+      MaxSessionDuration: !Ref MaxSessionSeconds
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { AWS: !Ref TrustedPrincipalArns }
+            Action: [sts:AssumeRole, sts:SetSourceIdentity]
+            Condition: !If
+              - MfaRequired
+              - { Bool: { aws:MultiFactorAuthPresent: "true" } }
+              - !Ref AWS::NoValue
+      Policies:
+        - PolicyName: dbops-operator
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # 콘솔·CLI 시작 시 스택 Export 로 리소스 이름을 찾는다
+              - Sid: DiscoverStacks
+                Effect: Allow
+                Action: cloudformation:ListExports
+                Resource: "*"
+              - Sid: StartIncident
+                Effect: Allow
+                Action: states:StartExecution
+                Resource: { "Fn::ImportValue": !Sub "${EnvName}-StateMachineArn" }
+              - Sid: ViewExecutions
+                Effect: Allow
+                Action: [states:DescribeExecution, states:GetExecutionHistory]
+                Resource: !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:execution:${EnvName}-incident:*"
+              - Sid: ReadJournal
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:Scan]
+                Resource: !Sub
+                  - "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Table}"
+                  - Table: { "Fn::ImportValue": !Sub "${EnvName}-JournalTable" }
+              - Sid: ReadApprovalRecords
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: { "Fn::ImportValue": !Sub "${EnvName}-ApprovalTableArn" }
+              # 두 테이블은 고객 관리형 키(workflow·executor 스택)로 암호화된다. DynamoDB 를 거친 읽기만, 두 테이블 이름으로 좁힌다
+              - Sid: ReadRecordKeys
+                Effect: Allow
+                Action: kms:Decrypt
+                Resource: !Sub "arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*"
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub "dynamodb.${AWS::Region}.amazonaws.com"
+                    kms:EncryptionContext:aws:dynamodb:tableName:
+                      - { "Fn::ImportValue": !Sub "${EnvName}-JournalTable" }
+                      - { "Fn::ImportValue": !Sub "${EnvName}-ApprovalTable" }
+              - Sid: ReadReports
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub
+                  - "arn:${AWS::Partition}:s3:::${Bucket}/journal/*"
+                  - Bucket: { "Fn::ImportValue": !Sub "${EnvName}-ArtifactsBucket" }
+              # 후속 질문·조사 방향(steering) 기록: journal/<incident_id>/chat|steer/ 에만 쓰고 그 경로만 나열한다
+              - Sid: WriteChat
+                Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub
+                    - "arn:${AWS::Partition}:s3:::${Bucket}/journal/*/chat/*"
+                    - Bucket: { "Fn::ImportValue": !Sub "${EnvName}-ArtifactsBucket" }
+                  - !Sub
+                    - "arn:${AWS::Partition}:s3:::${Bucket}/journal/*/steer/*"
+                    - Bucket: { "Fn::ImportValue": !Sub "${EnvName}-ArtifactsBucket" }
+              - Sid: ListChat
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub
+                  - "arn:${AWS::Partition}:s3:::${Bucket}"
+                  - Bucket: { "Fn::ImportValue": !Sub "${EnvName}-ArtifactsBucket" }
+                Condition: { StringLike: { "s3:prefix": ["journal/*/chat/*", "journal/*/steer/*"] } }
+              # 후속 질문: Harness 호출 (도구는 읽기 전용 Gateway 만, hook 이 도구 예산 적용)
+              - Sid: AskHarness
+                Effect: Allow
+                # InvokeHarness 는 같은 하네스 ARN 에 대해 InvokeAgentRuntime 권한도 검사한다
+                #   (실제 오류: "not authorized to perform: bedrock-agentcore:InvokeAgentRuntime on resource: ...:harness/<id>").
+                #   workflow 상태 머신 역할도 같은 두 액션을 하네스 ARN 에 준다
+                Action: [bedrock-agentcore:InvokeHarness, bedrock-agentcore:InvokeAgentRuntime]
+                Resource: { "Fn::ImportValue": !Sub "${EnvName}-HarnessArn" }
+              # 타임라인 그래프: AMP query_range
+              - Sid: QueryMetrics
+                Effect: Allow
+                Action: [aps:QueryMetrics, aps:ListWorkspaces]
+                Resource: "*"
+              # Health Check 그래프의 CloudWatch 원본 (agent_api._cloudwatch_metric_series). 리소스 수준 권한 없음
+              - Sid: ReadCloudWatchMetrics
+                Effect: Allow
+                Action: cloudwatch:GetMetricData
+                Resource: "*"
+              # 애플리케이션(Application Signals) 화면의 조회 (console/appsignals_api.py). 읽기 전용, 리소스 수준 권한 없음
+              - Sid: ReadApplicationSignals
+                Effect: Allow
+                Action: [application-signals:ListServices, application-signals:ListServiceOperations,
+                         application-signals:ListServiceDependencies, application-signals:ListServiceDependents,
+                         application-signals:ListServiceLevelObjectives,
+                         application-signals:BatchGetServiceLevelObjectiveBudgetReport]
+                Resource: "*"
+              # 트레이스 목록과 워터폴 (X-Ray). 읽기 전용
+              - Sid: ReadTraces
+                Effect: Allow
+                Action: [xray:GetTraceSummaries, xray:BatchGetTraces]
+                Resource: "*"
+              # 승인은 승인 Lambda 호출로만 (FR-APR-06)
+              - Sid: SubmitApproval
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub
+                  - "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Fn}"
+                  - Fn: { "Fn::ImportValue": !Sub "${EnvName}-ApprovalFunctionName" }
+              - Sid: FleetView
+                Effect: Allow
+                Action: [rds:DescribeDBClusters, rds:DescribeDBInstances, elasticache:DescribeReplicationGroups]
+                Resource: "*"
+
+              # ── 명시적 거부: 다른 정책(그룹·권한 세트)이 붙어도 이 역할 세션에서는 막힌다 ──
+              # SendTaskSuccess/Failure/Heartbeat 는 리소스 수준 권한이 없어 "*" 로만 막을 수 있다
+              - Sid: DenyTaskTokenUse
+                Effect: Deny
+                Action: [states:SendTaskSuccess, states:SendTaskFailure, states:SendTaskHeartbeat]
+                Resource: "*"
+              - Sid: DenyExecutionTampering
+                Effect: Deny
+                Action: [states:StopExecution, states:UpdateStateMachine, states:DeleteStateMachine,
+                         states:RedriveExecution]
+                Resource: "*"
+              - Sid: DenyDirectExecutor
+                Effect: Deny
+                Action: lambda:InvokeFunction
+                Resource:
+                  - { "Fn::ImportValue": !Sub "${EnvName}-ExecutorFunctionArn" }
+                  - !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${EnvName}-diag"
+                  - !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${EnvName}-steps"
+              - Sid: DenyAgentFunctionChanges
+                Effect: Deny
+                Action: [lambda:UpdateFunctionCode, lambda:UpdateFunctionConfiguration, lambda:AddPermission,
+                         lambda:PutFunctionConcurrency, lambda:DeleteFunction, lambda:CreateFunctionUrlConfig]
+                Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${EnvName}-*"
+              - Sid: DenyRecordWrites
+                Effect: Deny
+                Action: [dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:BatchWriteItem,
+                         dynamodb:PartiQLInsert, dynamodb:PartiQLUpdate, dynamodb:PartiQLDelete]
+                Resource:
+                  - { "Fn::ImportValue": !Sub "${EnvName}-ApprovalTableArn" }
+                  - !Sub
+                    - "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Table}"
+                    - Table: { "Fn::ImportValue": !Sub "${EnvName}-JournalTable" }
+              - Sid: DenyAgentSecrets
+                Effect: Deny
+                Action: [secretsmanager:GetSecretValue, secretsmanager:PutSecretValue, secretsmanager:UpdateSecret]
+                Resource: !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${EnvName}/*"
+      Tags:
+        - { Key: Project, Value: ai-dbops-workshop }
+        - { Key: Component, Value: dbops-agent }
+
+Outputs:
+  OperatorRoleArn:
+    Value: !GetAtt OperatorRole.Arn
+  # workflow 스택 AllowedApproverPrefixes 에 넣을 값 (이 역할 세션만 승인 가능)
+  ApproverPrefix:
+    Value: !Sub "arn:${AWS::Partition}:sts::${AWS::AccountId}:assumed-role/${OperatorRole}/"

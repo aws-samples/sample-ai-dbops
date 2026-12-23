@@ -1,0 +1,52 @@
+# optional-pg16-io-fsync.yaml — opt-in / 기본값 OFF (매트릭스 Custom 열 D)
+#
+# scripts/build-pg-queries.py 는 legacy 파일과 postgresql/{realtime,standard,deep}.yaml 만 읽는다.
+# 이 파일은 어느 tier에도 속하지 않으므로 기본 배포에 들어가지 않는다.
+#
+# 활성화(enable):
+#   python3 scripts/build-pg-queries.py <출력경로> --optional pg16-io-fsync --pg-version 16
+#   또는 PG_OPTIONAL_QUERIES=pg16-io-fsync PG_SERVER_VERSION=16 ...
+#   ⚠️ 이 쿼리는 pg_stat_io 를 직접 참조하므로 --pg-version(또는 PG_SERVER_VERSION)으로 대상 버전을
+#      알려주지 않으면 빌드 단계에서 제외된다(fail-safe). 버전 미확인 상태로 강제하려면
+#      --allow-unknown-version 을 추가해야 한다(권장하지 않음).
+# 비활성화(disable): 위 옵션/환경변수 제거(기본값이 OFF).
+#
+# 전제 조건 (확인 후 사용):
+#   1) PG16+ : pg_stat_io 뷰 자체가 PG16 에서 도입됐다. PG15 이하에서는 쿼리가 실패한다.
+#   2) legacy custom-metrics/postgresql-custom-queries.yaml 의 pg_stat_io 쿼리가 이미
+#      reads/writes/hits/evictions/extends 등을 수집한다. 이 파일은 그 쿼리에 없는
+#      fsyncs / fsync_time 만 보강하며, pg_stat_io 전체를 다시 수집하지 않는다.
+#   3) fsync 계측은 track_io_timing 과 무관하게 fsync_time 이 0 으로 남을 수 있고,
+#      backend_type/context 조합에 따라 fsync 를 추적하지 않는 행은 NULL 이다(해당 행은 제외).
+#
+# 라벨은 legacy pg_stat_io 와 동일한 3개(backend_type / object / context)로 맞춘다.
+pg_opt_io_fsync:
+  # PG16+ 전용(pg_stat_io). --optional 로 켜더라도 PG15 이하 대상에서는 빌드 단계에서 제외된다.
+  min_pg_version: 16
+  query: |
+    SELECT
+      backend_type,
+      COALESCE(object, 'n/a') AS object,
+      context,
+      fsyncs,
+      fsync_time
+    FROM pg_stat_io
+    WHERE fsyncs IS NOT NULL
+  master: true
+  cache_seconds: 60
+  metrics:
+    - backend_type:
+        usage: "LABEL"
+        description: "Backend type / 백엔드 유형"
+    - object:
+        usage: "LABEL"
+        description: "I/O object (relation, temp relation) / I/O 대상 객체"
+    - context:
+        usage: "LABEL"
+        description: "I/O context (normal, vacuum, bulkread, bulkwrite) / I/O 컨텍스트"
+    - fsyncs:
+        usage: "COUNTER"
+        description: "fsync calls / fsync 호출 수"
+    - fsync_time:
+        usage: "COUNTER"
+        description: "Total fsync time (ms, 0 if not timed) / 총 fsync 시간(ms, 미계측 시 0)"

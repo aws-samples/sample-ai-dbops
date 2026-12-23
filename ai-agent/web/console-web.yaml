@@ -1,0 +1,615 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  AI DBOps 웹 콘솔 - CloudFront → VPC origin → 프라이빗 EC2(console/server.py --web), Cognito 로그인(MFA, 승인 그룹).
+  EC2 는 퍼블릭 IP 가 없고 CloudFront 출발지만 받는다. 접속 IP 는 CloudFront Function 허용 목록으로 제한한다 (WAF 없음).
+  승인은 기존과 같이 승인 Lambda 로만 하며, Lambda 가 사용자 Cognito ID 토큰을 직접 검증한다 (workflow 스택 파라미터).
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
+Parameters:
+  EnvName:
+    Type: String
+    Default: dbops-agent
+    AllowedPattern: "^[a-z0-9-]{1,24}$"
+  InfraPrefix:
+    Type: String
+    Default: integrated-db-monitoring
+    Description: networking 스택 이름 접두사 (Export <InfraPrefix>-VpcId, -PrivateSubnets)
+  CodeKey:
+    Type: String
+    AllowedPattern: "^console-web/[A-Za-z0-9._-]{1,200}\\.zip$"
+    Description: 아티팩트 버킷 안 콘솔 묶음 키 (deploy.sh 가 package.py 결과를 올린 경로)
+  CloudFrontPrefixListId:
+    Type: String
+    AllowedPattern: "^pl-[0-9a-f]{8,17}$"
+    Description: com.amazonaws.global.cloudfront.origin-facing 관리형 접두사 목록 ID (deploy.sh 가 조회)
+  InstanceType:
+    Type: String
+    Default: t4g.small
+    AllowedValues: [t4g.micro, t4g.small, t4g.medium]
+  # deploy.sh 가 정한다: 처음 배포는 최신 AL2023 arm64, 이후에는 지금 인스턴스의 AMI 그대로.
+  # SSM "최신 AMI" 파라미터 형식으로 두면 업데이트할 때마다 다시 조회되어, 새 AMI 가 나오면 인스턴스가 교체되고
+  # CloudFront 에 연결된 VPC origin 은 수정할 수 없어(409) 스택이 롤백된다
+  AmiId:
+    Type: AWS::EC2::Image::Id
+  MfaMode:
+    Type: String
+    Default: "ON"
+    AllowedValues: ["ON", "OPTIONAL"]
+    Description: Cognito MFA(TOTP). 인터넷에 열리는 승인 화면이므로 기본 ON
+  ApproverGroup:
+    Type: String
+    Default: dbops-approver
+    AllowedPattern: "^[A-Za-z0-9_-]{1,128}$"
+  AllowedCidrs:
+    Type: CommaDelimitedList
+    Default: ""
+    Description: 접속을 허용할 공인 IPv4 대역 (예 203.0.113.10/32). CloudFront Function 이 나머지를 403 으로 막는다. 비우면 IP 검사 없이 Cognito 로그인만으로 막는다
+  EksClusterName:
+    Type: String
+    Default: integrated-db-monitoring-eks
+  # 선택: 자체 도메인. 두 값을 함께 넣으면 CloudFront 가 이 이름(Aliases)과 ACM 인증서로 TLSv1.2_2021 이상만 받는다.
+  # 비우면 기본 *.cloudfront.net 주소와 CloudFront 기본 인증서를 그대로 쓴다 (이때 보안 정책은 CloudFront 가 정한다)
+  DomainName:
+    Type: String
+    Default: ""
+    MaxLength: 253
+    AllowedPattern: "^$|^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$"
+    Description: 선택. 콘솔 주소로 쓸 자체 도메인 이름 (소문자, 예 console.example.com). 비우면 CloudFront 기본 주소
+  CertificateArn:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^arn:aws[a-z-]*:acm:us-east-1:[0-9]{12}:certificate/[0-9a-f-]{36}$"
+    Description: DomainName 을 넣을 때만. 그 이름을 담은 us-east-1 리전 ACM 인증서 ARN
+
+Rules:
+  # 자체 도메인은 이름과 인증서를 함께 넣거나 함께 비운다
+  CustomDomainInputs:
+    Assertions:
+      - Assert: !Or
+          - !And [!Equals [!Ref DomainName, ""], !Equals [!Ref CertificateArn, ""]]
+          - !And [!Not [!Equals [!Ref DomainName, ""]], !Not [!Equals [!Ref CertificateArn, ""]]]
+        AssertDescription: DomainName and CertificateArn must be set together (us-east-1 ACM certificate), or both left empty.
+
+Conditions:
+  # 비운 목록은 [""] 로 들어온다. 비우면 IP 허용 함수를 만들지 않는다
+  IpAllowOn: !Not [!Equals [!Join ["", !Ref AllowedCidrs], ""]]
+  # 규칙 CustomDomainInputs 가 두 값을 함께 요구한다
+  CustomDomain: !And [!Not [!Equals [!Ref DomainName, ""]], !Not [!Equals [!Ref CertificateArn, ""]]]
+
+Resources:
+  # ───────────────────────────── Cognito ─────────────────────────────
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub "${EnvName}-console"
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      # 셀프 가입 없음: 관리자가 사용자를 만든다 (README_ko.md)
+      AdminCreateUserConfig: { AllowAdminCreateUserOnly: true }
+      MfaConfiguration: !Ref MfaMode
+      EnabledMfas: [SOFTWARE_TOKEN_MFA]
+      AccountRecoverySetting:
+        RecoveryMechanisms: [{ Name: verified_email, Priority: 1 }]
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+          TemporaryPasswordValidityDays: 3
+      UserPoolTags: { Project: ai-dbops-workshop, Component: dbops-agent }
+
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref UserPool
+      # 전역에서 유일해야 한다: <EnvName>-console-<스택 ID 앞 8자리>
+      Domain: !Join ["-", [!Ref EnvName, console, !Select [0, !Split ["-", !Select [2, !Split ["/", !Ref "AWS::StackId"]]]]]]
+
+  ApproverUserGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      UserPoolId: !Ref UserPool
+      GroupName: !Ref ApproverGroup
+      Description: "Can approve actions (users in no group can only view, investigate and ask) / 조치 승인 가능 (그룹이 없는 사용자는 조회·조사·질문만)"
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: !Sub "${EnvName}-console-web"
+      # 공개 클라이언트 + PKCE (클라이언트 시크릿을 EC2 에 둘 필요 없음)
+      GenerateSecret: false
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, email]
+      SupportedIdentityProviders: [COGNITO]
+      # 자체 도메인을 쓰면 그 이름, 아니면 CloudFront 기본 주소
+      CallbackURLs:
+        - !Sub ["https://${PublicHost}/auth/callback", { PublicHost: !If [CustomDomain, !Ref DomainName, !GetAtt Distribution.DomainName] }]
+      LogoutURLs:
+        - !Sub ["https://${PublicHost}/auth/signed-out", { PublicHost: !If [CustomDomain, !Ref DomainName, !GetAtt Distribution.DomainName] }]
+      ExplicitAuthFlows: [ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      PreventUserExistenceErrors: ENABLED
+      EnableTokenRevocation: true
+      # 콘솔 세션 = ID 토큰 유효 시간. 지나면 다시 로그인
+      IdTokenValidity: 8
+      AccessTokenValidity: 8
+      RefreshTokenValidity: 1
+      TokenValidityUnits: { IdToken: hours, AccessToken: hours, RefreshToken: days }
+
+  # EC2 의 server.py --web 이 읽는 설정. 인스턴스 UserData 가 Cognito·CloudFront 를 참조하지 않게 해서 순환 참조를 피한다
+  WebConfigParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/${EnvName}/console-web/config"
+      Type: String
+      Description: AI DBOps web console settings (no secrets)
+      Value: !Sub
+        - '{"user_pool_id":"${UserPool}","client_id":"${UserPoolClient}","domain":"${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com","public_host":"${PublicHost}","approver_group":"${ApproverGroup}","code_bucket":"${Bucket}","code_key":"${CodeKey}","eks_cluster_name":"${EksClusterName}","account_id":"${AWS::AccountId}"}'
+        - Bucket: { "Fn::ImportValue": !Sub "${EnvName}-ArtifactsBucket" }
+          PublicHost: !If [CustomDomain, !Ref DomainName, !GetAtt Distribution.DomainName]
+
+  # ───────────────────────────── EC2 (프라이빗) ─────────────────────────────
+  ConsoleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      # 이름 고정: workflow 스택 승인 Lambda 가 이 역할 세션의 STS 승인을 거부한다 (DENIED_APPROVER_PREFIXES)
+      RoleName: !Sub "${EnvName}-console-web"
+      Description: AI DBOps web console server (same permissions as production/operator-role.yaml)
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        # Session Manager 접속 (SSH 포트 없음)
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+      Policies:
+        - PolicyName: dbops-console-web
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadWebConfig
+                Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${EnvName}/console-web/config"
+              - Sid: ReadCodeBundle
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub
+                  - "arn:${AWS::Partition}:s3:::${Bucket}/console-web/*"
+                  - Bucket: { "Fn::ImportValue": !Sub "${EnvName}-ArtifactsBucket" }
+              # EKS 엔드포인트 조회. 지금 이 권한을 쓰는 기능은 없다. 통합 콘솔 템플릿이 이 역할을 그대로 가져다 쓰고
+              # 역할이 바뀌면 그 스택의 access entry 가 교체 대상으로 표시되므로 문장을 그대로 둔다
+              - Sid: LabDescribeCluster
+                Effect: Allow
+                Action: eks:DescribeCluster
+                Resource: !Sub "arn:${AWS::Partition}:eks:${AWS::Region}:${AWS::AccountId}:cluster/${EksClusterName}"
+              # ── 아래는 production/operator-role.yaml 과 같다 ──
+              - Sid: DiscoverStacks
+                Effect: Allow
+                Action: cloudformation:ListExports
+                Resource: "*"
+              - Sid: StartIncident
+                Effect: Allow
+                Action: states:StartExecution
+                Resource: { "Fn::ImportValue": !Sub "${EnvName}-StateMachineArn" }
+              - Sid: ViewExecutions
+                Effect: Allow
+                Action: [states:DescribeExecution, states:GetExecutionHistory]
+                Resource: !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:execution:${EnvName}-incident:*"
+              - Sid: ReadJournal
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:Scan]
+                Resource: !Sub
+                  - "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Table}"
+                  - Table: { "Fn::ImportValue": !Sub "${EnvName}-JournalTable" }
+              - Sid: ReadApprovalRecords
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: { "Fn::ImportValue": !Sub "${EnvName}-ApprovalTableArn" }
+              # 두 테이블은 고객 관리형 키(workflow·executor 스택)로 암호화된다. DynamoDB 를 거친 읽기만, 두 테이블 이름으로 좁힌다
+              - Sid: ReadRecordKeys
+                Effect: Allow
+                Action: kms:Decrypt
+                Resource: !Sub "arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*"
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub "dynamodb.${AWS::Region}.amazonaws.com"
+                    kms:EncryptionContext:aws:dynamodb:tableName:
+                      - { "Fn::ImportValue": !Sub "${EnvName}-JournalTable" }
+                      - { "Fn::ImportValue": !Sub "${EnvName}-ApprovalTable" }
+              - Sid: ReadReports
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub
+                  - "arn:${AWS::Partition}:s3:::${Bucket}/journal/*"
+                  - Bucket: { "Fn::ImportValue": !Sub "${EnvName}-ArtifactsBucket" }
+              - Sid: WriteChat
+                Effect: Allow
+                Action: s3:PutObject
+                Resource:
+                  - !Sub
+                    - "arn:${AWS::Partition}:s3:::${Bucket}/journal/*/chat/*"
+                    - Bucket: { "Fn::ImportValue": !Sub "${EnvName}-ArtifactsBucket" }
+                  - !Sub
+                    - "arn:${AWS::Partition}:s3:::${Bucket}/journal/*/steer/*"
+                    - Bucket: { "Fn::ImportValue": !Sub "${EnvName}-ArtifactsBucket" }
+              - Sid: ListChat
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub
+                  - "arn:${AWS::Partition}:s3:::${Bucket}"
+                  - Bucket: { "Fn::ImportValue": !Sub "${EnvName}-ArtifactsBucket" }
+                Condition: { StringLike: { "s3:prefix": ["journal/*/chat/*", "journal/*/steer/*"] } }
+              - Sid: AskHarness
+                Effect: Allow
+                # InvokeHarness 는 같은 하네스 ARN 에 대해 InvokeAgentRuntime 권한도 검사한다
+                #   (실제 오류: "not authorized to perform: bedrock-agentcore:InvokeAgentRuntime on resource: ...:harness/<id>").
+                #   workflow 상태 머신 역할도 같은 두 액션을 하네스 ARN 에 준다
+                Action: [bedrock-agentcore:InvokeHarness, bedrock-agentcore:InvokeAgentRuntime]
+                Resource: { "Fn::ImportValue": !Sub "${EnvName}-HarnessArn" }
+              - Sid: QueryMetrics
+                Effect: Allow
+                Action: [aps:QueryMetrics, aps:ListWorkspaces]
+                Resource: "*"
+              # Health Check 그래프의 CloudWatch 원본 (agent_api._cloudwatch_metric_series). 리소스 수준 권한 없음
+              - Sid: ReadCloudWatchMetrics
+                Effect: Allow
+                Action: cloudwatch:GetMetricData
+                Resource: "*"
+              # 애플리케이션(Application Signals) 화면의 조회 (console/appsignals_api.py). 읽기 전용, 리소스 수준 권한 없음
+              - Sid: ReadApplicationSignals
+                Effect: Allow
+                Action: [application-signals:ListServices, application-signals:ListServiceOperations,
+                         application-signals:ListServiceDependencies, application-signals:ListServiceDependents,
+                         application-signals:ListServiceLevelObjectives,
+                         application-signals:BatchGetServiceLevelObjectiveBudgetReport]
+                Resource: "*"
+              # 트레이스 목록과 워터폴 (X-Ray). 읽기 전용
+              - Sid: ReadTraces
+                Effect: Allow
+                Action: [xray:GetTraceSummaries, xray:BatchGetTraces]
+                Resource: "*"
+              - Sid: SubmitApproval
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub
+                  - "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Fn}"
+                  - Fn: { "Fn::ImportValue": !Sub "${EnvName}-ApprovalFunctionName" }
+              # Fixed incident/step lookup only; generic diagnostic Lambda stays denied.
+              - Sid: RecheckPlannedSession
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${EnvName}-session-read"
+              - Sid: FleetView
+                Effect: Allow
+                Action: [rds:DescribeDBClusters, rds:DescribeDBInstances, elasticache:DescribeReplicationGroups]
+                Resource: "*"
+              # ── 명시적 거부 ──
+              - Sid: DenyTaskTokenUse
+                Effect: Deny
+                Action: [states:SendTaskSuccess, states:SendTaskFailure, states:SendTaskHeartbeat]
+                Resource: "*"
+              - Sid: DenyExecutionTampering
+                Effect: Deny
+                Action: [states:StopExecution, states:UpdateStateMachine, states:DeleteStateMachine,
+                         states:RedriveExecution]
+                Resource: "*"
+              - Sid: DenyDirectExecutor
+                Effect: Deny
+                Action: lambda:InvokeFunction
+                Resource:
+                  - { "Fn::ImportValue": !Sub "${EnvName}-ExecutorFunctionArn" }
+                  - !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${EnvName}-diag"
+                  - !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${EnvName}-steps"
+              - Sid: DenyAgentFunctionChanges
+                Effect: Deny
+                Action: [lambda:UpdateFunctionCode, lambda:UpdateFunctionConfiguration, lambda:AddPermission,
+                         lambda:PutFunctionConcurrency, lambda:DeleteFunction, lambda:CreateFunctionUrlConfig]
+                Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${EnvName}-*"
+              - Sid: DenyRecordWrites
+                Effect: Deny
+                Action: [dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:BatchWriteItem,
+                         dynamodb:PartiQLInsert, dynamodb:PartiQLUpdate, dynamodb:PartiQLDelete]
+                Resource:
+                  - { "Fn::ImportValue": !Sub "${EnvName}-ApprovalTableArn" }
+                  - !Sub
+                    - "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Table}"
+                    - Table: { "Fn::ImportValue": !Sub "${EnvName}-JournalTable" }
+              - Sid: DenyAgentSecrets
+                Effect: Deny
+                Action: [secretsmanager:GetSecretValue, secretsmanager:PutSecretValue, secretsmanager:UpdateSecret]
+                Resource: !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${EnvName}/*"
+      Tags:
+        - { Key: Project, Value: ai-dbops-workshop }
+        - { Key: Component, Value: dbops-agent }
+
+  ConsoleInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref ConsoleRole]
+
+  ConsoleSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: AI DBOps web console - inbound only from CloudFront origin-facing prefix list
+      VpcId: { "Fn::ImportValue": !Sub "${InfraPrefix}-VpcId" }
+      SecurityGroupIngress:
+        - Description: CloudFront VPC origin
+          IpProtocol: tcp
+          FromPort: 8790
+          ToPort: 8790
+          SourcePrefixListId: !Ref CloudFrontPrefixListId
+      SecurityGroupEgress:
+        # AWS API(NAT 경유), Cognito 토큰·JWKS, dnf 저장소
+        - Description: HTTPS to AWS APIs and Cognito
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - { Key: Name, Value: !Sub "${EnvName}-console-web" }
+
+  ConsoleInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref ConsoleInstanceProfile
+      SubnetId: !Select [0, !Split [",", { "Fn::ImportValue": !Sub "${InfraPrefix}-PrivateSubnets" }]]
+      SecurityGroupIds: [!Ref ConsoleSecurityGroup]
+      MetadataOptions:
+        HttpTokens: required
+        HttpPutResponseHopLimit: 1
+        HttpEndpoint: enabled
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: { VolumeSize: 16, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true }
+      Tags:
+        - { Key: Name, Value: !Sub "${EnvName}-console-web" }
+        - { Key: Project, Value: ai-dbops-workshop }
+        - { Key: Component, Value: dbops-agent }
+      # 코드는 서비스가 시작될 때마다 fetch.sh 가 SSM 설정의 code_key 를 보고 받는다 (바뀐 경우에만).
+      # 코드 갱신 = 스택의 CodeKey 변경 + 서비스 재시작 (deploy.sh). 인스턴스를 다시 만들지 않는다
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          dnf install -y python3.11 unzip
+          id dbops >/dev/null 2>&1 || useradd --system --home-dir /opt/dbops-console --shell /sbin/nologin dbops
+          install -d -o dbops -g dbops -m 750 /opt/dbops-console
+          cat > /opt/dbops-console/fetch.sh <<'EOS'
+          #!/bin/bash
+          # 설정의 code_key 가 바뀌었으면 묶음을 받아 새 venv 로 바꾼다 (PyPI 접속 없음)
+          set -euo pipefail
+          cd /opt/dbops-console
+          CFG="$(aws ssm get-parameter --name "$WEB_CONFIG_PARAM" --query Parameter.Value --output text)"
+          BUCKET="$(python3.11 -c 'import json,sys;print(json.loads(sys.argv[1])["code_bucket"])' "$CFG")"
+          KEY="$(python3.11 -c 'import json,sys;print(json.loads(sys.argv[1])["code_key"])' "$CFG")"
+          if [[ -f current && "$(cat current)" == "$KEY" && -x app/venv/bin/python ]]; then exit 0; fi
+          rm -rf next && mkdir next
+          aws s3 cp "s3://$BUCKET/$KEY" next/bundle.zip --only-show-errors
+          (cd next && unzip -q bundle.zip && rm bundle.zip)
+          python3.11 -m venv next/venv
+          next/venv/bin/pip install --quiet --no-index --find-links next/wheels -r next/requirements-web.txt
+          rm -rf app && mv next app
+          echo "$KEY" > current
+          EOS
+          chmod 755 /opt/dbops-console/fetch.sh
+          cat > /etc/systemd/system/dbops-console.service <<'EOS'
+          [Unit]
+          Description=AI DBOps web console (server.py --web)
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          User=dbops
+          Group=dbops
+          Environment=HOME=/opt/dbops-console
+          Environment=AWS_REGION=${AWS::Region}
+          Environment=AWS_DEFAULT_REGION=${AWS::Region}
+          Environment=ENV_NAME=${EnvName}
+          Environment=INFRA_PREFIX=${InfraPrefix}
+          Environment=WEB_CONFIG_PARAM=/${EnvName}/console-web/config
+          ExecStartPre=/opt/dbops-console/fetch.sh
+          ExecStart=/opt/dbops-console/app/venv/bin/python -u /opt/dbops-console/app/ai-agent/console/server.py --web --bind 0.0.0.0 --port 8790
+          Restart=always
+          RestartSec=15
+          NoNewPrivileges=yes
+          ProtectSystem=strict
+          ProtectHome=yes
+          PrivateTmp=yes
+          PrivateDevices=yes
+          ReadWritePaths=/opt/dbops-console
+          CapabilityBoundingSet=
+
+          [Install]
+          WantedBy=multi-user.target
+          EOS
+          systemctl daemon-reload
+          systemctl enable --now dbops-console
+
+  # ───────────────────────────── CloudFront ─────────────────────────────
+  # 접속 IP 허용 목록 (viewer-request). 목록 밖이면 오리진까지 가지 않고 403. AllowedCidrs 를 비우면 만들지 않는다
+  IpAllowFunction:
+    Type: AWS::CloudFront::Function
+    Condition: IpAllowOn
+    Properties:
+      Name: !Sub "${EnvName}-console-ip-allow"
+      AutoPublish: true
+      FunctionConfig:
+        Comment: AI DBOps console - allow listed viewer IPv4 ranges only
+        Runtime: cloudfront-js-2.0
+      FunctionCode: !Sub
+        - |
+          var ALLOWED = ["${Cidrs}"];
+          function ipv4(ip) {
+            var p = ip.split(".");
+            if (p.length !== 4) return -1;
+            var n = 0;
+            for (var i = 0; i < 4; i++) {
+              if (!/^[0-9]{1,3}$/.test(p[i])) return -1;
+              var x = parseInt(p[i], 10);
+              if (x > 255) return -1;
+              n = n * 256 + x;
+            }
+            return n;
+          }
+          function inCidr(ip, cidr) {
+            var s = cidr.trim().split("/");
+            var bits = s.length > 1 ? parseInt(s[1], 10) : 32;
+            var base = ipv4(s[0]), v = ipv4(ip);
+            if (v < 0 || base < 0 || isNaN(bits) || bits < 0 || bits > 32) return false;
+            var size = Math.pow(2, 32 - bits);
+            return Math.floor(v / size) === Math.floor(base / size);
+          }
+          function handler(event) {
+            var ip = event.viewer.ip;
+            for (var i = 0; i < ALLOWED.length; i++) {
+              if (inCidr(ip, ALLOWED[i])) return event.request;
+            }
+            // 접속한 사람이 자기 IP 를 알 수 있게 본문에 적는다 (허용 목록에 넣을 값)
+            return { statusCode: 403, statusDescription: "Forbidden",
+                     headers: { "content-type": { value: "text/plain; charset=utf-8" }, "cache-control": { value: "no-store" } },
+                     body: { encoding: "text", data: "403 Forbidden: this IP is not in the allow list: " + ip } };
+          }
+        - Cidrs: !Join ['","', !Ref AllowedCidrs]
+
+  ConsoleVpcOrigin:
+    Type: AWS::CloudFront::VpcOrigin
+    Properties:
+      VpcOriginEndpointConfig:
+        Name: !Sub "${EnvName}-console-web"
+        Arn: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${ConsoleInstance}"
+        HTTPPort: 8790
+        HTTPSPort: 443
+        # CloudFront → EC2 구간은 VPC 안 프라이빗 연결 (보안 그룹이 CloudFront 출발지만 허용)
+        OriginProtocolPolicy: http-only
+      Tags:
+        - { Key: Project, Value: ai-dbops-workshop }
+
+  # 접속 기록 버킷: CloudFront 표준 로그(cloudfront/)와, 같은 스택의 다른 버킷이 있으면 그 S3 서버 접근 로그(s3-access/)를 받는다.
+  # CloudFront 표준 로그는 ACL 로 전달되므로 객체 소유권은 BucketOwnerPreferred 여야 한다 (공개 접근은 네 가지 모두 막는다).
+  # 이 버킷 자신의 접근 로그는 자기 안 s3-access/self/ 에 쓴다 (대상 버킷을 비우면 자기 자신). 로그 전달이 다시 기록을 남기므로
+  # 적은 양이 계속 쌓이지만 수명 주기 규칙(접두사 없음 = 모든 객체)이 90일 뒤 지운다. 스택을 지워도 남는다
+  AccessLogBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerPreferred }]
+      VersioningConfiguration: { Status: Enabled }
+      LoggingConfiguration: { LogFilePrefix: s3-access/self/ }
+      LifecycleConfiguration:
+        Rules:
+          # 접두사 없음: cloudfront/, s3-access/ (self/ 포함) 모두
+          - Id: expire-access-logs
+            Status: Enabled
+            ExpirationInDays: 90
+            NoncurrentVersionExpiration: { NoncurrentDays: 1 }
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 }
+
+  AccessLogBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref AccessLogBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource: [!GetAtt AccessLogBucket.Arn, !Sub "${AccessLogBucket.Arn}/*"]
+            Condition: { Bool: { aws:SecureTransport: false } }
+          - Sid: AllowS3ServerAccessLogs
+            Effect: Allow
+            Principal: { Service: logging.s3.amazonaws.com }
+            Action: s3:PutObject
+            Resource: !Sub "${AccessLogBucket.Arn}/s3-access/*"
+            Condition:
+              StringEquals: { aws:SourceAccount: !Ref AWS::AccountId }
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: !Sub "${EnvName} web console"
+        # 표준 접속 로그. 쿠키(세션)는 남기지 않는다
+        Logging:
+          Bucket: !GetAtt AccessLogBucket.DomainName
+          Prefix: cloudfront/
+          IncludeCookies: false
+        Enabled: true
+        HttpVersion: http2
+        # IPv4 로만 접속하게 해서 IP 허용 목록(IPv4)이 그대로 적용되게 한다
+        IPV6Enabled: false
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: console
+            DomainName: !GetAtt ConsoleInstance.PrivateDnsName
+            VpcOriginConfig:
+              VpcOriginId: !GetAtt ConsoleVpcOrigin.Id
+              # 후속 질문 스트림(SSE)은 응답 사이 간격이 길 수 있다
+              OriginReadTimeout: 60
+              OriginKeepaliveTimeout: 5
+        DefaultCacheBehavior:
+          TargetOriginId: console
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+          CachedMethods: [GET, HEAD]
+          Compress: false
+          # 관리형 정책: CachingDisabled / AllViewer (Host·Cookie·Origin 을 그대로 전달)
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+          OriginRequestPolicyId: 216adef6-5c7f-47e4-b989-5492eafa07d3
+          FunctionAssociations: !If
+            - IpAllowOn
+            - - EventType: viewer-request
+                FunctionARN: !GetAtt IpAllowFunction.FunctionMetadata.FunctionARN
+            - !Ref AWS::NoValue
+        # 자체 도메인: ACM 인증서(SNI)와 TLSv1.2_2021 이상. 도메인이 없으면 CloudFront 기본 인증서를 쓰고,
+        # 이때 CloudFront 는 MinimumProtocolVersion 값과 상관없이 기본 보안 정책을 적용한다
+        Aliases: !If [CustomDomain, [!Ref DomainName], !Ref AWS::NoValue]
+        ViewerCertificate:
+          CloudFrontDefaultCertificate: !If [CustomDomain, !Ref AWS::NoValue, true]
+          AcmCertificateArn: !If [CustomDomain, !Ref CertificateArn, !Ref AWS::NoValue]
+          SslSupportMethod: !If [CustomDomain, sni-only, !Ref AWS::NoValue]
+          MinimumProtocolVersion: TLSv1.2_2021
+      Tags:
+        - { Key: Project, Value: ai-dbops-workshop }
+
+Outputs:
+  ConsoleUrl:
+    Value: !Sub ["https://${PublicHost}/", { PublicHost: !If [CustomDomain, !Ref DomainName, !GetAtt Distribution.DomainName] }]
+  DistributionId:
+    Value: !Ref Distribution
+  # DomainName 을 쓸 때 DNS 레코드(CNAME 또는 Route 53 별칭)가 가리킬 곳
+  DistributionDomainName:
+    Value: !GetAtt Distribution.DomainName
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
+  CognitoDomain:
+    Value: !Sub "${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com"
+  ApproverGroup:
+    Value: !Ref ApproverUserGroup
+  InstanceId:
+    Value: !Ref ConsoleInstance
+  WebConfigParamName:
+    Value: !Ref WebConfigParam

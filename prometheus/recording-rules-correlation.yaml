@@ -1,0 +1,139 @@
+# =============================================================================
+# AI DBOps 복합 신호 (Correlation Recording Rules)
+# =============================================================================
+# 값: 0=정상, 1=의심, 2=강한 신호
+#  - 조건마다 `<집계> by (...) (...) > bool <임계>` 로 0/1 생성
+#  - 강한 신호 = 2*L2 + (1-L2)*L1  → 2 / 1 / 0
+#  - `or vector(0)` 미사용: 라벨 없는 가짜 0 시계열을 만들지 않는다.
+#    입력 지표가 없으면 시계열이 없음 = '판단 불가'(정상 0 과 구분)
+#  - 복합 신호는 진단 시작 단서이며 원인 확정·조치 승인 근거가 아니다.
+#
+# [HA 이관] 입력을 raw per-pod 메트릭에서 live-gated 캐노니컬 시계열로 교체했다.
+#   raw                       -> dbha:<RAW>:max
+#   rate(raw[5m])             -> dbha:<RAW>:rate5m   (복제본별 rate 후 max)
+#   정의: prometheus/recording-rules-ha-canonical.yaml
+# 따라서 죽은/정지된 exporter 복제본이 sum/count 에 끼어들지 않고, 두 복제본이
+# 같은 DB 를 중복 집계하지도 않는다(복제본 dedup 후 차원 집계).
+#
+# [라벨 계약] 과거의 `by (instance)` 는 instance 가 pod 주소인지 DB 이름인지에
+# 따라 서로 다른 DB 를 합치거나 같은 DB 를 쪼갤 수 있었다. 이제 전체 파이프라인이
+# (account_id, region, namespace, instance, db_instance, db_engine)
+# 를 보존한다 — alias 레이어만이 아니라 이 상관 신호에서도 동일하다.
+# instance == db_instance == DB 이름(배포에서 보장).
+# [교차 소스 조인 계약] 복합 신호의 집계 키에서 `job` 을 의도적으로 제외한다.
+# 이유: 하나의 DB 는 보통 둘 이상의 job 으로 수집된다(기본 exporter Deployment +
+# sidecar/custom 메트릭 job). 집계 키에 job 이 남아 있으면
+#   sum by(..., job)(sidecar 지표)  *  min by(..., job)(기본 exporter 지표)
+# 의 기본 벡터 매칭이 job 값이 달라 **빈 결과**가 되어 신호가 영구히 사라진다
+# (예: aiops:mssql:missing_index_signal = sqlserver_std_wait_stats(sidecar) x
+#  mssql_page_life_expectancy(base)).
+# 동일성 라벨 account_id, region, namespace, instance, db_instance, db_engine 는
+# 모두 보존하므로 서로 다른 DB/계정/리전이 합쳐지지 않는다. 양변이 모두 같은 6개
+# 키로 집계된 결과이므로 각 식별자당 정확히 1개 시계열 -> 1:1 매칭이 구조적으로
+# 보장되고 many-to-many 가 발생할 수 없다.
+# 결과 시계열에는 job 라벨이 없다(여러 job 에서 파생된 DB 단위 신호이므로 정확).
+# =============================================================================
+groups:
+- name: aiops_postgresql_correlation
+  interval: 30s
+  rules:
+  - record: aiops:pg:missing_index_signal
+    expr: '2 * ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_stat_user_tables_seq_scan:rate5m) > bool 50) * (sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_stat_database_blk_read_time:rate5m) > bool 1000))
+
+            + (1 - ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_stat_user_tables_seq_scan:rate5m) > bool 50) * (sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_stat_database_blk_read_time:rate5m) > bool 1000))) * ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_stat_user_tables_seq_scan:rate5m) > bool 20) * (sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_stat_database_blk_read_time:rate5m) > bool 500))'
+    labels:
+      source: correlation
+  - record: aiops:pg:lock_contention_signal
+    expr: '2 * (clamp_max((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_stat_database_deadlocks:rate5m) > bool 0) + (sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_locks_count:max{mode="ExclusiveLock"}) > bool 5), 1))
+
+            + (1 - (clamp_max((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_stat_database_deadlocks:rate5m) > bool 0) + (sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_locks_count:max{mode="ExclusiveLock"}) > bool 5), 1))) * ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_locks_count:max{mode=~"RowExclusiveLock|ShareLock"}) > bool 20) * (sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_stat_activity_count:max{state="active"}) > bool 30))'
+    labels:
+      source: correlation
+  - record: aiops:pg:vacuum_urgency_signal
+    expr: '(2 * (clamp_max(count by (account_id, region, namespace, instance, db_instance, db_engine) ((dbha:pg_stat_user_tables_n_dead_tup:max > 1000000) and on(account_id, region, namespace, instance, db_instance, db_engine, datname, schemaname, relname) (time() - dbha:pg_stat_user_tables_last_autovacuum:max > 86400)), 1) or (0 * (count by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_stat_user_tables_n_dead_tup:max and on(account_id, region, namespace, instance, db_instance, db_engine, datname, schemaname, relname) dbha:pg_stat_user_tables_last_autovacuum:max))))) + ((1 - (clamp_max(count by (account_id, region, namespace, instance, db_instance, db_engine) ((dbha:pg_stat_user_tables_n_dead_tup:max > 1000000) and on(account_id, region, namespace, instance, db_instance, db_engine, datname, schemaname, relname) (time() - dbha:pg_stat_user_tables_last_autovacuum:max > 86400)), 1) or (0 * (count by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_stat_user_tables_n_dead_tup:max and on(account_id, region, namespace, instance, db_instance, db_engine, datname, schemaname, relname) dbha:pg_stat_user_tables_last_autovacuum:max))))) * (clamp_max(count by (account_id, region, namespace, instance, db_instance, db_engine) ((dbha:pg_stat_user_tables_n_dead_tup:max > 100000) and on(account_id, region, namespace, instance, db_instance, db_engine, datname, schemaname, relname) (time() - dbha:pg_stat_user_tables_last_autovacuum:max > 3600)), 1) or (0 * (count by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_stat_user_tables_n_dead_tup:max and on(account_id, region, namespace, instance, db_instance, db_engine, datname, schemaname, relname) dbha:pg_stat_user_tables_last_autovacuum:max)))))'
+    labels:
+      source: correlation
+  - record: aiops:pg:replication_lag_signal
+    expr: '2 * ((max by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_replication_lag:max) > bool 30) * (sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_stat_wal_wal_bytes:rate5m) > bool 50000000))
+
+            + (1 - ((max by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_replication_lag:max) > bool 30) * (sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_stat_wal_wal_bytes:rate5m) > bool 50000000))) * ((max by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_replication_lag:max) > bool 5))'
+    labels:
+      source: correlation
+  - record: aiops:pg:checkpoint_pressure_signal
+    expr: '2 * ((sum by (account_id, region, namespace, instance, db_instance, db_engine) ((dbha:pg_stat_checkpointer_num_requested:rate5m or dbha:pg_stat_bgwriter_checkpoints_req:rate5m)) > bool 0) * (sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_stat_wal_wal_bytes:rate5m) > bool 100000000))
+
+            + (1 - ((sum by (account_id, region, namespace, instance, db_instance, db_engine) ((dbha:pg_stat_checkpointer_num_requested:rate5m or dbha:pg_stat_bgwriter_checkpoints_req:rate5m)) > bool 0) * (sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_stat_wal_wal_bytes:rate5m) > bool 100000000))) * ((sum by (account_id, region, namespace, instance, db_instance, db_engine) ((dbha:pg_stat_checkpointer_write_time:rate5m or dbha:pg_stat_bgwriter_checkpoint_write_time:rate5m)) > bool 5000))'
+    labels:
+      source: correlation
+  - record: aiops:pg:connection_exhaustion_signal
+    expr: '2 * ((max by (account_id, region, namespace, instance, db_instance, db_engine) (sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_stat_activity_count:max) / on(account_id, region, namespace, instance, db_instance, db_engine) max by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_settings_max_connections:max)) > bool 0.9))
+
+            + (1 - ((max by (account_id, region, namespace, instance, db_instance, db_engine) (sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_stat_activity_count:max) / on(account_id, region, namespace, instance, db_instance, db_engine) max by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_settings_max_connections:max)) > bool 0.9))) * ((max by (account_id, region, namespace, instance, db_instance, db_engine) (sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_stat_activity_count:max) / on(account_id, region, namespace, instance, db_instance, db_engine) max by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_settings_max_connections:max)) > bool 0.7) * (sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:pg_stat_activity_count:max{state="idle in transaction"}) > bool 10))'
+    labels:
+      source: correlation
+- name: aiops_mysql_correlation
+  interval: 30s
+  rules:
+  - record: aiops:mysql:missing_index_signal
+    expr: '2 * ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:mysql_global_status_select_scan:rate5m) > bool 20) * (sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:mysql_global_status_innodb_rows_read:rate5m) > bool 1000000) * (max by (account_id, region, namespace, instance, db_instance, db_engine) ((1 - dbha:mysql_global_status_innodb_buffer_pool_reads:rate5m / clamp_min(dbha:mysql_global_status_innodb_buffer_pool_read_requests:rate5m, 1))) > bool 0.95))
+
+            + (1 - ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:mysql_global_status_select_scan:rate5m) > bool 20) * (sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:mysql_global_status_innodb_rows_read:rate5m) > bool 1000000) * (max by (account_id, region, namespace, instance, db_instance, db_engine) ((1 - dbha:mysql_global_status_innodb_buffer_pool_reads:rate5m / clamp_min(dbha:mysql_global_status_innodb_buffer_pool_read_requests:rate5m, 1))) > bool 0.95))) * ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:mysql_global_status_select_scan:rate5m) > bool 10) * (sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:mysql_global_status_innodb_rows_read:rate5m) > bool 500000))'
+    labels:
+      source: correlation
+  - record: aiops:mysql:lock_contention_signal
+    expr: '2 * ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:mysql_global_status_innodb_row_lock_waits:rate5m) > bool 50) * (max by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:mysql_global_status_threads_running:max) > bool 30))
+
+            + (1 - ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:mysql_global_status_innodb_row_lock_waits:rate5m) > bool 50) * (max by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:mysql_global_status_threads_running:max) > bool 30))) * ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:mysql_global_status_innodb_row_lock_waits:rate5m) > bool 10) * (max by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:mysql_global_status_threads_running:max) > bool 15))'
+    labels:
+      source: correlation
+  - record: aiops:mysql:buffer_pool_pressure_signal
+    expr: '2 * ((max by (account_id, region, namespace, instance, db_instance, db_engine) ((dbha:mysql_global_status_innodb_buffer_pool_pages_free:max / clamp_min(dbha:mysql_global_status_innodb_buffer_pool_pages_total:max, 1))) < bool 0.05) * (max by (account_id, region, namespace, instance, db_instance, db_engine) ((dbha:mysql_global_status_innodb_buffer_pool_pages_dirty:max / clamp_min(dbha:mysql_global_status_innodb_buffer_pool_pages_total:max, 1))) > bool 0.5))
+
+            + (1 - ((max by (account_id, region, namespace, instance, db_instance, db_engine) ((dbha:mysql_global_status_innodb_buffer_pool_pages_free:max / clamp_min(dbha:mysql_global_status_innodb_buffer_pool_pages_total:max, 1))) < bool 0.05) * (max by (account_id, region, namespace, instance, db_instance, db_engine) ((dbha:mysql_global_status_innodb_buffer_pool_pages_dirty:max / clamp_min(dbha:mysql_global_status_innodb_buffer_pool_pages_total:max, 1))) > bool 0.5))) * ((max by (account_id, region, namespace, instance, db_instance, db_engine) ((dbha:mysql_global_status_innodb_buffer_pool_pages_free:max / clamp_min(dbha:mysql_global_status_innodb_buffer_pool_pages_total:max, 1))) < bool 0.1))'
+    labels:
+      source: correlation
+  - record: aiops:mysql:temp_spill_signal
+    expr: '2 * ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:mysql_global_status_created_tmp_disk_tables:rate5m) > bool 10) * (sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:mysql_global_status_sort_merge_passes:rate5m) > bool 5))
+
+            + (1 - ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:mysql_global_status_created_tmp_disk_tables:rate5m) > bool 10) * (sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:mysql_global_status_sort_merge_passes:rate5m) > bool 5))) * ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:mysql_global_status_created_tmp_disk_tables:rate5m) > bool 5))'
+    labels:
+      source: correlation
+  - record: aiops:mysql:replication_lag_signal
+    expr: '2 * ((max by (account_id, region, namespace, instance, db_instance, db_engine) ((dbha:mysql_slave_status_seconds_behind_master:max or dbha:mysql_replica_status_seconds_behind_source:max)) > bool 30))
+
+            + (1 - ((max by (account_id, region, namespace, instance, db_instance, db_engine) ((dbha:mysql_slave_status_seconds_behind_master:max or dbha:mysql_replica_status_seconds_behind_source:max)) > bool 30))) * ((max by (account_id, region, namespace, instance, db_instance, db_engine) ((dbha:mysql_slave_status_seconds_behind_master:max or dbha:mysql_replica_status_seconds_behind_source:max)) > bool 5))'
+    labels:
+      source: correlation
+- name: aiops_mssql_correlation
+  interval: 30s
+  rules:
+  - record: aiops:mssql:missing_index_signal
+    expr: '2 * ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{wait_type=~"PAGEIOLATCH.*"}) > bool 500) * (min by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:mssql_page_life_expectancy:max) < bool 100) * (min by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:sqlserver_rt_buffer_cache_hit_ratio_hit_ratio:max) < bool 0.9))
+
+            + (1 - ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{wait_type=~"PAGEIOLATCH.*"}) > bool 500) * (min by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:mssql_page_life_expectancy:max) < bool 100) * (min by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:sqlserver_rt_buffer_cache_hit_ratio_hit_ratio:max) < bool 0.9))) * ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{wait_type=~"PAGEIOLATCH.*"}) > bool 200) * (min by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:mssql_page_life_expectancy:max) < bool 300))'
+    labels:
+      source: correlation
+  - record: aiops:mssql:cpu_pressure_signal
+    expr: '2 * ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{wait_type=~"SOS_SCHEDULER_YIELD"}) > bool 1000))
+
+            + (1 - ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{wait_type=~"SOS_SCHEDULER_YIELD"}) > bool 1000))) * ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{wait_type=~"SOS_SCHEDULER_YIELD"}) > bool 500))'
+    labels:
+      source: correlation
+  - record: aiops:mssql:blocking_signal
+    expr: '2 * ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{wait_type=~"LCK_M_.*"}) > bool 1000))
+
+            + (1 - ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{wait_type=~"LCK_M_.*"}) > bool 1000))) * ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{wait_type=~"LCK_M_.*"}) > bool 500))'
+    labels:
+      source: correlation
+  - record: aiops:mssql:memory_pressure_signal
+    expr: '2 * ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{wait_type=~"RESOURCE_SEMAPHORE"}) > bool 500))
+
+            + (1 - ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{wait_type=~"RESOURCE_SEMAPHORE"}) > bool 500))) * ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{wait_type=~"RESOURCE_SEMAPHORE"}) > bool 100))'
+    labels:
+      source: correlation
+  - record: aiops:mssql:tempdb_pressure_signal
+    expr: '2 * ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{wait_type=~"PAGELATCH.*"}) > bool 500))
+
+            + (1 - ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{wait_type=~"PAGELATCH.*"}) > bool 500))) * ((sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{wait_type=~"PAGELATCH.*"}) > bool 200))'
+    labels:
+      source: correlation

@@ -1,0 +1,16 @@
+# =============================================================================
+# PriorityClass — DB Exporter 우선순위 (C-2 수정)
+# =============================================================================
+# exporter 템플릿들이 priorityClassName: db-exporter-priority 를 참조하므로,
+# 해당 PriorityClass 리소스가 클러스터에 먼저 존재해야 Pod 스케줄이 성공한다.
+# (정의가 없으면 exporter Pod가 "no PriorityClass with name ..." 로 스케줄 실패)
+#
+# 배포: kubectl apply -f auto-discovery/exporter-priorityclass.yaml
+# =============================================================================
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: db-exporter-priority
+value: 1000000
+globalDefault: false
+description: "DB monitoring exporters — 모니터링 연속성을 위해 일반 워크로드보다 약간 높은 우선순위."

@@ -1,0 +1,427 @@
+# =============================================================================
+# CUSTOM-1 하이브리드로 배선됨 (WIRED via sidecar)
+# 이 파일(burningalchemist/sql_exporter 포맷)은 deploy-all.sh의 SQL Server Pod에
+# 추가된 sql_exporter 사이드카(포트 9399)가 collector_files 로 로드합니다.
+# awaragi(기본 지표, 4000)와 sql_exporter(커스텀 심층, 9399)가 같은 Pod에서 병행 수집.
+# Prometheus는 mssql-sqlexporter Service(annotation 9399)로 스크래핑.
+# =============================================================================
+# Heavier analysis queries for capacity planning and optimization.
+# 용량 계획 및 최적화를 위한 무거운 분석 쿼리.
+#
+# Format: sql_exporter collector YAML
+# =============================================================================
+
+# CENTRAL-CONTRACT (AUDIT C04/C05/C06):
+#  - sql_exporter 0.14.3 계약: values 가 2개 이상이면 value_label 필수 → 값 컬럼별 단일 메트릭으로 분리
+#    (같은 SQL 은 queries/query_ref 로 공유하여 1회만 실행)
+#  - 노출 메트릭명 = <기존 metric_name>_<값 컬럼> — recording rule/AI/대시보드 조회명과 일치
+#  - min_interval: 3600s — 이 tier 쿼리의 DB 실행 주기 (scrape 마다 실행되지 않음)
+#    주기 변경: scripts/deploy-custom-metrics.sh set-interval <tier> <value>
+
+collector_name: sqlserver_deep
+min_interval: 3600s
+queries:
+- query_name: sqlserver_deep_missing_indexes
+  query: |
+    SELECT TOP 20
+      DB_NAME(mid.database_id) AS database_name,
+      PARSENAME(mid.statement, 2) AS schema_name,
+      PARSENAME(mid.statement, 1) AS table_name,
+      COALESCE(mid.equality_columns, '') AS equality_columns,
+      COALESCE(mid.inequality_columns, '') AS inequality_columns,
+      COALESCE(mid.included_columns, '') AS included_columns,
+      migs.user_seeks,
+      migs.user_scans,
+      migs.avg_total_user_cost,
+      migs.avg_user_impact,
+      ROUND(migs.avg_total_user_cost * migs.avg_user_impact
+        * (migs.user_seeks + migs.user_scans), 2) AS improvement_measure
+    FROM sys.dm_db_missing_index_details mid
+    JOIN sys.dm_db_missing_index_groups mig ON mid.index_handle = mig.index_handle
+    JOIN sys.dm_db_missing_index_group_stats migs ON mig.index_group_handle = migs.group_handle
+    WHERE mid.database_id = DB_ID()
+    ORDER BY improvement_measure DESC
+- query_name: sqlserver_deep_unused_indexes
+  query: |
+    SELECT
+      DB_NAME() AS database_name,
+      SCHEMA_NAME(o.schema_id) AS schema_name,
+      OBJECT_NAME(ius.object_id) AS table_name,
+      i.name AS index_name,
+      ius.user_updates,
+      SUM(ps.used_page_count) * 8 AS index_size_kb
+    FROM sys.dm_db_index_usage_stats ius
+    JOIN sys.indexes i ON ius.object_id = i.object_id AND ius.index_id = i.index_id
+    JOIN sys.objects o ON ius.object_id = o.object_id
+    JOIN sys.dm_db_partition_stats ps ON i.object_id = ps.object_id AND i.index_id = ps.index_id
+    WHERE ius.database_id = DB_ID()
+      AND ius.user_seeks = 0
+      AND ius.user_scans = 0
+      AND ius.user_lookups = 0
+      AND i.is_primary_key = 0
+      AND i.is_unique_constraint = 0
+      AND i.name IS NOT NULL
+      AND o.type = 'U'
+    GROUP BY o.schema_id, ius.object_id, i.name, ius.user_updates
+    HAVING SUM(ps.used_page_count) * 8 > 1024
+    ORDER BY index_size_kb DESC
+- query_name: sqlserver_deep_tempdb_usage
+  query: |
+    SELECT
+      SUM(user_object_reserved_page_count) AS user_object_pages,
+      SUM(internal_object_reserved_page_count) AS internal_object_pages,
+      SUM(version_store_reserved_page_count) AS version_store_pages,
+      SUM(mixed_extent_page_count) AS mixed_extent_pages,
+      SUM(unallocated_extent_page_count) AS unallocated_pages,
+      SUM(total_page_count) AS total_pages
+    FROM tempdb.sys.dm_db_file_space_usage  -- R2-CO-06: 접속 DB와 무관하게 tempdb 조회
+- query_name: sqlserver_deep_query_store_top_cpu
+  query: |
+    SELECT TOP 20
+      CAST(p.query_id AS VARCHAR(20)) AS query_id,
+      SUM(rs.count_executions) AS count_executions,
+      AVG(rs.avg_cpu_time / 1000) AS avg_cpu_time_ms,
+      SUM(rs.count_executions * rs.avg_cpu_time / 1000) AS total_cpu_time_ms,
+      AVG(rs.avg_duration / 1000) AS avg_duration_ms,
+      AVG(rs.avg_logical_io_reads) AS avg_logical_io_reads,
+      AVG(rs.avg_logical_io_writes) AS avg_logical_io_writes
+    FROM sys.query_store_runtime_stats rs
+    JOIN sys.query_store_plan p ON rs.plan_id = p.plan_id
+    WHERE rs.last_execution_time > DATEADD(HOUR, -1, GETUTCDATE())
+    GROUP BY p.query_id
+    ORDER BY total_cpu_time_ms DESC
+- query_name: sqlserver_deep_database_file_sizes
+  query: |
+    SELECT
+      DB_NAME() AS database_name,
+      CASE WHEN type_desc = 'ROWS' THEN 'DATA' ELSE type_desc END AS file_type,
+      name AS logical_name,
+      CAST(size * 8.0 / 1024 AS DECIMAL(18,2)) AS size_mb,
+      CAST(FILEPROPERTY(name, 'SpaceUsed') * 8.0 / 1024 AS DECIMAL(18,2)) AS space_used_mb,
+      CASE WHEN max_size = -1 THEN -1
+        ELSE CAST(max_size * 8.0 / 1024 AS DECIMAL(18,2)) END AS max_size_mb
+    FROM sys.database_files
+- query_name: sqlserver_deep_index_fragmentation
+  query: |
+    SELECT TOP 20
+      DB_NAME() AS database_name,
+      SCHEMA_NAME(o.schema_id) AS schema_name,
+      OBJECT_NAME(ips.object_id) AS table_name,
+      COALESCE(i.name, 'HEAP') AS index_name,
+      ips.partition_number,  -- R7-SQL-015: 파티션별 행 구분(라벨 충돌 방지)
+      ips.avg_fragmentation_in_percent,
+      ips.page_count
+    FROM sys.dm_db_index_physical_stats(DB_ID(), NULL, NULL, NULL, 'LIMITED') ips
+    JOIN sys.objects o ON ips.object_id = o.object_id
+    JOIN sys.indexes i ON ips.object_id = i.object_id AND ips.index_id = i.index_id
+    WHERE ips.page_count > 1000
+      AND o.type = 'U'
+    ORDER BY ips.avg_fragmentation_in_percent DESC
+- query_name: sqlserver_deep_plan_regressions
+  query: |
+    SELECT TOP 10
+      CAST(q.query_id AS VARCHAR(20)) AS query_id,
+      COUNT(DISTINCT p.plan_id) AS plan_count,
+      MIN(rs.avg_duration / 1000) AS best_avg_duration_ms,
+      MAX(rs.avg_duration / 1000) AS worst_avg_duration_ms,
+      CASE WHEN MIN(rs.avg_duration) > 0
+        THEN MAX(rs.avg_duration) / MIN(rs.avg_duration)
+        ELSE 0 END AS regression_ratio
+    FROM sys.query_store_query q
+    JOIN sys.query_store_plan p ON q.query_id = p.query_id
+    JOIN sys.query_store_runtime_stats rs ON p.plan_id = rs.plan_id
+    WHERE rs.last_execution_time > DATEADD(DAY, -1, GETUTCDATE())
+    GROUP BY q.query_id
+    HAVING COUNT(DISTINCT p.plan_id) > 1
+    ORDER BY regression_ratio DESC
+# ── GAP-EXPANSION (SS-3 공백형): 플랜 캐시 bloat (단일 사용 ad-hoc 플랜 적재) ──
+#   realtime 계층의 SQL Compilations/sec·SQL Re-Compilations/sec 누적 카운터는 "컴파일이 많다"만 알려주고
+#   "캐시가 일회용 플랜으로 부풀었나"는 알려주지 않는다. CW/DBI·awaragi 익스포터에도 없다.
+#   저카디널리티 집계 1행만 노출(플랜 텍스트/해시 등 상세는 ai-agent/tools 온디맨드 레이어 담당).
+#   비용: 플랜 캐시 메모리 스캔 → deep(기본 3600s) 계층 한정, OPTION (MAXDOP 1).
+- query_name: sqlserver_deep_plan_cache_bloat
+  query: |
+    SELECT
+      COUNT(*) AS total_plans,
+      CAST(SUM(cp.size_in_bytes) / 1048576.0 AS DECIMAL(18,2)) AS total_mb,
+      SUM(CASE WHEN cp.usecounts = 1 THEN 1 ELSE 0 END) AS single_use_plans,
+      CAST(SUM(CASE WHEN cp.usecounts = 1 THEN cp.size_in_bytes ELSE 0 END) / 1048576.0 AS DECIMAL(18,2)) AS single_use_mb,
+      CASE WHEN COUNT(*) > 0
+        THEN CAST(100.0 * SUM(CASE WHEN cp.usecounts = 1 THEN 1 ELSE 0 END) / COUNT(*) AS DECIMAL(5,2))
+        ELSE 0 END AS single_use_pct
+    FROM sys.dm_exec_cached_plans cp
+    WHERE cp.cacheobjtype = 'Compiled Plan'
+      AND cp.objtype IN ('Adhoc', 'Prepared')
+    OPTION (MAXDOP 1)
+# ── GAP-EXPANSION (SS-3 공백형): 재컴파일 압력 귀속 (plan_generation_num 집계) ──
+#   SQL Re-Compilations/sec(기존 realtime)은 인스턴스 전체 비율만 준다.
+#   plan_generation_num 은 "같은 쿼리의 플랜이 몇 세대 재생성됐나"로 재컴파일 폭풍의 집중도를 보여준다.
+#   쿼리별 상세(row dump)는 넣지 않고 집계만 노출한다.
+- query_name: sqlserver_deep_plan_recompile_pressure
+  query: |
+    SELECT
+      COALESCE(MAX(qs.plan_generation_num), 0) AS max_plan_generation,
+      COALESCE(SUM(CASE WHEN qs.plan_generation_num > 1 THEN 1 ELSE 0 END), 0) AS regenerated_plan_count,
+      COUNT(*) AS cached_statement_count
+    FROM sys.dm_exec_query_stats qs
+    OPTION (MAXDOP 1)
+metrics:
+- metric_name: sqlserver_deep_missing_indexes_user_seeks
+  type: gauge
+  help: Missing index recommendations / 누락 인덱스 권장사항 [user_seeks]
+  key_labels: &id001
+  - database_name
+  - schema_name
+  - table_name
+  - equality_columns
+  - inequality_columns
+  - included_columns
+  values:
+  - user_seeks
+  query_ref: sqlserver_deep_missing_indexes
+- metric_name: sqlserver_deep_missing_indexes_user_scans
+  type: gauge
+  help: Missing index recommendations / 누락 인덱스 권장사항 [user_scans]
+  key_labels: *id001
+  values:
+  - user_scans
+  query_ref: sqlserver_deep_missing_indexes
+- metric_name: sqlserver_deep_missing_indexes_avg_total_user_cost
+  type: gauge
+  help: Missing index recommendations / 누락 인덱스 권장사항 [avg_total_user_cost]
+  key_labels: *id001
+  values:
+  - avg_total_user_cost
+  query_ref: sqlserver_deep_missing_indexes
+- metric_name: sqlserver_deep_missing_indexes_avg_user_impact
+  type: gauge
+  help: Missing index recommendations / 누락 인덱스 권장사항 [avg_user_impact]
+  key_labels: *id001
+  values:
+  - avg_user_impact
+  query_ref: sqlserver_deep_missing_indexes
+- metric_name: sqlserver_deep_missing_indexes_improvement_measure
+  type: gauge
+  help: Missing index recommendations / 누락 인덱스 권장사항 [improvement_measure]
+  key_labels: *id001
+  values:
+  - improvement_measure
+  query_ref: sqlserver_deep_missing_indexes
+- metric_name: sqlserver_deep_unused_indexes_user_updates
+  type: gauge
+  help: Unused indexes (zero reads since restart) / 미사용 인덱스 [user_updates]
+  key_labels: &id002
+  - database_name
+  - schema_name
+  - table_name
+  - index_name
+  values:
+  - user_updates
+  query_ref: sqlserver_deep_unused_indexes
+- metric_name: sqlserver_deep_unused_indexes_index_size_kb
+  type: gauge
+  help: Unused indexes (zero reads since restart) / 미사용 인덱스 [index_size_kb]
+  key_labels: *id002
+  values:
+  - index_size_kb
+  query_ref: sqlserver_deep_unused_indexes
+- metric_name: sqlserver_deep_tempdb_usage_user_object_pages
+  type: gauge
+  help: TempDB space usage breakdown / TempDB 공간 사용 분석 [user_object_pages]
+  values:
+  - user_object_pages
+  query_ref: sqlserver_deep_tempdb_usage
+- metric_name: sqlserver_deep_tempdb_usage_internal_object_pages
+  type: gauge
+  help: TempDB space usage breakdown / TempDB 공간 사용 분석 [internal_object_pages]
+  values:
+  - internal_object_pages
+  query_ref: sqlserver_deep_tempdb_usage
+- metric_name: sqlserver_deep_tempdb_usage_version_store_pages
+  type: gauge
+  help: TempDB space usage breakdown / TempDB 공간 사용 분석 [version_store_pages]
+  values:
+  - version_store_pages
+  query_ref: sqlserver_deep_tempdb_usage
+- metric_name: sqlserver_deep_tempdb_usage_mixed_extent_pages
+  type: gauge
+  help: TempDB space usage breakdown / TempDB 공간 사용 분석 [mixed_extent_pages]
+  values:
+  - mixed_extent_pages
+  query_ref: sqlserver_deep_tempdb_usage
+- metric_name: sqlserver_deep_tempdb_usage_unallocated_pages
+  type: gauge
+  help: TempDB space usage breakdown / TempDB 공간 사용 분석 [unallocated_pages]
+  values:
+  - unallocated_pages
+  query_ref: sqlserver_deep_tempdb_usage
+- metric_name: sqlserver_deep_tempdb_usage_total_pages
+  type: gauge
+  help: TempDB space usage breakdown / TempDB 공간 사용 분석 [total_pages]
+  values:
+  - total_pages
+  query_ref: sqlserver_deep_tempdb_usage
+- metric_name: sqlserver_deep_query_store_top_cpu_count_executions
+  type: gauge
+  help: Query Store top CPU consumers / 쿼리 스토어 상위 CPU 소비자 [count_executions]
+  key_labels: &id003
+  - query_id
+  values:
+  - count_executions
+  query_ref: sqlserver_deep_query_store_top_cpu
+- metric_name: sqlserver_deep_query_store_top_cpu_avg_cpu_time_ms
+  type: gauge
+  help: Query Store top CPU consumers / 쿼리 스토어 상위 CPU 소비자 [avg_cpu_time_ms]
+  key_labels: *id003
+  values:
+  - avg_cpu_time_ms
+  query_ref: sqlserver_deep_query_store_top_cpu
+- metric_name: sqlserver_deep_query_store_top_cpu_total_cpu_time_ms
+  type: gauge
+  help: Query Store top CPU consumers / 쿼리 스토어 상위 CPU 소비자 [total_cpu_time_ms]
+  key_labels: *id003
+  values:
+  - total_cpu_time_ms
+  query_ref: sqlserver_deep_query_store_top_cpu
+- metric_name: sqlserver_deep_query_store_top_cpu_avg_duration_ms
+  type: gauge
+  help: Query Store top CPU consumers / 쿼리 스토어 상위 CPU 소비자 [avg_duration_ms]
+  key_labels: *id003
+  values:
+  - avg_duration_ms
+  query_ref: sqlserver_deep_query_store_top_cpu
+- metric_name: sqlserver_deep_query_store_top_cpu_avg_logical_io_reads
+  type: gauge
+  help: Query Store top CPU consumers / 쿼리 스토어 상위 CPU 소비자 [avg_logical_io_reads]
+  key_labels: *id003
+  values:
+  - avg_logical_io_reads
+  query_ref: sqlserver_deep_query_store_top_cpu
+- metric_name: sqlserver_deep_query_store_top_cpu_avg_logical_io_writes
+  type: gauge
+  help: Query Store top CPU consumers / 쿼리 스토어 상위 CPU 소비자 [avg_logical_io_writes]
+  key_labels: *id003
+  values:
+  - avg_logical_io_writes
+  query_ref: sqlserver_deep_query_store_top_cpu
+- metric_name: sqlserver_deep_database_file_sizes_size_mb
+  type: gauge
+  help: Database file sizes and space usage / 데이터베이스 파일 크기 및 공간 사용 [size_mb]
+  key_labels: &id004
+  - database_name
+  - file_type
+  - logical_name
+  values:
+  - size_mb
+  query_ref: sqlserver_deep_database_file_sizes
+- metric_name: sqlserver_deep_database_file_sizes_space_used_mb
+  type: gauge
+  help: Database file sizes and space usage / 데이터베이스 파일 크기 및 공간 사용 [space_used_mb]
+  key_labels: *id004
+  values:
+  - space_used_mb
+  query_ref: sqlserver_deep_database_file_sizes
+- metric_name: sqlserver_deep_database_file_sizes_max_size_mb
+  type: gauge
+  help: Database file sizes and space usage / 데이터베이스 파일 크기 및 공간 사용 [max_size_mb]
+  key_labels: *id004
+  values:
+  - max_size_mb
+  query_ref: sqlserver_deep_database_file_sizes
+- metric_name: sqlserver_deep_index_fragmentation_avg_fragmentation_in_percent
+  type: gauge
+  help: Index fragmentation percentage / 인덱스 단편화율 [avg_fragmentation_in_percent]
+  key_labels: &id005
+  - database_name
+  - schema_name
+  - table_name
+  - index_name
+  - partition_number  # R7-LIVE-07: 파티션별 행 라벨 유일성(SELECT 뿐 아니라 key_labels 에도 필요)
+  values:
+  - avg_fragmentation_in_percent
+  query_ref: sqlserver_deep_index_fragmentation
+- metric_name: sqlserver_deep_index_fragmentation_page_count
+  type: gauge
+  help: Index fragmentation percentage / 인덱스 단편화율 [page_count]
+  key_labels: *id005
+  values:
+  - page_count
+  query_ref: sqlserver_deep_index_fragmentation
+- metric_name: sqlserver_deep_plan_regressions_plan_count
+  type: gauge
+  help: Queries with potential plan regressions / 플랜 리그레션 가능성 있는 쿼리 [plan_count]
+  key_labels: &id006
+  - query_id
+  values:
+  - plan_count
+  query_ref: sqlserver_deep_plan_regressions
+- metric_name: sqlserver_deep_plan_regressions_best_avg_duration_ms
+  type: gauge
+  help: Queries with potential plan regressions / 플랜 리그레션 가능성 있는 쿼리 [best_avg_duration_ms]
+  key_labels: *id006
+  values:
+  - best_avg_duration_ms
+  query_ref: sqlserver_deep_plan_regressions
+- metric_name: sqlserver_deep_plan_regressions_worst_avg_duration_ms
+  type: gauge
+  help: Queries with potential plan regressions / 플랜 리그레션 가능성 있는 쿼리 [worst_avg_duration_ms]
+  key_labels: *id006
+  values:
+  - worst_avg_duration_ms
+  query_ref: sqlserver_deep_plan_regressions
+- metric_name: sqlserver_deep_plan_regressions_regression_ratio
+  type: gauge
+  help: Queries with potential plan regressions / 플랜 리그레션 가능성 있는 쿼리 [regression_ratio]
+  key_labels: *id006
+  values:
+  - regression_ratio
+  query_ref: sqlserver_deep_plan_regressions
+# ── GAP-EXPANSION 메트릭 (SS-3) ──
+- metric_name: sqlserver_deep_plan_cache_bloat_total_plans
+  type: gauge
+  help: Cached ad-hoc/prepared compiled plans / 캐시된 ad-hoc·prepared 플랜 수 [total_plans]
+  values:
+  - total_plans
+  query_ref: sqlserver_deep_plan_cache_bloat
+- metric_name: sqlserver_deep_plan_cache_bloat_total_mb
+  type: gauge
+  help: Memory held by those plans (MB) / 해당 플랜이 점유한 메모리(MB) [total_mb]
+  values:
+  - total_mb
+  query_ref: sqlserver_deep_plan_cache_bloat
+- metric_name: sqlserver_deep_plan_cache_bloat_single_use_plans
+  type: gauge
+  help: Single-use (usecounts=1) plans / 단일 사용 플랜 수 [single_use_plans]
+  values:
+  - single_use_plans
+  query_ref: sqlserver_deep_plan_cache_bloat
+- metric_name: sqlserver_deep_plan_cache_bloat_single_use_mb
+  type: gauge
+  help: Memory held by single-use plans (MB) / 단일 사용 플랜 점유 메모리(MB) [single_use_mb]
+  values:
+  - single_use_mb
+  query_ref: sqlserver_deep_plan_cache_bloat
+- metric_name: sqlserver_deep_plan_cache_bloat_single_use_pct
+  type: gauge
+  help: Single-use plan share (percent) / 단일 사용 플랜 비중(%) [single_use_pct]
+  values:
+  - single_use_pct
+  query_ref: sqlserver_deep_plan_cache_bloat
+- metric_name: sqlserver_deep_plan_recompile_pressure_max_plan_generation
+  type: gauge
+  help: Max plan_generation_num across cached statements / 캐시된 문장의 최대 플랜 세대 번호 [max_plan_generation]
+  values:
+  - max_plan_generation
+  query_ref: sqlserver_deep_plan_recompile_pressure
+- metric_name: sqlserver_deep_plan_recompile_pressure_regenerated_plan_count
+  type: gauge
+  help: Statements whose plan was regenerated at least once / 플랜이 1회 이상 재생성된 문장 수 [regenerated_plan_count]
+  values:
+  - regenerated_plan_count
+  query_ref: sqlserver_deep_plan_recompile_pressure
+- metric_name: sqlserver_deep_plan_recompile_pressure_cached_statement_count
+  type: gauge
+  help: Cached statements in dm_exec_query_stats / dm_exec_query_stats 내 캐시 문장 수 [cached_statement_count]
+  values:
+  - cached_statement_count
+  query_ref: sqlserver_deep_plan_recompile_pressure

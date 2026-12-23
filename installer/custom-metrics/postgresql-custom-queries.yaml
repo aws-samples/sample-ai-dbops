@@ -1,0 +1,630 @@
+# =============================================================================
+# PostgreSQL (Aurora PostgreSQL) 커스텀 쿼리 설정
+# =============================================================================
+# postgres_exporter의 --extend.query-path 옵션으로 사용
+#
+# 사용법:
+#   postgres_exporter --extend.query-path=/etc/postgres-exporter/custom-queries.yaml
+#
+# 형식 설명:
+#   metric_name:
+#     query: "SQL 쿼리"
+#     master: true|false (true: DSN의 기본 DB에서 한 번만 실행, Writer/Reader와 무관)
+#     master: false 쿼리는 발견한 각 DB에서 실행하므로 database 라벨로 구분한다.
+#     metrics:
+#       - column_name:
+#           usage: "COUNTER|GAUGE|LABEL"
+#           description: "설명"
+#
+# ⚠️ 참고: Aurora PostgreSQL은 일부 시스템 뷰에 제한이 있을 수 있음
+#          pg_stat_io는 PostgreSQL 16+ / Aurora PostgreSQL 16+ 에서만 지원
+# =============================================================================
+
+# ─────────────────────────────────────────────────────────────────────────────
+# pg_stat_slru: Simple LRU 캐시 상태
+# CLOG, Subtrans, MultiXact 등 내부 캐시의 적중률 확인
+# 적중률이 낮으면 shared_buffers 또는 관련 파라미터 조정 필요
+# ─────────────────────────────────────────────────────────────────────────────
+pg_stat_slru:
+  master: true
+  # R8-COMPAT-05 (2026-10-15): pg_stat_slru 는 PG13+ 뷰다. 대상 버전 정보 없이도 안전하도록
+  #   to_regclass 확인 + query_to_xml 간접 실행으로 바꿨다(PG12 이하에서는 0행).
+  query: |
+    WITH src AS (
+      SELECT CASE WHEN to_regclass('pg_catalog.pg_stat_slru') IS NOT NULL
+                  THEN query_to_xml(
+                    'SELECT name AS nm, blks_zeroed AS bz, blks_hit AS bh, blks_read AS br,'
+                    || ' blks_written AS bw, blks_exists AS be, flushes AS fl, truncates AS tr,'
+                    || ' CASE WHEN (blks_hit + blks_read) > 0'
+                    || '   THEN round(blks_hit::numeric / (blks_hit + blks_read), 4)'
+                    || '   ELSE 1.0 END AS hr'
+                    || ' FROM pg_stat_slru', false, false, '')
+             END AS x
+    ), rws AS (
+      SELECT unnest(xpath('/table/row', x)) AS rw FROM src WHERE x IS NOT NULL
+    )
+    SELECT
+      (xpath('/row/nm/text()', rw))[1]::text AS name,
+      COALESCE((xpath('/row/bz/text()', rw))[1]::text::bigint, 0) AS blks_zeroed,
+      COALESCE((xpath('/row/bh/text()', rw))[1]::text::bigint, 0) AS blks_hit,
+      COALESCE((xpath('/row/br/text()', rw))[1]::text::bigint, 0) AS blks_read,
+      COALESCE((xpath('/row/bw/text()', rw))[1]::text::bigint, 0) AS blks_written,
+      COALESCE((xpath('/row/be/text()', rw))[1]::text::bigint, 0) AS blks_exists,
+      COALESCE((xpath('/row/fl/text()', rw))[1]::text::bigint, 0) AS flushes,
+      COALESCE((xpath('/row/tr/text()', rw))[1]::text::bigint, 0) AS truncates,
+      COALESCE((xpath('/row/hr/text()', rw))[1]::text::numeric, 1.0) AS hit_ratio
+    FROM rws
+  metrics:
+    - name:
+        usage: "LABEL"
+        description: "SLRU 캐시 이름 (CommitTs, MultiXactMember, MultiXactOffset, Notify, Serial, Subtrans, Xact)"
+    - blks_zeroed:
+        usage: "COUNTER"
+        description: "0으로 초기화된 블록 수"
+    - blks_hit:
+        usage: "COUNTER"
+        description: "캐시 히트 블록 수"
+    - blks_read:
+        usage: "COUNTER"
+        description: "디스크에서 읽은 블록 수"
+    - blks_written:
+        usage: "COUNTER"
+        description: "디스크에 쓴 블록 수"
+    - blks_exists:
+        usage: "COUNTER"
+        description: "존재 확인된 블록 수"
+    - flushes:
+        usage: "COUNTER"
+        description: "플러시 횟수"
+    - truncates:
+        usage: "COUNTER"
+        description: "Truncate 횟수"
+    - hit_ratio:
+        usage: "GAUGE"
+        description: "캐시 적중률 (0~1)"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# pg_stat_io: I/O 통계 (PostgreSQL 16+ / Aurora PostgreSQL 16+)
+# 백엔드 유형별, 오브젝트별 I/O 패턴 분석
+# ─────────────────────────────────────────────────────────────────────────────
+pg_stat_io:
+  # R8-COMPAT-03 (2026-10-15, 리드 fail-safe 요청 반영): standard.yaml 주석
+  #   ("pg_stat_io 버전 분기는 로딩 단계에서 처리한다")은 구현돼 있지 않았고, PG15 이하에서는 이 쿼리가
+  #   매 scrape "relation pg_stat_io does not exist" 로 실패했다(legacy 파일은 캐시 없이 매 scrape 실행).
+  #   대상 버전 정보가 배포 설정에 없을 수 있으므로 빌드 단계 게이트에 의존하지 않고,
+  #   런타임에 to_regclass 로 뷰 존재를 확인한 뒤 query_to_xml 로 간접 실행한다
+  #   → PG13~PG15 에서는 0행(지표 없음)으로 조용히 끝나고, 다른 쿼리까지 깨뜨리지 않는다.
+  #   (exporter v0.16.0 의 runonserver 필드는 YAML 파싱만 되고 server.runonserver 에 대입되지 않는
+  #    죽은 필드라 버전 분기 수단으로 쓸 수 없다 — cmd/postgres_exporter/{queries.go,namespace.go})
+  #   다중 행이므로 tableforest=false 로 <table><row> 단일 루트를 만들고 xpath('/table/row') 로 펼친다.
+  # 카디널리티/부하 가드: backend_type × object × context (PG16 기준 수십 행) × 14 지표를 매 scrape
+  #   재질의하지 않도록 60초 캐시. 누적 카운터라 60초 지연은 진단에 영향 없다.
+  # 바이트 환산(2026-10-19): PG16/17 은 reads/writes/extends 가 op_bytes 단위 횟수라 횟수만으로는 I/O 양을
+  #   알 수 없고, PG18 은 op_bytes 가 제거되고 read_bytes/write_bytes/extend_bytes 가 신설됐다(공식 문서).
+  #   동일 쿼리에서 to_jsonb(t) 로 두 경우를 모두 처리한다 — 추가 스캔/행 증가 없음(기존 뷰 1회 조회 유지).
+  #   track_io_timing 플래그는 라벨 조합마다 같은 값이 반복돼 시계열만 늘리므로 추가하지 않는다.
+  #   NULL 보존(신규 3지표 한정): 공식 문서상 적용되지 않는 조합의 셀은 NULL 이다(예: background writer 의
+  #   reads, temp relation 의 fsyncs). 기존 11개 카운터는 과거부터 COALESCE(...,0) 로 0 보고해 왔고 의미를
+  #   바꾸지 않는다. 반면 read_bytes/write_bytes/extend_bytes 는 COALESCE 를 쓰지 않아 '미적용/미지원'이
+  #   NULL 로 남는다. postgres_exporter v0.16 은 NULL 을 NaN 으로 변환해 노출하므로(util.go dbToFloat64:
+  #   case nil → math.NaN(), true) 시계열은 나가되 값이 NaN 이고 scrape 오류도 없다 — 0 으로 수렴시키지
+  #   않기 때문에 '활동 0'과 섞이지 않는다. PG18 은 to_jsonb(t) ? '<col>_bytes' 키
+  #   존재로 분기하고, PG16/17 은 횟수 * op_bytes 로 계산한다(둘 중 하나라도 NULL 이면 결과도 NULL).
+  #   extends 행 보존: 기존 필터는 reads/writes/hits 만 봐서 extends 전용 행이 사라졌고 그 경우
+  #   extend_bytes 가 조용히 누락됐다. 신규 extend_bytes 정확성에 필요하므로 OR extends > 0 을 추가한다
+  #   (기존 backend_type×object×context 조합 범위 내에서 실제 extend 활동 행만 늘어난다).
+  cache_seconds: 60
+  query: |
+    WITH src AS (
+      SELECT CASE WHEN to_regclass('pg_catalog.pg_stat_io') IS NOT NULL
+                  THEN query_to_xml(
+                    'SELECT backend_type AS bt, COALESCE(object, ''n/a'') AS obj, context AS ctx,'
+                    || ' COALESCE(reads, 0) AS reads, COALESCE(read_time, 0) AS rtime,'
+                    || ' COALESCE(writes, 0) AS writes, COALESCE(write_time, 0) AS wtime,'
+                    || ' COALESCE(writebacks, 0) AS wbacks, COALESCE(writeback_time, 0) AS wbtime,'
+                    || ' COALESCE(extends, 0) AS extends, COALESCE(extend_time, 0) AS etime,'
+                    || ' COALESCE(hits, 0) AS hits, COALESCE(evictions, 0) AS evictions,'
+                    || ' COALESCE(reuses, 0) AS reuses,'
+                    || ' CASE WHEN to_jsonb(t) ? ''read_bytes'''
+                    || '      THEN (to_jsonb(t)->>''read_bytes'')::numeric'
+                    || '      ELSE reads * (to_jsonb(t)->>''op_bytes'')::numeric END AS rbytes,'
+                    || ' CASE WHEN to_jsonb(t) ? ''write_bytes'''
+                    || '      THEN (to_jsonb(t)->>''write_bytes'')::numeric'
+                    || '      ELSE writes * (to_jsonb(t)->>''op_bytes'')::numeric END AS wbytes,'
+                    || ' CASE WHEN to_jsonb(t) ? ''extend_bytes'''
+                    || '      THEN (to_jsonb(t)->>''extend_bytes'')::numeric'
+                    || '      ELSE extends * (to_jsonb(t)->>''op_bytes'')::numeric END AS ebytes'
+                    || ' FROM pg_stat_io t'
+                    || ' WHERE reads > 0 OR writes > 0 OR hits > 0 OR extends > 0', false, false, '')
+             END AS x
+    ), rws AS (
+      SELECT unnest(xpath('/table/row', x)) AS rw FROM src WHERE x IS NOT NULL
+    )
+    SELECT
+      (xpath('/row/bt/text()', rw))[1]::text AS backend_type,
+      (xpath('/row/obj/text()', rw))[1]::text AS object,
+      (xpath('/row/ctx/text()', rw))[1]::text AS context,
+      COALESCE((xpath('/row/reads/text()', rw))[1]::text::bigint, 0) AS reads,
+      COALESCE((xpath('/row/rtime/text()', rw))[1]::text::numeric, 0) AS read_time_ms,
+      COALESCE((xpath('/row/writes/text()', rw))[1]::text::bigint, 0) AS writes,
+      COALESCE((xpath('/row/wtime/text()', rw))[1]::text::numeric, 0) AS write_time_ms,
+      COALESCE((xpath('/row/wbacks/text()', rw))[1]::text::bigint, 0) AS writebacks,
+      COALESCE((xpath('/row/wbtime/text()', rw))[1]::text::numeric, 0) AS writeback_time_ms,
+      COALESCE((xpath('/row/extends/text()', rw))[1]::text::bigint, 0) AS extends,
+      COALESCE((xpath('/row/etime/text()', rw))[1]::text::numeric, 0) AS extend_time_ms,
+      COALESCE((xpath('/row/hits/text()', rw))[1]::text::bigint, 0) AS hits,
+      COALESCE((xpath('/row/evictions/text()', rw))[1]::text::bigint, 0) AS evictions,
+      COALESCE((xpath('/row/reuses/text()', rw))[1]::text::bigint, 0) AS reuses,
+      -- 신규 3지표는 COALESCE 하지 않는다: 미적용/미지원은 NULL 로 남겨 '활동 0'과 구분한다.
+      (xpath('/row/rbytes/text()', rw))[1]::text::numeric AS read_bytes,
+      (xpath('/row/wbytes/text()', rw))[1]::text::numeric AS write_bytes,
+      (xpath('/row/ebytes/text()', rw))[1]::text::numeric AS extend_bytes
+    FROM rws
+  master: true
+  metrics:
+    - backend_type:
+        usage: "LABEL"
+        description: "백엔드 유형 (client backend, autovacuum worker, checkpointer, etc.)"
+    - object:
+        usage: "LABEL"
+        description: "오브젝트 유형 (relation, temp relation)"
+    - context:
+        usage: "LABEL"
+        description: "I/O 컨텍스트 (normal, vacuum, bulkread, bulkwrite)"
+    - reads:
+        usage: "COUNTER"
+        description: "읽기 작업 수"
+    - read_time_ms:
+        usage: "COUNTER"
+        description: "총 읽기 시간 (ms)"
+    - writes:
+        usage: "COUNTER"
+        description: "쓰기 작업 수"
+    - write_time_ms:
+        usage: "COUNTER"
+        description: "총 쓰기 시간 (ms)"
+    - writebacks:
+        usage: "COUNTER"
+        description: "Writeback 작업 수"
+    - writeback_time_ms:
+        usage: "COUNTER"
+        description: "총 Writeback 시간 (ms)"
+    - extends:
+        usage: "COUNTER"
+        description: "파일 확장 작업 수"
+    - extend_time_ms:
+        usage: "COUNTER"
+        description: "총 파일 확장 시간 (ms)"
+    - hits:
+        usage: "COUNTER"
+        description: "shared buffer 히트 수"
+    - evictions:
+        usage: "COUNTER"
+        description: "버퍼 교체(eviction) 수"
+    - reuses:
+        usage: "COUNTER"
+        description: "버퍼 재사용 수"
+    - read_bytes:
+        usage: "COUNTER"
+        description: "읽기 작업 총 바이트 (PG16/17: reads * op_bytes, PG18: read_bytes. 미적용 조합은 NULL → NaN)"
+    - write_bytes:
+        usage: "COUNTER"
+        description: "쓰기 작업 총 바이트 (PG16/17: writes * op_bytes, PG18: write_bytes. 미적용 조합은 NULL → NaN)"
+    - extend_bytes:
+        usage: "COUNTER"
+        description: "파일 확장 총 바이트 (PG16/17: extends * op_bytes, PG18: extend_bytes. 미적용 조합은 NULL → NaN)"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# pg_stat_wal: WAL 통계
+# WAL 생성률과 sync 시간은 복제 지연 및 디스크 부하 분석에 핵심
+# ─────────────────────────────────────────────────────────────────────────────
+pg_stat_wal:
+  # R8-COMPAT-04 (2026-10-15): pg_stat_wal 은 PG14+ 뷰이고, PG18 에서는 wal_write / wal_sync /
+  #   wal_write_time / wal_sync_time 4개 컬럼이 제거됐다(PG18 release notes: "Remove read/sync
+  #   columns from pg_stat_wal"). 대상 버전 정보 없이도 안전하도록 뷰는 to_regclass+query_to_xml,
+  #   컬럼은 to_jsonb 로 간접 접근한다(미지원 = -1). PG13 이하에서는 0행.
+  #   stats_reset(타임스탬프)은 메트릭 정의가 없어 수집 대상이 아니므로 제거했다.
+  query: |
+    WITH src AS (
+      SELECT CASE WHEN to_regclass('pg_catalog.pg_stat_wal') IS NOT NULL
+                      AND to_regprocedure('aurora_version()') IS NULL
+                  THEN query_to_xml(
+                    'SELECT wal_records AS recs, wal_fpi AS fpi, wal_bytes AS bytes,'
+                    || ' wal_buffers_full AS bfull,'
+                    || ' COALESCE((to_jsonb(w)->>''wal_write'')::bigint, -1) AS wwrite,'
+                    || ' COALESCE((to_jsonb(w)->>''wal_sync'')::bigint, -1) AS wsync,'
+                    || ' COALESCE((to_jsonb(w)->>''wal_write_time'')::numeric, -1) AS wwtime,'
+                    || ' COALESCE((to_jsonb(w)->>''wal_sync_time'')::numeric, -1) AS wstime'
+                    || ' FROM pg_stat_wal w', false, false, '')
+             END AS x
+    ), rws AS (
+      SELECT unnest(xpath('/table/row', x)) AS rw FROM src WHERE x IS NOT NULL
+    )
+    SELECT
+      COALESCE((xpath('/row/recs/text()', rw))[1]::text::bigint, 0) AS wal_records,
+      COALESCE((xpath('/row/fpi/text()', rw))[1]::text::bigint, 0) AS wal_fpi,
+      COALESCE((xpath('/row/bytes/text()', rw))[1]::text::numeric, 0) AS wal_bytes,
+      COALESCE((xpath('/row/bfull/text()', rw))[1]::text::bigint, 0) AS wal_buffers_full,
+      COALESCE((xpath('/row/wwrite/text()', rw))[1]::text::bigint, -1) AS wal_write,
+      COALESCE((xpath('/row/wsync/text()', rw))[1]::text::bigint, -1) AS wal_sync,
+      COALESCE((xpath('/row/wwtime/text()', rw))[1]::text::numeric, -1) AS wal_write_time_ms,
+      COALESCE((xpath('/row/wstime/text()', rw))[1]::text::numeric, -1) AS wal_sync_time_ms
+    FROM rws
+  master: true
+  metrics:
+    - wal_records:
+        usage: "COUNTER"
+        description: "생성된 총 WAL 레코드 수"
+    - wal_fpi:
+        usage: "COUNTER"
+        description: "Full Page Image (FPI) 수"
+    - wal_bytes:
+        usage: "COUNTER"
+        description: "생성된 총 WAL 바이트 수"
+    - wal_buffers_full:
+        usage: "COUNTER"
+        description: "WAL 버퍼 가득 참 횟수 (wal_buffers 증가 필요 신호)"
+    - wal_write:
+        usage: "GAUGE"
+        description: "WAL 쓰기 호출 횟수 (-1 = PG18에서 컬럼 제거)"
+    - wal_sync:
+        usage: "GAUGE"
+        description: "WAL fsync 호출 횟수 (-1 = PG18에서 컬럼 제거)"
+    - wal_write_time_ms:
+        usage: "GAUGE"
+        description: "총 WAL 쓰기 시간 (ms, -1 = PG18에서 컬럼 제거)"
+    - wal_sync_time_ms:
+        usage: "GAUGE"
+        description: "총 WAL sync 시간 (ms, -1 = PG18에서 컬럼 제거)"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Autovacuum 진행 상태
+# 현재 실행 중인 Autovacuum 작업의 진행률과 상태
+# ─────────────────────────────────────────────────────────────────────────────
+pg_autovacuum_progress:
+  master: false
+  query: |
+    SELECT
+      current_database() AS database,
+      s.schemaname AS schema_name,
+      s.relname AS table_name,
+      p.phase,
+      p.heap_blks_total,
+      p.heap_blks_scanned,
+      p.heap_blks_vacuumed,
+      p.index_vacuum_count,
+      -- [REL-017] PG17 에서 컬럼명 변경(max_dead_tuple_bytes/num_dead_item_ids, 단위도 튜플수→바이트).
+      -- to_jsonb(p) 로 버전 무관 추출. 메트릭 이름(_or_bytes/_or_items)에 단위 모호성 명시.
+      COALESCE((to_jsonb(p)->>'max_dead_tuples')::numeric, (to_jsonb(p)->>'max_dead_tuple_bytes')::numeric) AS max_dead_tuples_or_bytes,
+      COALESCE((to_jsonb(p)->>'num_dead_tuples')::numeric, (to_jsonb(p)->>'num_dead_item_ids')::numeric) AS num_dead_tuples_or_items,
+      CASE WHEN p.heap_blks_total > 0
+        THEN round(p.heap_blks_scanned::numeric / p.heap_blks_total, 4)
+        ELSE 0
+      END AS scan_progress,
+      CASE WHEN p.heap_blks_total > 0
+        THEN round(p.heap_blks_vacuumed::numeric / p.heap_blks_total, 4)
+        ELSE 0
+      END AS vacuum_progress
+    FROM pg_stat_progress_vacuum p
+    JOIN pg_stat_all_tables s ON s.relid = p.relid
+    WHERE p.datid = (SELECT oid FROM pg_database WHERE datname = current_database())
+  metrics:
+    - database:
+        usage: "LABEL"
+        description: "데이터베이스 이름"
+    - schema_name:
+        usage: "LABEL"
+        description: "스키마 이름"
+    - table_name:
+        usage: "LABEL"
+        description: "테이블 이름"
+    - phase:
+        usage: "LABEL"
+        description: "현재 VACUUM 단계 (scanning heap, vacuuming indexes, etc.)"
+    - heap_blks_total:
+        usage: "GAUGE"
+        description: "전체 힙 블록 수"
+    - heap_blks_scanned:
+        usage: "GAUGE"
+        description: "스캔 완료된 힙 블록 수"
+    - heap_blks_vacuumed:
+        usage: "GAUGE"
+        description: "VACUUM 완료된 힙 블록 수"
+    - index_vacuum_count:
+        usage: "GAUGE"
+        description: "인덱스 VACUUM 반복 횟수"
+    - max_dead_tuples_or_bytes:
+        usage: "GAUGE"
+        description: "배치당 최대 Dead Tuple 수(≤PG16) 또는 바이트(PG17+)"
+    - num_dead_tuples_or_items:
+        usage: "GAUGE"
+        description: "발견된 Dead Tuple 수(≤PG16) 또는 dead item id 수(PG17+)"
+    - scan_progress:
+        usage: "GAUGE"
+        description: "스캔 진행률 (0~1)"
+    - vacuum_progress:
+        usage: "GAUGE"
+        description: "VACUUM 진행률 (0~1)"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Autovacuum 대기열 (아직 처리되지 않은 테이블)
+# dead_tuples가 threshold를 넘었으나 아직 vacuum 실행되지 않은 테이블
+# ─────────────────────────────────────────────────────────────────────────────
+pg_autovacuum_pending:
+  master: false
+  query: |
+    SELECT
+      current_database() AS database,
+      schemaname AS schema_name,
+      relname AS table_name,
+      n_dead_tup AS dead_tuples,
+      n_live_tup AS live_tuples,
+      -- [SQL-A-2] 분모를 (live+dead) 로 교정: 전량 삭제 후 미VACUUM(n_live_tup=0, n_dead_tup>0)인
+      --   최악 bloat 를 0 으로 오보고하지 않는다.
+      CASE WHEN (n_live_tup + n_dead_tup) > 0
+        THEN round(n_dead_tup::numeric / (n_live_tup + n_dead_tup), 4)
+        ELSE 0
+      END AS dead_to_live_ratio,
+      -- [SQL-A-3] last_autovacuum(timestamptz)은 metrics 미선언이라 그대로 SELECT 하면
+      --   postgres_exporter 가 float 변환 실패 → 제거. 경과시간만 노출하되 한 번도 autovacuum
+      --   되지 않은 테이블(NULL)은 -1(never) 센티넬로 명시한다.
+      COALESCE(EXTRACT(EPOCH FROM (now() - last_autovacuum)), -1) AS seconds_since_last_vacuum
+    FROM pg_stat_user_tables
+    WHERE n_dead_tup > 1000
+    ORDER BY n_dead_tup DESC
+    LIMIT 30
+  metrics:
+    - database:
+        usage: "LABEL"
+        description: "데이터베이스 이름"
+    - schema_name:
+        usage: "LABEL"
+        description: "스키마 이름"
+    - table_name:
+        usage: "LABEL"
+        description: "테이블 이름"
+    - dead_tuples:
+        usage: "GAUGE"
+        description: "Dead Tuple 수"
+    - live_tuples:
+        usage: "GAUGE"
+        description: "Live Tuple 수"
+    - dead_to_live_ratio:
+        usage: "GAUGE"
+        description: "Dead/Live 비율"
+    - seconds_since_last_vacuum:
+        usage: "GAUGE"
+        description: "마지막 Autovacuum 이후 경과 시간(초)"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# TOAST 테이블 팽창
+# TOAST 크기가 비정상적으로 커지면 저장 비용 증가 및 쿼리 성능 저하
+# ─────────────────────────────────────────────────────────────────────────────
+pg_toast_table_bloat:
+  master: false
+  query: |
+    SELECT
+      current_database() AS database,
+      n.nspname AS schema_name,
+      c.relname AS table_name,
+      pg_relation_size(c.oid) AS main_size_bytes,
+      pg_total_relation_size(c.reltoastrelid) AS toast_size_bytes,
+      CASE WHEN pg_relation_size(c.oid) > 0
+        THEN round(pg_total_relation_size(c.reltoastrelid)::numeric / pg_relation_size(c.oid), 4)
+        ELSE 0
+      END AS toast_to_main_ratio
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.reltoastrelid != 0
+      AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+      AND pg_total_relation_size(c.reltoastrelid) > 1048576  -- 1MB 이상만
+    ORDER BY pg_total_relation_size(c.reltoastrelid) DESC
+    LIMIT 20
+  metrics:
+    - database:
+        usage: "LABEL"
+        description: "데이터베이스 이름"
+    - schema_name:
+        usage: "LABEL"
+        description: "스키마 이름"
+    - table_name:
+        usage: "LABEL"
+        description: "테이블 이름"
+    - main_size_bytes:
+        usage: "GAUGE"
+        description: "메인 테이블 크기 (바이트)"
+    - toast_size_bytes:
+        usage: "GAUGE"
+        description: "TOAST 테이블 크기 (바이트)"
+    - toast_to_main_ratio:
+        usage: "GAUGE"
+        description: "TOAST/메인 크기 비율"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Long Running Queries
+# 5분 이상 실행 중인 쿼리 감지
+# ─────────────────────────────────────────────────────────────────────────────
+pg_long_running_queries:
+  master: true
+  query: |
+    SELECT
+      COUNT(*) AS count,
+      COALESCE(MAX(EXTRACT(EPOCH FROM (now() - query_start))), 0) AS max_duration_seconds,
+      COALESCE(AVG(EXTRACT(EPOCH FROM (now() - query_start))), 0) AS avg_duration_seconds
+    FROM pg_stat_activity
+    WHERE state = 'active'
+      AND query_start < now() - interval '5 minutes'
+      AND backend_type = 'client backend'
+  metrics:
+    - count:
+        usage: "GAUGE"
+        description: "5분 이상 실행 중인 쿼리 수"
+    - max_duration_seconds:
+        usage: "GAUGE"
+        description: "가장 오래 실행 중인 쿼리 시간(초)"
+    - avg_duration_seconds:
+        usage: "GAUGE"
+        description: "장시간 쿼리 평균 시간(초)"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 테이블 팽창률 (Bloat) 추정
+# ─────────────────────────────────────────────────────────────────────────────
+pg_table_bloat_estimate:
+  master: false
+  query: |
+    SELECT
+      current_database() AS database,
+      schemaname AS schema_name,
+      relname AS table_name,
+      n_live_tup AS live_tuples,
+      n_dead_tup AS dead_tuples,
+      pg_relation_size(relid) AS table_size_bytes,
+      -- [SQL-A-2] 분모 가드를 (live+dead)>0 으로 교정(기존 n_live_tup>0 은 전량삭제 테이블을 0% 로 오보고).
+      CASE WHEN (n_live_tup + n_dead_tup) > 0
+        THEN round((n_dead_tup::numeric / (n_live_tup + n_dead_tup)) * 100, 2)
+        ELSE 0
+      END AS bloat_pct
+    FROM pg_stat_user_tables
+    WHERE n_dead_tup > 10000
+    ORDER BY n_dead_tup DESC
+    LIMIT 20
+  metrics:
+    - database:
+        usage: "LABEL"
+        description: "데이터베이스 이름"
+    - schema_name:
+        usage: "LABEL"
+        description: "스키마 이름"
+    - table_name:
+        usage: "LABEL"
+        description: "테이블 이름"
+    - live_tuples:
+        usage: "GAUGE"
+        description: "Live Tuple 수"
+    - dead_tuples:
+        usage: "GAUGE"
+        description: "Dead Tuple 수"
+    - table_size_bytes:
+        usage: "GAUGE"
+        description: "테이블 크기 (바이트)"
+    - bloat_pct:
+        usage: "GAUGE"
+        description: "추정 팽창률 (%)"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# pg_stat_user_tables: 테이블 통계 — 서버의 모든 데이터베이스에서
+#
+# postgres_exporter v0.16.0 의 내장 수집기(stat_user_tables)는 접속 주소의 데이터베이스(postgres) 하나에서만
+# 이 지표를 낸다 (내장 수집기에는 첫 DSN 만 넘어간다). 업무 테이블은 보통 다른 데이터베이스에 있어서, 죽은 행 경보 ·
+# 대시보드 · AI 점검이 그 테이블을 보지 못했다. 그래서 내장 수집기를 끄고(수집기 옵션 --no-collector.stat_user_tables:
+# deploy.sh, auto-discovery/templates/postgresql-exporter-template.yaml) 같은 지표를 이 쿼리로 데이터베이스마다 낸다.
+#
+#   - 지표 이름 · 종류 · 라벨(datname, schemaname, relname) · 설명은 내장 수집기와 같다. 이 지표를 쓰는 경보 규칙,
+#     기록 규칙, 대시보드, AI 점검은 이름을 바꾸지 않는다. 설명 문장도 내장 수집기의 것을 글자 그대로 둔다:
+#     새 쿼리 파일이 먼저 반영되고 수집기 옵션이 아직 예전인 동안에는 두 출처가 같은 지표를 함께 내는데,
+#     그때 설명이나 종류가 다르면 수집기가 수집 전체를 오류로 돌려준다.
+#   - 예전 방식 쿼리의 지표에는 server 라벨이 하나 더 붙는다 (내장 수집기의 지표에는 없었다).
+#   - 값이 없는 칸은 내장 수집기처럼 0 이다 (시각은 유닉스 초, 한 번도 없었으면 0).
+#   - 데이터베이스마다 행 수(살아 있는 행 + 죽은 행)가 많은 순으로 500개 테이블까지 낸다. 내장 수집기에는 상한이
+#     없었다: 테이블이 500개를 넘는 데이터베이스에서는 작은 테이블의 지표가 빠진다. 데이터베이스 수에는 상한이 없다.
+# ─────────────────────────────────────────────────────────────────────────────
+pg_stat_user_tables:
+  master: false
+  query: |
+    SELECT
+      current_database() AS datname,
+      schemaname,
+      relname,
+      COALESCE(seq_scan, 0) AS seq_scan,
+      COALESCE(seq_tup_read, 0) AS seq_tup_read,
+      COALESCE(idx_scan, 0) AS idx_scan,
+      COALESCE(idx_tup_fetch, 0) AS idx_tup_fetch,
+      COALESCE(n_tup_ins, 0) AS n_tup_ins,
+      COALESCE(n_tup_upd, 0) AS n_tup_upd,
+      COALESCE(n_tup_del, 0) AS n_tup_del,
+      COALESCE(n_tup_hot_upd, 0) AS n_tup_hot_upd,
+      COALESCE(n_live_tup, 0) AS n_live_tup,
+      COALESCE(n_dead_tup, 0) AS n_dead_tup,
+      COALESCE(n_mod_since_analyze, 0) AS n_mod_since_analyze,
+      COALESCE(EXTRACT(EPOCH FROM last_vacuum)::bigint, 0) AS last_vacuum,
+      COALESCE(EXTRACT(EPOCH FROM last_autovacuum)::bigint, 0) AS last_autovacuum,
+      COALESCE(EXTRACT(EPOCH FROM last_analyze)::bigint, 0) AS last_analyze,
+      COALESCE(EXTRACT(EPOCH FROM last_autoanalyze)::bigint, 0) AS last_autoanalyze,
+      COALESCE(vacuum_count, 0) AS vacuum_count,
+      COALESCE(autovacuum_count, 0) AS autovacuum_count,
+      COALESCE(analyze_count, 0) AS analyze_count,
+      COALESCE(autoanalyze_count, 0) AS autoanalyze_count,
+      pg_total_relation_size(relid) AS size_bytes
+    FROM pg_stat_user_tables
+    ORDER BY (COALESCE(n_live_tup, 0) + COALESCE(n_dead_tup, 0)) DESC, relid
+    LIMIT 500
+  metrics:
+    - datname:
+        usage: "LABEL"
+        description: "Name of current database"
+    - schemaname:
+        usage: "LABEL"
+        description: "Name of the schema that this table is in"
+    - relname:
+        usage: "LABEL"
+        description: "Name of this table"
+    - seq_scan:
+        usage: "COUNTER"
+        description: "Number of sequential scans initiated on this table"
+    - seq_tup_read:
+        usage: "COUNTER"
+        description: "Number of live rows fetched by sequential scans"
+    - idx_scan:
+        usage: "COUNTER"
+        description: "Number of index scans initiated on this table"
+    - idx_tup_fetch:
+        usage: "COUNTER"
+        description: "Number of live rows fetched by index scans"
+    - n_tup_ins:
+        usage: "COUNTER"
+        description: "Number of rows inserted"
+    - n_tup_upd:
+        usage: "COUNTER"
+        description: "Number of rows updated"
+    - n_tup_del:
+        usage: "COUNTER"
+        description: "Number of rows deleted"
+    - n_tup_hot_upd:
+        usage: "COUNTER"
+        description: "Number of rows HOT updated (i.e., with no separate index update required)"
+    - n_live_tup:
+        usage: "GAUGE"
+        description: "Estimated number of live rows"
+    - n_dead_tup:
+        usage: "GAUGE"
+        description: "Estimated number of dead rows"
+    - n_mod_since_analyze:
+        usage: "GAUGE"
+        description: "Estimated number of rows changed since last analyze"
+    - last_vacuum:
+        usage: "GAUGE"
+        description: "Last time at which this table was manually vacuumed (not counting VACUUM FULL)"
+    - last_autovacuum:
+        usage: "GAUGE"
+        description: "Last time at which this table was vacuumed by the autovacuum daemon"
+    - last_analyze:
+        usage: "GAUGE"
+        description: "Last time at which this table was manually analyzed"
+    - last_autoanalyze:
+        usage: "GAUGE"
+        description: "Last time at which this table was analyzed by the autovacuum daemon"
+    - vacuum_count:
+        usage: "COUNTER"
+        description: "Number of times this table has been manually vacuumed (not counting VACUUM FULL)"
+    - autovacuum_count:
+        usage: "COUNTER"
+        description: "Number of times this table has been vacuumed by the autovacuum daemon"
+    - analyze_count:
+        usage: "COUNTER"
+        description: "Number of times this table has been manually analyzed"
+    - autoanalyze_count:
+        usage: "COUNTER"
+        description: "Number of times this table has been analyzed by the autovacuum daemon"
+    - size_bytes:
+        usage: "GAUGE"
+        description: "Total disk space used by this table, in bytes, including all indexes and TOAST data"

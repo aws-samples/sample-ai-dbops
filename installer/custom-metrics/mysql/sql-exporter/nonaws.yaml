@@ -1,0 +1,397 @@
+# MySQL nonaws — sql_exporter collector (자동 생성: scripts/convert-mysql-collectors.py)
+# 원본(SSOT): custom-metrics/mysql-nonaws-custom-queries.yaml — 이 파일을 직접 수정하지 말 것
+# Self-managed manual opt-in only; NOT loaded by default tier deployment.
+collector_name: mysql_nonaws
+min_interval: 30s
+queries:
+- query_name: mysql_wait_events_total
+  query: |
+    SELECT
+      SUBSTRING_INDEX(EVENT_NAME, '/', 3) AS wait_category,
+      EVENT_NAME AS wait_event,
+      COUNT_STAR AS total_count,
+      SUM_TIMER_WAIT / 1000000000000 AS total_wait_seconds,
+      AVG_TIMER_WAIT / 1000000000000 AS avg_wait_seconds,
+      MAX_TIMER_WAIT / 1000000000000 AS max_wait_seconds
+    FROM performance_schema.events_waits_summary_global_by_event_name
+    WHERE EVENT_NAME != 'idle'
+      AND COUNT_STAR > 0
+    ORDER BY SUM_TIMER_WAIT DESC
+    LIMIT 30
+- query_name: mysql_wait_events_by_category
+  query: |
+    SELECT
+      SUBSTRING_INDEX(EVENT_NAME, '/', 3) AS wait_category,
+      SUM(COUNT_STAR) AS total_count,
+      SUM(SUM_TIMER_WAIT) / 1000000000000 AS total_wait_seconds
+    FROM performance_schema.events_waits_summary_global_by_event_name
+    WHERE EVENT_NAME != 'idle'
+      AND COUNT_STAR > 0
+    GROUP BY SUBSTRING_INDEX(EVENT_NAME, '/', 3)
+    ORDER BY total_wait_seconds DESC
+- query_name: mysql_top_sql_by_time
+  query: |
+    SELECT
+      DIGEST AS sql_digest,
+      SCHEMA_NAME AS schema_name,
+      COUNT_STAR AS exec_count,
+      SUM_TIMER_WAIT / 1000000000000 AS total_time_seconds,
+      AVG_TIMER_WAIT / 1000000000000 AS avg_time_seconds,
+      SUM_ROWS_EXAMINED AS rows_examined,
+      SUM_ROWS_SENT AS rows_sent,
+      SUM_CREATED_TMP_TABLES AS tmp_tables,
+      SUM_CREATED_TMP_DISK_TABLES AS tmp_disk_tables,
+      SUM_NO_INDEX_USED AS full_scans,
+      SUM_SELECT_FULL_JOIN AS full_joins
+    FROM performance_schema.events_statements_summary_by_digest
+    WHERE SCHEMA_NAME IS NOT NULL
+      AND DIGEST IS NOT NULL
+    ORDER BY SUM_TIMER_WAIT DESC
+    LIMIT 20
+- query_name: mysql_top_sql_by_rows
+  query: |
+    SELECT
+      DIGEST AS sql_digest,
+      SCHEMA_NAME AS schema_name,
+      COUNT_STAR AS exec_count,
+      SUM_ROWS_EXAMINED AS rows_examined,
+      SUM_ROWS_SENT AS rows_sent,
+      CASE WHEN SUM_ROWS_SENT > 0
+        THEN ROUND(SUM_ROWS_EXAMINED / SUM_ROWS_SENT, 1)
+        ELSE 0 END AS examine_to_sent_ratio,
+      SUM_TIMER_WAIT / 1000000000000 AS total_time_seconds
+    FROM performance_schema.events_statements_summary_by_digest
+    WHERE SCHEMA_NAME IS NOT NULL
+      AND DIGEST IS NOT NULL
+      AND SUM_ROWS_EXAMINED > 0
+    ORDER BY SUM_ROWS_EXAMINED DESC
+    LIMIT 20
+- query_name: mysql_innodb_memory_by_instrument
+  query: |
+    SELECT EVENT_NAME AS instrument_name,
+           CURRENT_NUMBER_OF_BYTES_USED AS current_bytes,
+           HIGH_NUMBER_OF_BYTES_USED AS high_bytes
+    FROM performance_schema.memory_summary_global_by_event_name
+    WHERE EVENT_NAME LIKE 'memory/innodb/%'
+      AND (CURRENT_NUMBER_OF_BYTES_USED > 0 OR HIGH_NUMBER_OF_BYTES_USED > 0)
+    ORDER BY CURRENT_NUMBER_OF_BYTES_USED DESC
+    LIMIT 20
+- query_name: mysql_active_transactions_by_state
+  query: |
+    SELECT
+      trx_state AS state,
+      COUNT(*) AS tx_count,
+      COALESCE(MAX(TIMESTAMPDIFF(SECOND, trx_started, NOW())), 0) AS max_age_seconds
+    FROM information_schema.innodb_trx
+    GROUP BY trx_state
+- query_name: mysql_long_running_transactions
+  query: |
+    SELECT
+      COALESCE(MAX(TIMESTAMPDIFF(SECOND, trx_started, NOW())), 0) AS max_duration_seconds,
+      COUNT(*) AS count
+    FROM information_schema.innodb_trx
+    WHERE trx_started < NOW() - INTERVAL 60 SECOND
+- query_name: mysql_stages_summary
+  query: |
+    SELECT
+      EVENT_NAME AS stage_name,
+      COUNT_STAR AS total_count,
+      SUM_TIMER_WAIT / 1000000000000 AS total_time_seconds,
+      AVG_TIMER_WAIT / 1000000000000 AS avg_time_seconds
+    FROM performance_schema.events_stages_summary_global_by_event_name
+    WHERE COUNT_STAR > 0
+    ORDER BY SUM_TIMER_WAIT DESC
+    LIMIT 20
+- query_name: mysql_current_waits
+  query: |
+    SELECT
+      SUBSTRING_INDEX(ew.EVENT_NAME, '/', 3) AS wait_category,
+      ew.EVENT_NAME AS wait_event,
+      COUNT(*) AS waiting_sessions,
+      COALESCE(ROUND(AVG(ew.TIMER_WAIT / 1000000000), 1), 0) AS avg_wait_ms
+    FROM performance_schema.events_waits_current ew
+    JOIN performance_schema.threads t ON ew.THREAD_ID = t.THREAD_ID
+    WHERE t.TYPE = 'FOREGROUND'
+      AND ew.EVENT_NAME != 'idle'
+      AND ew.END_EVENT_ID IS NULL
+      AND t.PROCESSLIST_ID IS NOT NULL
+      AND t.PROCESSLIST_ID != CONNECTION_ID()
+      AND t.PROCESSLIST_COMMAND != 'Sleep'
+    GROUP BY ew.EVENT_NAME
+    ORDER BY waiting_sessions DESC
+    LIMIT 20
+metrics:
+- metric_name: mysql_active_sessions_by_state_session_count
+  type: gauge
+  help: 해당 상태의 활성 세션 수 (AAS 근사치)
+  key_labels:
+  - wait_state
+  values:
+  - session_count
+  query: |
+    SELECT
+      COALESCE(NULLIF(PROCESSLIST_STATE, ''), 'active_unclassified') AS wait_state,
+      COUNT(*) AS session_count
+    FROM performance_schema.threads
+    WHERE TYPE = 'FOREGROUND'
+      AND PROCESSLIST_ID IS NOT NULL
+      AND PROCESSLIST_ID != CONNECTION_ID()
+      AND PROCESSLIST_COMMAND != 'Sleep'
+    GROUP BY COALESCE(NULLIF(PROCESSLIST_STATE, ''), 'active_unclassified')
+- metric_name: mysql_active_sessions_total_active_sessions
+  type: gauge
+  help: 현재 활성 세션 총 수 (Sleep 제외)
+  values:
+  - active_sessions
+  query: |
+    SELECT COUNT(*) AS active_sessions
+    FROM performance_schema.threads
+    WHERE TYPE = 'FOREGROUND'
+      AND PROCESSLIST_ID IS NOT NULL
+      AND PROCESSLIST_ID != CONNECTION_ID()
+      AND PROCESSLIST_COMMAND != 'Sleep'
+- metric_name: mysql_wait_events_total_total_count
+  type: counter
+  help: 해당 Wait Event 발생 총 횟수
+  key_labels: &id001
+  - wait_category
+  - wait_event
+  values:
+  - total_count
+  query_ref: mysql_wait_events_total
+- metric_name: mysql_wait_events_total_total_wait_seconds
+  type: counter
+  help: 해당 Wait Event 총 대기 시간 (초)
+  key_labels: *id001
+  values:
+  - total_wait_seconds
+  query_ref: mysql_wait_events_total
+- metric_name: mysql_wait_events_total_avg_wait_seconds
+  type: gauge
+  help: 해당 Wait Event 평균 대기 시간 (초)
+  key_labels: *id001
+  values:
+  - avg_wait_seconds
+  query_ref: mysql_wait_events_total
+- metric_name: mysql_wait_events_total_max_wait_seconds
+  type: gauge
+  help: 해당 Wait Event 최대 대기 시간 (초)
+  key_labels: *id001
+  values:
+  - max_wait_seconds
+  query_ref: mysql_wait_events_total
+- metric_name: mysql_wait_events_by_category_total_count
+  type: counter
+  help: 카테고리별 총 발생 횟수
+  key_labels: &id002
+  - wait_category
+  values:
+  - total_count
+  query_ref: mysql_wait_events_by_category
+- metric_name: mysql_wait_events_by_category_total_wait_seconds
+  type: counter
+  help: 카테고리별 총 대기 시간 (초)
+  key_labels: *id002
+  values:
+  - total_wait_seconds
+  query_ref: mysql_wait_events_by_category
+- metric_name: mysql_top_sql_by_time_exec_count
+  type: counter
+  help: 실행 횟수
+  key_labels: &id003
+  - sql_digest
+  - schema_name
+  values:
+  - exec_count
+  query_ref: mysql_top_sql_by_time
+- metric_name: mysql_top_sql_by_time_total_time_seconds
+  type: counter
+  help: 총 실행 시간 (초)
+  key_labels: *id003
+  values:
+  - total_time_seconds
+  query_ref: mysql_top_sql_by_time
+- metric_name: mysql_top_sql_by_time_avg_time_seconds
+  type: gauge
+  help: 평균 실행 시간 (초)
+  key_labels: *id003
+  values:
+  - avg_time_seconds
+  query_ref: mysql_top_sql_by_time
+- metric_name: mysql_top_sql_by_time_rows_examined
+  type: counter
+  help: 스캔한 총 행 수
+  key_labels: *id003
+  values:
+  - rows_examined
+  query_ref: mysql_top_sql_by_time
+- metric_name: mysql_top_sql_by_time_rows_sent
+  type: counter
+  help: 반환한 총 행 수
+  key_labels: *id003
+  values:
+  - rows_sent
+  query_ref: mysql_top_sql_by_time
+- metric_name: mysql_top_sql_by_time_tmp_tables
+  type: counter
+  help: 임시 테이블 생성 횟수
+  key_labels: *id003
+  values:
+  - tmp_tables
+  query_ref: mysql_top_sql_by_time
+- metric_name: mysql_top_sql_by_time_tmp_disk_tables
+  type: counter
+  help: 디스크 임시 테이블 생성 횟수
+  key_labels: *id003
+  values:
+  - tmp_disk_tables
+  query_ref: mysql_top_sql_by_time
+- metric_name: mysql_top_sql_by_time_full_scans
+  type: counter
+  help: 인덱스 미사용 풀 스캔 횟수
+  key_labels: *id003
+  values:
+  - full_scans
+  query_ref: mysql_top_sql_by_time
+- metric_name: mysql_top_sql_by_time_full_joins
+  type: counter
+  help: 풀 조인 횟수
+  key_labels: *id003
+  values:
+  - full_joins
+  query_ref: mysql_top_sql_by_time
+- metric_name: mysql_top_sql_by_rows_exec_count
+  type: counter
+  help: 실행 횟수
+  key_labels: &id004
+  - sql_digest
+  - schema_name
+  values:
+  - exec_count
+  query_ref: mysql_top_sql_by_rows
+- metric_name: mysql_top_sql_by_rows_rows_examined
+  type: counter
+  help: 스캔한 총 행 수
+  key_labels: *id004
+  values:
+  - rows_examined
+  query_ref: mysql_top_sql_by_rows
+- metric_name: mysql_top_sql_by_rows_rows_sent
+  type: counter
+  help: 반환한 총 행 수
+  key_labels: *id004
+  values:
+  - rows_sent
+  query_ref: mysql_top_sql_by_rows
+- metric_name: mysql_top_sql_by_rows_examine_to_sent_ratio
+  type: gauge
+  help: 스캔/반환 비율 (높을수록 비효율)
+  key_labels: *id004
+  values:
+  - examine_to_sent_ratio
+  query_ref: mysql_top_sql_by_rows
+- metric_name: mysql_top_sql_by_rows_total_time_seconds
+  type: counter
+  help: 총 실행 시간 (초)
+  key_labels: *id004
+  values:
+  - total_time_seconds
+  query_ref: mysql_top_sql_by_rows
+- metric_name: mysql_innodb_memory_breakdown_undo_history_length
+  type: gauge
+  help: Undo history length (not bytes); purge lag signal
+  values:
+  - undo_history_length
+  query: |
+    SELECT `COUNT` AS undo_history_length
+    FROM information_schema.innodb_metrics
+    WHERE NAME = 'trx_rseg_history_len'
+- metric_name: mysql_innodb_memory_by_instrument_current_bytes
+  type: gauge
+  help: Currently allocated instrumented memory (bytes)
+  key_labels: &id005
+  - instrument_name
+  values:
+  - current_bytes
+  query_ref: mysql_innodb_memory_by_instrument
+- metric_name: mysql_innodb_memory_by_instrument_high_bytes
+  type: gauge
+  help: Instrumented memory high-water mark (bytes)
+  key_labels: *id005
+  values:
+  - high_bytes
+  query_ref: mysql_innodb_memory_by_instrument
+- metric_name: mysql_active_transactions_active_transactions
+  type: gauge
+  help: 현재 실행 중인 InnoDB 트랜잭션 수
+  values:
+  - active_transactions
+  query: |
+    SELECT COUNT(*) AS active_transactions
+    FROM information_schema.innodb_trx
+    WHERE trx_state = 'RUNNING'
+- metric_name: mysql_active_transactions_by_state_tx_count
+  type: gauge
+  help: 해당 상태의 트랜잭션 수
+  key_labels: &id006
+  - state
+  values:
+  - tx_count
+  query_ref: mysql_active_transactions_by_state
+- metric_name: mysql_active_transactions_by_state_max_age_seconds
+  type: gauge
+  help: 해당 상태에서 가장 오래된 트랜잭션의 나이 (초) — LOCK WAIT 상태가 길게 지속되면 블로킹 체인 의심
+  key_labels: *id006
+  values:
+  - max_age_seconds
+  query_ref: mysql_active_transactions_by_state
+- metric_name: mysql_long_running_transactions_max_duration_seconds
+  type: gauge
+  help: 가장 오래된 Long-Running 트랜잭션 지속 시간 (초)
+  values:
+  - max_duration_seconds
+  query_ref: mysql_long_running_transactions
+- metric_name: mysql_long_running_transactions_count
+  type: gauge
+  help: 60초 이상 실행 중인 트랜잭션 수
+  values:
+  - count
+  query_ref: mysql_long_running_transactions
+- metric_name: mysql_stages_summary_total_count
+  type: counter
+  help: 해당 단계 실행 총 횟수
+  key_labels: &id007
+  - stage_name
+  values:
+  - total_count
+  query_ref: mysql_stages_summary
+- metric_name: mysql_stages_summary_total_time_seconds
+  type: counter
+  help: 해당 단계 총 소요 시간 (초)
+  key_labels: *id007
+  values:
+  - total_time_seconds
+  query_ref: mysql_stages_summary
+- metric_name: mysql_stages_summary_avg_time_seconds
+  type: gauge
+  help: 해당 단계 평균 소요 시간 (초)
+  key_labels: *id007
+  values:
+  - avg_time_seconds
+  query_ref: mysql_stages_summary
+- metric_name: mysql_current_waits_waiting_sessions
+  type: gauge
+  help: 현재 이 Wait Event를 대기 중인 세션 수
+  key_labels: &id008
+  - wait_category
+  - wait_event
+  values:
+  - waiting_sessions
+  query_ref: mysql_current_waits
+- metric_name: mysql_current_waits_avg_wait_ms
+  type: gauge
+  help: 평균 대기 시간 (밀리초)
+  key_labels: *id008
+  values:
+  - avg_wait_ms
+  query_ref: mysql_current_waits

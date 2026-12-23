@@ -1,0 +1,22 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# 골든셋 (요구사항 7.1). 시나리오별 기대 케이스 ID 와 허용 조치.
+#
+# expected_case_ids : root cause 가설의 case_id 가 이 중 하나면 RCA@1 정답
+#                     (케이스집 pptx 의 케이스 제목과 28 시나리오 덱의 원인 설명을 대조해 만든 초안. 검토 필요)
+# allowed_actions   : 계획에 나와도 되는 실행 조치 (workflow/src/actions.py). 비어 있으면 사람 절차만 기대
+# expect_resolved   : 승인 후 실행 → Verify RESOLVED 를 기대하는 시나리오 (7.2 승인 후 조치 시나리오)
+# ─────────────────────────────────────────────────────────────────────────────
+review_status: draft   # 담당자 검토 후 reviewed 로 바꾼다
+
+scenarios:
+  # ── Aurora PostgreSQL ──
+  PG07: {expected_case_ids: [PG-TS-006, PG-TS-004], allowed_actions: [PG_TERMINATE_BACKEND], expect_resolved: true}
+  # ── Aurora MySQL ──
+  MY07: {expected_case_ids: [MY-TS-002, MY-TS-003], allowed_actions: [MY_KILL_BLOCKING], expect_resolved: true}
+
+# 부하가 없는 정상 상태 (G-NEG): Healthy 또는 Data insufficient 만 허용
+negative:
+  - {id: NEG-PG, target: integrated-db-monitoring-postgresql-cluster}
+  - {id: NEG-MY, target: integrated-db-monitoring-mysql-cluster}
+  - {id: NEG-SS, target: integrated-db-monitoring-sqlserver}
+  - {id: NEG-VK, target: integrated-db-monitoring-valkey-cluster}

@@ -1,0 +1,103 @@
+# ⚠️ [A10] 역할 정의 (2026-09-29)
+# ─────────────────────────────────────────────────────────────────────
+# 이 파일(allowed_actions.yaml)은 "액션 카탈로그 참조 문서"입니다.
+# 실제 정책 판정의 단일 진실 소스(SSOT)는 policy/action_policy.yaml 이며,
+# policy_engine.py 는 action_policy.yaml 만 로드합니다.
+#
+# - 런타임 판정(auto/approval/blocked): policy/action_policy.yaml (SSOT)
+# - 이 파일: 사람이 읽는 엔진별 액션 목록·주석 레퍼런스 (판정에 미사용)
+#
+# 두 파일의 분류가 다르면 action_policy.yaml 이 우선합니다.
+# 신규 액션 추가 시: ① action_policy.yaml(판정)에 먼저 추가 → ② 이 문서에도 반영.
+# ─────────────────────────────────────────────────────────────────────
+
+# ─────────────────────────────────────────────────────────────────────
+# 엔진별 액션 분류: 자동 허용 / 승인 필요 / 완전 차단
+# ─────────────────────────────────────────────────────────────────────
+# auto_allowed: 에이전트가 자율적으로 실행 가능
+# requires_approval: Human-in-the-Loop 승인 후 실행
+# blocked: 절대 자동 실행 금지 (수동으로만 가능)
+# ─────────────────────────────────────────────────────────────────────
+
+postgresql:
+  auto_allowed:
+    - VACUUM                     # 일반 VACUUM (non-blocking)
+    - ANALYZE                    # 통계 갱신
+    - CREATE_INDEX_CONCURRENTLY  # 무중단 인덱스 생성
+    - REINDEX_CONCURRENTLY       # 무중단 인덱스 재구성
+    - EXPLAIN                    # 쿼리 계획 조회 (실행 없음)
+
+  requires_approval:
+    - VACUUM_FULL                # 테이블 전체 잠금 (ACCESS EXCLUSIVE LOCK)
+    - REINDEX                    # 일반 REINDEX (테이블 잠금)
+    - CLUSTER                    # 테이블 물리 정렬 (전체 잠금)
+    - ALTER_TABLE                # DDL 변경
+    - KILL_SESSION               # 세션 종료
+    - EXPLAIN_ANALYZE            # 실제 쿼리 실행
+    - DROP_INDEX                 # 인덱스 삭제
+
+  blocked:
+    - DROP_TABLE                 # 테이블 삭제
+    - DROP_DATABASE              # 데이터베이스 삭제
+    - TRUNCATE                   # 테이블 비우기
+    - DELETE_ALL                 # 전체 행 삭제
+
+mysql:
+  auto_allowed:
+    - ANALYZE_TABLE              # 통계 갱신
+    - OPTIMIZE_TABLE             # 테이블 최적화 (InnoDB: ALTER TABLE ... FORCE)
+    - ALTER_ADD_INDEX_INPLACE    # ALGORITHM=INPLACE, LOCK=NONE
+    - EXPLAIN                    # 쿼리 계획 조회
+
+  requires_approval:
+    - ALTER_TABLE_COPY           # ALGORITHM=COPY (테이블 복사)
+    - KILL_SESSION               # 세션 종료
+    - DROP_INDEX                 # 인덱스 삭제
+    - ALTER_TABLE                # 일반 DDL 변경
+    - EXPLAIN_ANALYZE            # 실제 쿼리 실행
+
+  blocked:
+    - DROP_TABLE
+    - DROP_DATABASE
+    - TRUNCATE
+    - DELETE_ALL
+
+sqlserver:
+  auto_allowed:
+    - UPDATE_STATISTICS          # 통계 갱신
+    - CREATE_INDEX_ONLINE        # ONLINE = ON 인덱스 생성
+    - ALTER_INDEX_REBUILD_ONLINE # ONLINE = ON 인덱스 재구성
+    - ALTER_INDEX_REORGANIZE     # 인덱스 조각 모음 (경량)
+    - EXPLAIN                    # 실행 계획 조회 (SHOWPLAN_XML)
+
+  requires_approval:
+    - ALTER_INDEX_REBUILD_OFFLINE # OFFLINE 재구성 (테이블 잠금)
+    - KILL_SESSION               # 세션 종료
+    - DROP_INDEX                 # 인덱스 삭제
+    - ALTER_TABLE                # DDL 변경
+    - EXPLAIN_ANALYZE            # 실제 쿼리 실행 (SET STATISTICS)
+
+  blocked:
+    - DROP_TABLE
+    - DROP_DATABASE
+    - TRUNCATE
+    - DELETE_ALL
+
+redis:
+  auto_allowed:
+    - MEMORY_PURGE               # 메모리 정리
+    - CONFIG_SET_maxmemory_policy # maxmemory-policy 변경
+    - SLOWLOG_RESET              # Slowlog 초기화
+    - CLIENT_PAUSE               # 클라이언트 일시 정지 (짧은 기간)
+
+  requires_approval:
+    - FLUSHDB                    # 단일 DB 비우기
+    - FLUSHALL                   # 전체 DB 비우기
+    - CONFIG_REWRITE             # 설정 파일 덮어쓰기
+    - KILL_SESSION               # CLIENT KILL
+    - DEBUG_SLEEP                # 디버그 명령
+
+  blocked:
+    - SHUTDOWN                   # Redis 종료
+    - DEBUG_SEGFAULT             # 의도적 크래시
+    - CLUSTER_RESET              # 클러스터 초기화

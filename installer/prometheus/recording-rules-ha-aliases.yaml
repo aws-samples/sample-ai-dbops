@@ -1,0 +1,543 @@
+# GENERATED FILE — do not edit by hand.
+# Source of truth: prometheus/ha/ha-metric-spec.yaml
+# Regenerate: python prometheus/ha/generate_ha_rules.py --out-dir prometheus
+# Verify:     python prometheus/ha/generate_ha_rules.py --out-dir prometheus --check
+# This file is byte-identical in the production/ and workshop/ repositories
+# and must be loaded by BOTH environments.
+#
+# Legacy recording-rule names, re-based on the dbha: canonical layer.
+# Names and MAX semantics are unchanged; only the input changed from raw per-pod
+# series to live-gated canonical series. Both namespaces are emitted in both
+# environments so dashboards and the AI agent resolve the same names everywhere:
+#   <engine>:<metric>:max   (PRODUCTION legacy namespace)
+#   db:<metric>             (Workshop legacy namespace)
+groups:
+- name: mysql_legacy_prod_aliases
+  interval: 30s
+  rules:
+  - record: mysql:connections:max
+    expr: |
+      dbha:mysql_global_status_threads_connected:max
+    labels:
+      source: recording_rule
+  - record: mysql:connection_utilization:max
+    expr: |
+      dbha:mysql_global_status_threads_connected:max / dbha:mysql_global_variables_max_connections:max * 100
+    labels:
+      source: recording_rule
+  - record: mysql:queries_per_second:max
+    expr: |
+      dbha:mysql_global_status_queries:rate5m
+    labels:
+      source: recording_rule
+  - record: mysql:threads_running:max
+    expr: |
+      dbha:mysql_global_status_threads_running:max
+    labels:
+      source: recording_rule
+  - record: mysql:slow_queries_rate:max
+    expr: |
+      dbha:mysql_global_status_slow_queries:rate5m
+    labels:
+      source: recording_rule
+  - record: mysql:innodb_buffer_pool_hit_ratio:max
+    expr: |
+      (1 - (dbha:mysql_global_status_innodb_buffer_pool_reads:rate5m
+            / dbha:mysql_global_status_innodb_buffer_pool_read_requests:rate5m)) * 100
+      and dbha:mysql_global_status_innodb_buffer_pool_read_requests:rate5m > 0
+    labels:
+      source: recording_rule
+  - record: mysql:innodb_buffer_pool_pages_data:max
+    expr: |
+      dbha:mysql_global_status_innodb_buffer_pool_pages_data:max
+    labels:
+      source: recording_rule
+  - record: mysql:innodb_row_lock_time_avg:max
+    expr: |
+      dbha:mysql_global_status_innodb_row_lock_time:rate5m
+    labels:
+      source: recording_rule
+  - record: mysql:innodb_deadlocks_rate:max
+    expr: |
+      dbha:mysql_global_status_innodb_deadlocks:rate5m
+    labels:
+      source: recording_rule
+  - record: mysql:replication_lag_seconds:max
+    expr: |
+      dbha:mysql_slave_status_seconds_behind_master:max or dbha:mysql_replica_status_seconds_behind_source:max
+    labels:
+      source: recording_rule
+- name: postgresql_legacy_prod_aliases
+  interval: 30s
+  rules:
+  - record: postgresql:connections_active:max
+    expr: |
+      dbha:pg_stat_activity_count:max{state="active"}
+    labels:
+      source: recording_rule
+  - record: postgresql:connections_total:max
+    expr: |
+      sum without(state) (dbha:pg_stat_activity_count:max)
+    labels:
+      source: recording_rule
+  - record: postgresql:transactions_per_second:max
+    expr: |
+      dbha:pg_stat_database_xact_commit:rate5m + dbha:pg_stat_database_xact_rollback:rate5m
+    labels:
+      source: recording_rule
+  - record: postgresql:cache_hit_ratio:max
+    expr: |
+      dbha:pg_stat_database_blks_hit:max
+      / clamp_min(dbha:pg_stat_database_blks_hit:max + dbha:pg_stat_database_blks_read:max, 1) * 100
+    labels:
+      source: recording_rule
+  - record: postgresql:replication_lag_seconds:max
+    expr: |
+      dbha:pg_replication_lag:max
+    labels:
+      source: recording_rule
+  - record: postgresql:tuples_inserted_rate:max
+    expr: |
+      dbha:pg_stat_database_tup_inserted:rate5m
+    labels:
+      source: recording_rule
+  - record: postgresql:tuples_updated_rate:max
+    expr: |
+      dbha:pg_stat_database_tup_updated:rate5m
+    labels:
+      source: recording_rule
+  - record: postgresql:tuples_deleted_rate:max
+    expr: |
+      dbha:pg_stat_database_tup_deleted:rate5m
+    labels:
+      source: recording_rule
+  - record: postgresql:dead_tuples:max
+    expr: |
+      dbha:pg_stat_user_tables_n_dead_tup:max
+    labels:
+      source: recording_rule
+  - record: postgresql:wal_size_bytes:max
+    expr: |
+      dbha:pg_wal_directory_size_bytes:max
+    labels:
+      source: recording_rule
+- name: sqlserver_legacy_prod_aliases
+  interval: 30s
+  rules:
+  - record: sqlserver:batch_requests_per_second:max
+    expr: |
+      dbha:mssql_batch_requests:max
+    labels:
+      source: recording_rule
+  - record: sqlserver:page_life_expectancy:max
+    expr: |
+      dbha:mssql_page_life_expectancy:max
+    labels:
+      source: recording_rule
+  - record: sqlserver:buffer_cache_hit_ratio:max
+    expr: |
+      dbha:sqlserver_rt_buffer_cache_hit_ratio_hit_ratio:max
+    labels:
+      source: recording_rule
+  - record: sqlserver:deadlocks_per_second:max
+    expr: |
+      dbha:mssql_deadlocks:max
+    labels:
+      source: recording_rule
+  - record: sqlserver:user_connections:max
+    expr: |
+      sum without(database, state) (dbha:mssql_connections:max)
+    labels:
+      source: recording_rule
+  - record: sqlserver:tempdb_space_used_mb:max
+    expr: |
+      (dbha:sqlserver_deep_tempdb_usage_total_pages:max
+       - dbha:sqlserver_deep_tempdb_usage_unallocated_pages:max) * 8 / 1024
+    labels:
+      source: recording_rule
+  - record: sqlserver:tempdb_space_used_ratio:max
+    expr: |
+      1 - dbha:sqlserver_deep_tempdb_usage_unallocated_pages:max
+          / clamp_min(dbha:sqlserver_deep_tempdb_usage_total_pages:max, 1)
+    labels:
+      source: recording_rule
+- name: redis_legacy_prod_aliases
+  interval: 30s
+  rules:
+  - record: redis:connected_clients:max
+    expr: |
+      dbha:redis_connected_clients:max
+    labels:
+      source: recording_rule
+  - record: redis:memory_used_bytes:max
+    expr: |
+      dbha:redis_memory_used_bytes:max
+    labels:
+      source: recording_rule
+  - record: redis:memory_utilization_percent:max
+    expr: |
+      dbha:redis_memory_used_bytes:max / (dbha:redis_memory_max_bytes:max > 0) * 100
+    labels:
+      source: recording_rule
+  - record: redis:hit_rate:max
+    expr: |
+      dbha:redis_keyspace_hits_total:rate5m
+      / (dbha:redis_keyspace_hits_total:rate5m + dbha:redis_keyspace_misses_total:rate5m) * 100
+    labels:
+      source: recording_rule
+  - record: redis:commands_per_second:max
+    expr: |
+      dbha:redis_commands_processed_total:rate5m
+    labels:
+      source: recording_rule
+  - record: redis:keyspace_keys:max
+    expr: |
+      dbha:redis_db_keys:max
+    labels:
+      source: recording_rule
+  - record: redis:latency_avg_usec:max
+    expr: |
+      sum without(cmd) (dbha:redis_commands_duration_seconds_total:rate5m)
+      / clamp_min(sum without(cmd) (dbha:redis_commands_total:rate5m), 1) * 1e6
+    labels:
+      source: recording_rule
+  - record: redis:evicted_keys_rate:max
+    expr: |
+      dbha:redis_evicted_keys_total:rate5m
+    labels:
+      source: recording_rule
+- name: mysql_legacy_ws_aliases
+  interval: 30s
+  rules:
+  - record: db:mysql_threads_connected
+    expr: |
+      dbha:mysql_global_status_threads_connected:max
+    labels:
+      source: recording_rule
+  - record: db:mysql_threads_running
+    expr: |
+      dbha:mysql_global_status_threads_running:max
+    labels:
+      source: recording_rule
+  - record: db:mysql_buffer_pool_bytes_used
+    expr: |
+      dbha:mysql_global_status_innodb_buffer_pool_bytes_data:max
+    labels:
+      source: recording_rule
+  - record: db:mysql_buffer_pool_bytes_total
+    expr: |
+      dbha:mysql_global_variables_innodb_buffer_pool_size:max
+    labels:
+      source: recording_rule
+  - record: db:mysql_aborted_clients
+    expr: |
+      dbha:mysql_global_status_aborted_clients:max
+    labels:
+      source: recording_rule
+  - record: db:mysql_open_tables
+    expr: |
+      dbha:mysql_global_status_open_tables:max
+    labels:
+      source: recording_rule
+  - record: db:mysql_qps
+    expr: |
+      dbha:mysql_global_status_queries:rate5m
+    labels:
+      source: recording_rule
+  - record: db:mysql_questions_rate
+    expr: |
+      dbha:mysql_global_status_questions:rate5m
+    labels:
+      source: recording_rule
+  - record: db:mysql_slow_queries_rate
+    expr: |
+      dbha:mysql_global_status_slow_queries:rate5m
+    labels:
+      source: recording_rule
+  - record: db:mysql_bytes_received_rate
+    expr: |
+      dbha:mysql_global_status_bytes_received:rate5m
+    labels:
+      source: recording_rule
+  - record: db:mysql_bytes_sent_rate
+    expr: |
+      dbha:mysql_global_status_bytes_sent:rate5m
+    labels:
+      source: recording_rule
+  - record: db:mysql_innodb_rows_read_rate
+    expr: |
+      dbha:mysql_global_status_innodb_rows_read:rate5m
+    labels:
+      source: recording_rule
+  - record: db:mysql_innodb_rows_inserted_rate
+    expr: |
+      dbha:mysql_global_status_innodb_rows_inserted:rate5m
+    labels:
+      source: recording_rule
+  - record: db:mysql_innodb_rows_updated_rate
+    expr: |
+      dbha:mysql_global_status_innodb_rows_updated:rate5m
+    labels:
+      source: recording_rule
+  - record: db:mysql_innodb_rows_deleted_rate
+    expr: |
+      dbha:mysql_global_status_innodb_rows_deleted:rate5m
+    labels:
+      source: recording_rule
+  - record: db:mysql_table_locks_waited_rate
+    expr: |
+      dbha:mysql_global_status_table_locks_waited:rate5m
+    labels:
+      source: recording_rule
+  - record: db:mysql_buffer_pool_hit_ratio
+    expr: |
+      1 - (dbha:mysql_global_status_innodb_buffer_pool_reads:rate5m
+           / (dbha:mysql_global_status_innodb_buffer_pool_read_requests:rate5m + 0.001))
+    labels:
+      source: recording_rule
+  - record: db:mysql_replication_lag
+    expr: |
+      dbha:mysql_slave_status_seconds_behind_master:max or dbha:mysql_replica_status_seconds_behind_source:max
+    labels:
+      source: recording_rule
+  - record: db:mysql_connection_utilization
+    expr: |
+      dbha:mysql_global_status_threads_connected:max / dbha:mysql_global_variables_max_connections:max
+    labels:
+      source: recording_rule
+- name: postgresql_legacy_ws_aliases
+  interval: 30s
+  rules:
+  - record: db:pg_active_connections
+    expr: |
+      dbha:pg_stat_activity_count:max{state="active"}
+    labels:
+      source: recording_rule
+  - record: db:pg_longest_query_seconds
+    expr: |
+      dbha:pg_stat_activity_max_tx_duration:max{state="active"}
+    labels:
+      source: recording_rule
+  - record: db:pg_idle_connections
+    expr: |
+      dbha:pg_stat_activity_count:max{state="idle"}
+    labels:
+      source: recording_rule
+  - record: db:pg_total_connections
+    expr: |
+      sum without(datname) (dbha:pg_stat_database_numbackends:max)
+    labels:
+      source: recording_rule
+  - record: db:pg_dead_tuples
+    expr: |
+      sum without(relname, schemaname) (dbha:pg_stat_user_tables_n_dead_tup:max)
+    labels:
+      source: recording_rule
+  - record: db:pg_database_size_bytes
+    expr: |
+      dbha:pg_database_size_bytes:max{datname!~"template.*|rdsadmin"}
+    labels:
+      source: recording_rule
+  - record: db:pg_replication_lag_seconds
+    expr: |
+      dbha:pg_replication_lag:max
+    labels:
+      source: recording_rule
+  - record: db:pg_locks_count
+    expr: |
+      sum without(mode, datname) (dbha:pg_locks_count:max)
+    labels:
+      source: recording_rule
+  - record: db:pg_tps
+    expr: |
+      sum without(datname) (dbha:pg_stat_database_xact_commit:rate5m)
+      + sum without(datname) (dbha:pg_stat_database_xact_rollback:rate5m)
+    labels:
+      source: recording_rule
+  - record: db:pg_commits_rate
+    expr: |
+      sum without(datname) (dbha:pg_stat_database_xact_commit:rate5m)
+    labels:
+      source: recording_rule
+  - record: db:pg_rollbacks_rate
+    expr: |
+      sum without(datname) (dbha:pg_stat_database_xact_rollback:rate5m)
+    labels:
+      source: recording_rule
+  - record: db:pg_blocks_read_rate
+    expr: |
+      sum without(datname) (dbha:pg_stat_database_blks_read:rate5m)
+    labels:
+      source: recording_rule
+  - record: db:pg_blocks_hit_rate
+    expr: |
+      sum without(datname) (dbha:pg_stat_database_blks_hit:rate5m)
+    labels:
+      source: recording_rule
+  - record: db:pg_tuples_fetched_rate
+    expr: |
+      sum without(datname) (dbha:pg_stat_database_tup_fetched:rate5m)
+    labels:
+      source: recording_rule
+  - record: db:pg_tuples_inserted_rate
+    expr: |
+      sum without(datname) (dbha:pg_stat_database_tup_inserted:rate5m)
+    labels:
+      source: recording_rule
+  - record: db:pg_tuples_updated_rate
+    expr: |
+      sum without(datname) (dbha:pg_stat_database_tup_updated:rate5m)
+    labels:
+      source: recording_rule
+  - record: db:pg_tuples_deleted_rate
+    expr: |
+      sum without(datname) (dbha:pg_stat_database_tup_deleted:rate5m)
+    labels:
+      source: recording_rule
+  - record: db:pg_wal_bytes_rate
+    expr: |
+      dbha:pg_stat_wal_wal_bytes:rate5m
+    labels:
+      source: recording_rule
+  - record: db:pg_cache_hit_ratio
+    expr: |
+      sum without(datname) (dbha:pg_stat_database_blks_hit:max)
+      / (sum without(datname) (dbha:pg_stat_database_blks_hit:max)
+         + sum without(datname) (dbha:pg_stat_database_blks_read:max) + 0.001)
+    labels:
+      source: recording_rule
+  - record: db:pg_connection_utilization
+    expr: |
+      sum without(datname) (dbha:pg_stat_database_numbackends:max)
+      / dbha:pg_settings_max_connections:max
+    labels:
+      source: recording_rule
+- name: sqlserver_legacy_ws_aliases
+  interval: 30s
+  rules:
+  - record: db:mssql_connections
+    expr: |
+      dbha:mssql_connections:max
+    labels:
+      source: recording_rule
+  - record: db:mssql_buffer_cache_hit_ratio
+    expr: |
+      dbha:sqlserver_rt_buffer_cache_hit_ratio_hit_ratio:max
+    labels:
+      source: recording_rule
+  - record: db:mssql_page_life_expectancy
+    expr: |
+      dbha:mssql_page_life_expectancy:max
+    labels:
+      source: recording_rule
+  - record: db:mssql_memory_grants_pending
+    expr: |
+      dbha:sqlserver_rt_memory_grants_pending_cntr_value:max
+    labels:
+      source: recording_rule
+  - record: db:mssql_database_size_bytes
+    expr: |
+      sum without(logicalname, type, filename) (dbha:mssql_database_filesize:max) * 1024
+    labels:
+      source: recording_rule
+  - record: db:mssql_batch_requests_rate
+    expr: |
+      dbha:mssql_batch_requests:max
+    labels:
+      source: recording_rule
+  - record: db:mssql_sql_compilations_rate
+    expr: |
+      dbha:sqlserver_rt_sql_compilations_sec_cntr_value:max
+    labels:
+      source: recording_rule
+  - record: db:mssql_lock_waits_rate
+    expr: |
+      dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{wait_type=~"LCK_M_.*"}
+    labels:
+      source: recording_rule
+  - record: db:mssql_deadlocks_rate
+    expr: |
+      dbha:mssql_deadlocks:max
+    labels:
+      source: recording_rule
+- name: redis_legacy_ws_aliases
+  interval: 30s
+  rules:
+  - record: db:redis_connected_clients
+    expr: |
+      dbha:redis_connected_clients:max
+    labels:
+      source: recording_rule
+  - record: db:redis_memory_used_bytes
+    expr: |
+      dbha:redis_memory_used_bytes:max
+    labels:
+      source: recording_rule
+  - record: db:redis_memory_max_bytes
+    expr: |
+      dbha:redis_memory_max_bytes:max
+    labels:
+      source: recording_rule
+  - record: db:redis_db_keys
+    expr: |
+      sum without(db) (dbha:redis_db_keys:max)
+    labels:
+      source: recording_rule
+  - record: db:redis_blocked_clients
+    expr: |
+      dbha:redis_blocked_clients:max
+    labels:
+      source: recording_rule
+  - record: db:redis_ops_per_sec
+    expr: |
+      dbha:redis_instantaneous_ops_per_sec:max
+    labels:
+      source: recording_rule
+  - record: db:redis_commands_processed_rate
+    expr: |
+      dbha:redis_commands_processed_total:rate5m
+    labels:
+      source: recording_rule
+  - record: db:redis_keyspace_hits_rate
+    expr: |
+      dbha:redis_keyspace_hits_total:rate5m
+    labels:
+      source: recording_rule
+  - record: db:redis_keyspace_misses_rate
+    expr: |
+      dbha:redis_keyspace_misses_total:rate5m
+    labels:
+      source: recording_rule
+  - record: db:redis_evicted_keys_rate
+    expr: |
+      dbha:redis_evicted_keys_total:rate5m
+    labels:
+      source: recording_rule
+  - record: db:redis_expired_keys_rate
+    expr: |
+      dbha:redis_expired_keys_total:rate5m
+    labels:
+      source: recording_rule
+  - record: db:redis_net_input_bytes_rate
+    expr: |
+      dbha:redis_net_input_bytes_total:rate5m
+    labels:
+      source: recording_rule
+  - record: db:redis_net_output_bytes_rate
+    expr: |
+      dbha:redis_net_output_bytes_total:rate5m
+    labels:
+      source: recording_rule
+  - record: db:redis_hit_ratio
+    expr: |
+      dbha:redis_keyspace_hits_total:rate5m
+      / (dbha:redis_keyspace_hits_total:rate5m
+         + dbha:redis_keyspace_misses_total:rate5m + 0.001)
+    labels:
+      source: recording_rule
+  - record: db:redis_memory_utilization
+    expr: |
+      dbha:redis_memory_used_bytes:max
+      / (dbha:redis_memory_max_bytes:max + 1)
+    labels:
+      source: recording_rule

@@ -1,0 +1,3191 @@
+{
+  "schema_version": 1,
+  "repo": "WORKSHOP",
+  "generated_by": "scripts/diagnostics-registry-sync.py (ast only, offline)",
+  "required_config": [
+    "config/db_config.yaml",
+    "config/prometheus_config.yaml",
+    "config/thresholds.yaml"
+  ],
+  "config_gaps": [],
+  "engines": {
+    "common": {
+      "description": "엔진 공통 읽기 전용 수집(CloudWatch/AMP/로그 추세)",
+      "tools": [
+        {
+          "name": "common.analyze_log_error_trend",
+          "module": "tools.log_analysis_tools",
+          "function": "analyze_log_error_trend",
+          "description": "특정 로그 그룹에서 에러 발생 추세를 시간대별로 분석합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/log_analysis_tools.py",
+          "parameters": [
+            {
+              "name": "log_group",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9_./#:-]{1,512}$",
+              "max_length": 512
+            },
+            {
+              "name": "error_pattern",
+              "type": "str",
+              "required": false,
+              "default": "ERROR",
+              "pattern": "^[A-Za-z0-9 _.:%|/-]{0,64}$",
+              "max_length": 64
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 360,
+              "min": 1,
+              "max": 1440
+            },
+            {
+              "name": "bin_minutes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 1440
+            }
+          ]
+        },
+        {
+          "name": "common.get_database_insight_metrics",
+          "module": "tools.cloudwatch_tools",
+          "function": "get_database_insight_metrics",
+          "description": "CloudWatch Database Insights에서 핵심 메트릭을 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/cloudwatch_tools.py",
+          "parameters": [
+            {
+              "name": "db_identifier",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$",
+              "max_length": 255
+            },
+            {
+              "name": "metric_group",
+              "type": "enum",
+              "enum": [
+                "db_load",
+                "cpu",
+                "connections",
+                "throughput"
+              ],
+              "required": false,
+              "default": "db_load"
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 15,
+              "min": 1,
+              "max": 1440
+            }
+          ]
+        },
+        {
+          "name": "common.get_engine_label_metrics",
+          "module": "tools.prometheus_tools",
+          "function": "get_engine_label_metrics",
+          "description": "라벨 차원이 있는 Custom 지표를 상한 있는 top-N 으로 조회합니다(읽기 전용).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": false,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/prometheus_tools.py",
+          "parameters": [
+            {
+              "name": "engine",
+              "type": "str",
+              "required": true,
+              "pattern": "^[a-z0-9-]{1,32}$",
+              "max_length": 32
+            },
+            {
+              "name": "instance",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$",
+              "max_length": 255
+            },
+            {
+              "name": "metric",
+              "type": "str",
+              "required": true,
+              "pattern": "^[a-z0-9_]{1,64}$",
+              "max_length": 64
+            },
+            {
+              "name": "top_n",
+              "type": "int",
+              "required": false,
+              "default": null,
+              "min": 1,
+              "max": 25
+            }
+          ],
+          "notes": [
+            "라벨 차원 Custom 지표를 라벨째로 돌려주는 유일한 읽기 경로다. 질의는 promql/{engine}_queries.yaml 의 label_metrics 허용목록에만 있고 호출자는 키만 고른다 — 자유 PromQL 입력 경로가 아니다.",
+            "sqlserver/oracle/mysql/postgresql/redis 및 aurora-, valkey, elasticache 별칭 지원(LABEL_ENGINE_ALIASES). elasticache_redis 별칭은 모듈 직접 호출에서만 통한다 — 레지스트리 engine 인자 패턴 ^[a-z0-9-]{1,32}$ 가 underscore 를 허용하지 않기 때문이고, manifest engine 키 패턴 ^[a-z][a-z0-9_]{0,31}$ 은 underscore 를 허용한다(실제 키 valkey_redis). label_metrics 섹션이 없는 엔진은 UNSUPPORTED_ENGINE.",
+            "direction 은 레지스트리 파라미터로 노출하지 않는다 — 엔트리 선언값을 쓴다(상한/방향을 호출자가 흔들지 못하게 한다).",
+            "top_n 은 엔트리 max_top_n 과 모듈 하드 캡(LABEL_METRIC_HARD_CAP) 중 작은 값까지만 허용하고, 벗어나면 INVALID_TOP_N 으로 거부한다.",
+            "HA 레플리카 중복은 to_canonical 로 먼저 접은 뒤 topk 하며, NaN/Inf 는 제외하고 원본 소스 시각이 엔트리 max_age_seconds 를 넘으면 값을 돌려주지 않는다.",
+            "반환 라벨은 preserve_labels + HA 신원 라벨로 제한하고 나머지는 폐기한다. 값은 길이 상한에서 절단하며 SQL 전문/자격증명 류 키는 차단한다."
+          ]
+        },
+        {
+          "name": "common.get_engine_metrics",
+          "module": "tools.prometheus_tools",
+          "function": "get_engine_metrics",
+          "description": "엔진별 핵심 Prometheus 메트릭을 일괄 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": false,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/prometheus_tools.py",
+          "parameters": [
+            {
+              "name": "engine",
+              "type": "str",
+              "required": true,
+              "pattern": "^[a-z0-9-]{1,32}$",
+              "max_length": 32
+            },
+            {
+              "name": "instance",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$",
+              "max_length": 255
+            },
+            {
+              "name": "metric_group",
+              "type": "enum",
+              "enum": [
+                "core",
+                "extended",
+                "all"
+              ],
+              "required": false,
+              "default": "core"
+            }
+          ]
+        },
+        {
+          "name": "common.get_os_metrics",
+          "module": "tools.cloudwatch_tools",
+          "function": "get_os_metrics",
+          "description": "CloudWatch AWS/RDS에서 OS 관련 메트릭을 평면 키로 조회합니다(Enhanced Monitoring 로그 아님).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/cloudwatch_tools.py",
+          "parameters": [
+            {
+              "name": "db_identifier",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$",
+              "max_length": 255
+            }
+          ]
+        },
+        {
+          "name": "common.get_top_sql",
+          "module": "tools.cloudwatch_tools",
+          "function": "get_top_sql",
+          "description": "Performance Insights에서 Top SQL을 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/cloudwatch_tools.py",
+          "parameters": [
+            {
+              "name": "db_identifier",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$",
+              "max_length": 255
+            },
+            {
+              "name": "sort_by",
+              "type": "enum",
+              "enum": [
+                "execution_time",
+                "calls",
+                "rows",
+                "shared_blks_hit"
+              ],
+              "required": false,
+              "default": "execution_time"
+            },
+            {
+              "name": "limit",
+              "type": "int",
+              "required": false,
+              "default": 10,
+              "min": 1,
+              "max": 200
+            }
+          ]
+        },
+        {
+          "name": "common.get_wait_events",
+          "module": "tools.cloudwatch_tools",
+          "function": "get_wait_events",
+          "description": "반환된 Top N Wait Event 안에서의 비율을 조회합니다(분모는 observed_top_waits_aas, 전체 DB 비율 아님).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/cloudwatch_tools.py",
+          "parameters": [
+            {
+              "name": "db_identifier",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$",
+              "max_length": 255
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 15,
+              "min": 1,
+              "max": 1440
+            }
+          ]
+        }
+      ]
+    },
+    "dynamodb": {
+      "description": "DynamoDB 읽기 전용 진단(CloudWatch/Control plane)",
+      "tools": [
+        {
+          "name": "dynamodb.get_dynamodb_account_metrics",
+          "module": "tools.dynamodb_diagnostic_tools",
+          "function": "get_dynamodb_account_metrics",
+          "description": "차원이 없는 DynamoDB 계정+리전 단위 지표를 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/dynamodb_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 1440
+            },
+            {
+              "name": "include_limits",
+              "type": "bool",
+              "required": false,
+              "default": true
+            }
+          ]
+        },
+        {
+          "name": "dynamodb.get_dynamodb_contributor_insights",
+          "module": "tools.dynamodb_diagnostic_tools",
+          "function": "get_dynamodb_contributor_insights",
+          "description": "Contributor Insights 활성 상태/모드/규칙 목록을 읽기 전용으로 확인합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/dynamodb_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "table_name",
+              "type": "str",
+              "required": true,
+              "pattern": "^[a-zA-Z0-9_.\\-]{3,255}$",
+              "max_length": 255
+            },
+            {
+              "name": "index_name",
+              "type": "str",
+              "required": false,
+              "default": null,
+              "pattern": "^[a-zA-Z0-9_.\\-]{3,255}$",
+              "max_length": 255
+            }
+          ]
+        },
+        {
+          "name": "dynamodb.get_dynamodb_gsi_metrics",
+          "module": "tools.dynamodb_diagnostic_tools",
+          "function": "get_dynamodb_gsi_metrics",
+          "description": "GSI(Global Secondary Index) 지표를 TableName+GlobalSecondaryIndexName 차원으로 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/dynamodb_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "table_name",
+              "type": "str",
+              "required": true,
+              "pattern": "^[a-zA-Z0-9_.\\-]{3,255}$",
+              "max_length": 255
+            },
+            {
+              "name": "index_name",
+              "type": "str",
+              "required": false,
+              "default": null,
+              "pattern": "^[a-zA-Z0-9_.\\-]{3,255}$",
+              "max_length": 255
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 1440
+            },
+            {
+              "name": "max_indexes",
+              "type": "int",
+              "required": false,
+              "default": 10,
+              "min": 1,
+              "max": 10
+            }
+          ]
+        },
+        {
+          "name": "dynamodb.get_dynamodb_replication_metrics",
+          "module": "tools.dynamodb_diagnostic_tools",
+          "function": "get_dynamodb_replication_metrics",
+          "description": "글로벌 테이블 복제 지표와 Kinesis 변경 데이터 캡처(위임 작업) 지표를 구분해 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/dynamodb_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "table_name",
+              "type": "str",
+              "required": true,
+              "pattern": "^[a-zA-Z0-9_.\\-]{3,255}$",
+              "max_length": 255
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 1440
+            }
+          ]
+        },
+        {
+          "name": "dynamodb.get_dynamodb_sdk_evidence",
+          "module": "tools.dynamodb_diagnostic_tools",
+          "function": "get_dynamodb_sdk_evidence",
+          "description": "Read bounded owner-deployed DynamoDB SDK evidence, never issue data API calls.",
+          "collection_mode": "opt_in",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/dynamodb_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "table_name",
+              "type": "str",
+              "required": true,
+              "pattern": "^[a-zA-Z0-9_.\\-]{3,255}$",
+              "max_length": 255
+            },
+            {
+              "name": "evidence_file",
+              "type": "str",
+              "required": true,
+              "pattern": "^(?:[A-Za-z0-9][A-Za-z0-9_-]{0,79}\\.jsonl)$",
+              "max_length": 86
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 1440
+            }
+          ],
+          "notes": [
+            "기본 비활성 opt-in: DBOPS_DDB_SDK_EVIDENCE=enabled, DBOPS_DDB_SDK_EVIDENCE_DIR, DBOPS_DDB_SDK_TABLE_ARN 3개 관리자 가드가 모두 설정되어야 동작한다.",
+            "로컬 파일 리더 전용 — DynamoDB 데이터 API 호출이나 네트워크 접근을 하지 않는다.",
+            "evidence_file 은 관리자 디렉터리 안의 .jsonl basename 만 허용하며 경로 입력이 아니다.",
+            "SDK 래퍼 계측 배포는 애플리케이션 소유자 책임이며 이 도구가 수행하지 않는다."
+          ]
+        },
+        {
+          "name": "dynamodb.get_dynamodb_stream_metrics",
+          "module": "tools.dynamodb_diagnostic_tools",
+          "function": "get_dynamodb_stream_metrics",
+          "description": "DynamoDB Streams GetRecords 지표를 Operation+StreamLabel+TableName 차원으로 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/dynamodb_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "table_name",
+              "type": "str",
+              "required": true,
+              "pattern": "^[a-zA-Z0-9_.\\-]{3,255}$",
+              "max_length": 255
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 1440
+            }
+          ]
+        },
+        {
+          "name": "dynamodb.get_dynamodb_table_metrics",
+          "module": "tools.dynamodb_diagnostic_tools",
+          "function": "get_dynamodb_table_metrics",
+          "description": "DynamoDB 테이블의 CloudWatch 지표를 공식 차원 계약대로 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/dynamodb_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "table_name",
+              "type": "str",
+              "required": true,
+              "pattern": "^[a-zA-Z0-9_.\\-]{3,255}$",
+              "max_length": 255
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 1440
+            },
+            {
+              "name": "include_table_context",
+              "type": "bool",
+              "required": false,
+              "default": true
+            },
+            {
+              "name": "include_autoscaling_config",
+              "type": "bool",
+              "required": false,
+              "default": false,
+              "opt_in": true,
+              "description": "자동 확장 구성 읽기: DescribeScalableTargets 최대 5페이지 + 대상 보유 리소스별 DescribeScalingPolicies 최대 4리소스x2페이지, 최악 상한 13회(SDK 내부 재시도 별도; 실제 수행 횟수는 autoscaling_config.api_calls 에 기록); 기본 OFF, 별도 읽기 권한 필요"
+            },
+            {
+              "name": "include_kinesis_destination",
+              "type": "bool",
+              "required": false,
+              "default": false,
+              "opt_in": true,
+              "description": "Kinesis Data Streams 연동 상태 읽기: DescribeKinesisStreamingDestination 정확히 1회(읽기 전용, 페이지네이션 없음); 기본 OFF, 별도 읽기 권한 필요"
+            }
+          ]
+        },
+        {
+          "name": "dynamodb.get_dynamodb_usage_quota_metrics",
+          "module": "tools.dynamodb_diagnostic_tools",
+          "function": "get_dynamodb_usage_quota_metrics",
+          "description": "계정 사용량/서비스 할당량 지표를 조회합니다 — 기본 비활성 opt-in(DBOPS_DDB_USAGE_METRICS=enabled).",
+          "collection_mode": "opt_in",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/dynamodb_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 1440
+            }
+          ],
+          "notes": [
+            "기본 비활성 opt-in: 함수 진입부가 DBOPS_DDB_USAGE_METRICS=enabled 가 아니면 status=disabled 로 즉시 반환한다(파라미터 가드가 아니라 환경 가드).",
+            "활성화 시 ServiceQuotas ListServiceQuotas 와 CloudWatch ListMetrics 를 추가 호출하므로 상시 실행 대상이 아니다(API 요청 과금).",
+            "공식 문서가 Usage metrics 의 네임스페이스/차원을 명시하지 않아 두 응답에서 확인되지 않으면 unknown 으로 돌려주고 0 으로 단정하지 않는다."
+          ]
+        },
+        {
+          "name": "dynamodb.get_dynamodb_vector_index_metrics",
+          "module": "tools.dynamodb_diagnostic_tools",
+          "function": "get_dynamodb_vector_index_metrics",
+          "description": "벡터 인덱스 지표를 TableName+VectorIndexName 차원으로 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/dynamodb_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "table_name",
+              "type": "str",
+              "required": true,
+              "pattern": "^[a-zA-Z0-9_.\\-]{3,255}$",
+              "max_length": 255
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 1440
+            }
+          ]
+        },
+        {
+          "name": "dynamodb.list_dynamodb_tables",
+          "module": "tools.dynamodb_diagnostic_tools",
+          "function": "list_dynamodb_tables",
+          "description": "현재 리전의 DynamoDB 테이블 목록과 DescribeTable 메타데이터를 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/dynamodb_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "max_tables",
+              "type": "int",
+              "required": false,
+              "default": 50,
+              "min": 1,
+              "max": 200
+            },
+            {
+              "name": "include_ttl",
+              "type": "bool",
+              "required": false,
+              "default": false
+            }
+          ]
+        }
+      ]
+    },
+    "mysql": {
+      "description": "Aurora/RDS MySQL 읽기 전용 상세 진단",
+      "tools": [
+        {
+          "name": "mysql.get_index_stats",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_index_stats",
+          "description": "인덱스별 카디널리티와 마지막 통계 갱신 시점을 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "schema_name",
+              "type": "str",
+              "required": false,
+              "default": null,
+              "pattern": "^[A-Za-z0-9_$]{1,64}$",
+              "max_length": 64
+            },
+            {
+              "name": "table_name",
+              "type": "str",
+              "required": false,
+              "default": null,
+              "pattern": "^[A-Za-z0-9_$]{1,64}(\\.[A-Za-z0-9_$]{1,64})?$",
+              "max_length": 129
+            }
+          ]
+        },
+        {
+          "name": "mysql.get_index_table_bloat",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_index_table_bloat",
+          "description": "InnoDB free space가 큰 테이블(bloat 의심)을 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "min_free_mb",
+              "type": "float",
+              "required": false,
+              "default": 100.0,
+              "min": 0,
+              "max": 1048576
+            }
+          ]
+        },
+        {
+          "name": "mysql.get_innodb_status_summary",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_innodb_status_summary",
+          "description": "InnoDB 상태 요약 (Buffer Pool, Row Operations, Locking, Connections).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "include_engine_details",
+              "type": "bool",
+              "required": false,
+              "default": false,
+              "opt_in": true,
+              "description": "SHOW ENGINE INNODB STATUS 추가 수집(부하/출력량 증가)"
+            }
+          ]
+        },
+        {
+          "name": "mysql.get_largest_tables",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_largest_tables",
+          "description": "데이터 + 인덱스 크기 기준 상위 테이블을 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "limit",
+              "type": "int",
+              "required": false,
+              "default": 20,
+              "min": 1,
+              "max": 200
+            }
+          ]
+        },
+        {
+          "name": "mysql.get_locking_details",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_locking_details",
+          "description": "현재 InnoDB Lock Wait 상황을 조회합니다 (MySQL 8.0+ data_locks/data_lock_waits).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": []
+        },
+        {
+          "name": "mysql.get_metadata_lock_detail",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_metadata_lock_detail",
+          "description": "Metadata Lock(MDL) 대기열의 보유자·DDL·대기자를 조회합니다 (performance_schema.metadata_locks, 읽기 전용, 최대 40건).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "object_schema",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^(?:[A-Za-z_][A-Za-z0-9_$]{0,62})?\\Z",
+              "max_length": 63
+            },
+            {
+              "name": "object_name",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^(?:[A-Za-z_][A-Za-z0-9_$]{0,62})?\\Z",
+              "max_length": 63
+            }
+          ]
+        },
+        {
+          "name": "mysql.get_mysql_account_write_snapshot",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_mysql_account_write_snapshot",
+          "description": "승인된 사건에서 계정(USER)별 누적 쓰기량 스냅샷을 1회 조회합니다(기본 비활성).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "enable_account_write_snapshot",
+              "type": "bool",
+              "required": false,
+              "default": false,
+              "opt_in": true,
+              "description": "계정(USER) 축 누적 완료 DML 수/영향 행 수 1회 조회; 기본 OFF, 미지정 시 DB 연결 없음. 누적 스냅샷이며 구간 rate/HOST/SQL 원문이 아니고 자동조치 근거가 아니다"
+            },
+            {
+              "name": "limit",
+              "type": "int",
+              "required": false,
+              "default": 10,
+              "min": 1,
+              "max": 10
+            }
+          ],
+          "notes": [
+            "승인 필수: tools.diagnostic_workflow 실행 컨텍스트를 도구 내부에서 확인한다. registry 등록과 opt-in bool 만으로 실행 불가.",
+            "기본 OFF opt-in: enable_account_write_snapshot=True 를 명시하지 않으면 DB 연결과 조회를 수행하지 않는다.",
+            "계정(USER) 축 누적 완료 DML 문장 수/영향 행 수의 1표본 스냅샷이다. 구간 rate 를 산출하지 않으며 상위 N 은 총합도 최근 구간 상위도 아니다.",
+            "HOST 와 SQL 원문/digest 를 수집하지 않는다 — 애플리케이션·배치 작업 식별이나 책임 귀속 근거가 아니다.",
+            "LIMIT 은 반환 행 수 상한이며 서버 스캔 범위 상한이 아니다(GROUP BY 는 요약 행 전체를 집계).",
+            "계정 통계 비활성/consumer OFF/instrument 비활성/server_uuid·uptime 불명/표본 혼합은 빈 결과가 아니라 사유 코드로 fail-closed 한다.",
+            "실환경 미검증; 로컬 read-only 호출 계약만 오프라인으로 검증했다."
+          ]
+        },
+        {
+          "name": "mysql.get_mysql_audit_log",
+          "module": "tools.log_analysis_tools",
+          "function": "get_mysql_audit_log",
+          "description": "Aurora/RDS MySQL 감사(Audit) 로그를 분석합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/log_analysis_tools.py",
+          "parameters": [
+            {
+              "name": "cluster_or_instance_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$",
+              "max_length": 255
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 60,
+              "min": 1,
+              "max": 1440
+            },
+            {
+              "name": "is_cluster",
+              "type": "bool",
+              "required": false,
+              "default": true
+            },
+            {
+              "name": "event_filter",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^[A-Za-z0-9 _.:%|/-]{0,64}$",
+              "max_length": 64
+            }
+          ]
+        },
+        {
+          "name": "mysql.get_mysql_autoinc_exhaustion",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_mysql_autoinc_exhaustion",
+          "description": "AUTO_INCREMENT 소진 임박 컬럼을 조회합니다 (읽기 전용).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "warn_pct",
+              "type": "float",
+              "required": false,
+              "default": 70.0,
+              "min": 0,
+              "max": 100
+            }
+          ]
+        },
+        {
+          "name": "mysql.get_mysql_error_log",
+          "module": "tools.log_analysis_tools",
+          "function": "get_mysql_error_log",
+          "description": "Aurora/RDS MySQL 에러 로그를 분석합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/log_analysis_tools.py",
+          "parameters": [
+            {
+              "name": "cluster_or_instance_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$",
+              "max_length": 255
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 60,
+              "min": 1,
+              "max": 1440
+            },
+            {
+              "name": "is_cluster",
+              "type": "bool",
+              "required": false,
+              "default": true
+            },
+            {
+              "name": "severity_filter",
+              "type": "str",
+              "required": false,
+              "default": "ERROR",
+              "pattern": "^[A-Za-z0-9 _.:%|/-]{0,64}$",
+              "max_length": 64
+            }
+          ]
+        },
+        {
+          "name": "mysql.get_mysql_instrumentation_coverage",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_mysql_instrumentation_coverage",
+          "description": "승인된 사건에서 계측·로그 설정 상태를 조회해 '0 vs 미수집'을 가릅니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "include_instrument_prefixes",
+              "type": "bool",
+              "required": false,
+              "default": true
+            }
+          ],
+          "notes": [
+            "승인 필수: tools.diagnostic_workflow 실행 컨텍스트를 도구 내부에서 확인한다. registry 등록, opt-in bool, 운영자 환경변수만으로 실행 불가.",
+            "사건·대상·인자·배포지문·만료에 결합된 1회성 진단승인 전용. 변경조치 권한 아님.",
+            "실환경 미검증; 로컬 read-only 호출 계약만 검증. 원격 AgentCore 승인 전달은 검증되지 않음."
+          ]
+        },
+        {
+          "name": "mysql.get_mysql_metadata_lock_detail",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_mysql_metadata_lock_detail",
+          "description": "MDL(메타데이터 락) 경합의 대기자/보유자 **후보** 쌍을 한 스냅샷에서 조회합니다 (읽기 전용).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "incident_id",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^[A-Za-z0-9_.:-]{0,64}$",
+              "max_length": 64
+            }
+          ]
+        },
+        {
+          "name": "mysql.get_mysql_partition_sizes",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_mysql_partition_sizes",
+          "description": "파티션별 크기와 불균형 신호를 조회합니다 (읽기 전용, 범위 지정 필수).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "schema_name",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9_$]{1,64}$",
+              "max_length": 64
+            },
+            {
+              "name": "table_name",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^[A-Za-z0-9_$]{1,64}(\\.[A-Za-z0-9_$]{1,64})?$",
+              "max_length": 129
+            }
+          ]
+        },
+        {
+          "name": "mysql.get_mysql_purge_session_evidence",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_mysql_purge_session_evidence",
+          "description": "HLL/purge 정체 사건의 '오래 열린 트랜잭션 후보'와 관측된 SQL을 조회합니다 (읽기 전용).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "incident_id",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^[A-Za-z0-9_.:-]{0,64}$",
+              "max_length": 64
+            },
+            {
+              "name": "include_statement_history",
+              "type": "bool",
+              "required": false,
+              "default": true
+            },
+            {
+              "name": "include_innodb_status",
+              "type": "bool",
+              "required": false,
+              "default": false,
+              "opt_in": true,
+              "description": "SHOW ENGINE INNODB STATUS 추가 수집(부하/출력량 증가)"
+            }
+          ]
+        },
+        {
+          "name": "mysql.get_mysql_replication_status",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_mysql_replication_status",
+          "description": "복제 적용 지연·워커 상태·GTID 요약을 수집합니다 (읽기 전용).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": []
+        },
+        {
+          "name": "mysql.get_mysql_session_activity",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_mysql_session_activity",
+          "description": "세션별 상태·실행 중 SQL·진행 중 대기를 1회 샘플로 수집합니다 (읽기 전용).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "include_waits",
+              "type": "bool",
+              "required": false,
+              "default": true
+            },
+            {
+              "name": "include_memory",
+              "type": "bool",
+              "required": false,
+              "default": false,
+              "opt_in": true,
+              "description": "세션별 메모리 집계 추가 수집(performance_schema 비용 증가)"
+            },
+            {
+              "name": "min_duration_seconds",
+              "type": "int",
+              "required": false,
+              "default": 0,
+              "min": 0,
+              "max": 86400
+            },
+            {
+              "name": "limit",
+              "type": "int",
+              "required": false,
+              "default": 50,
+              "min": 1,
+              "max": 200
+            }
+          ]
+        },
+        {
+          "name": "mysql.get_mysql_setup_actor_instrumentation",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_mysql_setup_actor_instrumentation",
+          "description": "performance_schema.setup_actors 규칙과 현재 미계측 스레드를 대조합니다 (읽기 전용).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": []
+        },
+        {
+          "name": "mysql.get_mysql_slow_query_log",
+          "module": "tools.log_analysis_tools",
+          "function": "get_mysql_slow_query_log",
+          "description": "Aurora/RDS MySQL 슬로우 쿼리 로그를 분석합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/log_analysis_tools.py",
+          "parameters": [
+            {
+              "name": "cluster_or_instance_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$",
+              "max_length": 255
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 60,
+              "min": 1,
+              "max": 1440
+            },
+            {
+              "name": "is_cluster",
+              "type": "bool",
+              "required": false,
+              "default": true
+            },
+            {
+              "name": "min_query_time_sec",
+              "type": "float",
+              "required": false,
+              "default": 1.0,
+              "min": 0,
+              "max": 3600
+            }
+          ]
+        },
+        {
+          "name": "mysql.get_mysql_statement_latency_histogram",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_mysql_statement_latency_histogram",
+          "description": "문장 지연 분포(p50/p95/p99/p99.9)를 히스토그램에서 유도합니다 (읽기 전용).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "schema_name",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^[A-Za-z0-9_$]{1,64}$",
+              "max_length": 64
+            },
+            {
+              "name": "digest",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^[0-9a-f]{1,64}$",
+              "max_length": 64
+            },
+            {
+              "name": "include_raw_buckets",
+              "type": "bool",
+              "required": false,
+              "default": false,
+              "opt_in": true,
+              "description": "누적 히스토그램 버킷과 서버 식별 근거 추가 수집; 구간 차분은 별도 검증 필요"
+            }
+          ]
+        },
+        {
+          "name": "mysql.get_mysql_table_relations",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_mysql_table_relations",
+          "description": "조치 영향 범위 판정용으로 테이블의 FK 관계와 인덱스를 조회합니다 (읽기 전용).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "schema_name",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9_$]{1,64}$",
+              "max_length": 64
+            },
+            {
+              "name": "table_name",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9_$]{1,64}(\\.[A-Za-z0-9_$]{1,64})?$",
+              "max_length": 129
+            }
+          ]
+        },
+        {
+          "name": "mysql.get_mysql_target_session_evidence",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_mysql_target_session_evidence",
+          "description": "승인된 사건에서 **지정 세션 한 건**의 트랜잭션 보유량·설정·락 쌍을 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "thread_id",
+              "type": "int",
+              "required": false,
+              "default": 0,
+              "min": 0,
+              "max": 9223372036854775807
+            },
+            {
+              "name": "processlist_id",
+              "type": "int",
+              "required": false,
+              "default": 0,
+              "min": 0,
+              "max": 9223372036854775807
+            },
+            {
+              "name": "expected_user",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^[A-Za-z0-9_$.:%-]{0,255}$",
+              "max_length": 255
+            },
+            {
+              "name": "expected_host",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^[A-Za-z0-9_$.:%-]{0,255}$",
+              "max_length": 255
+            },
+            {
+              "name": "include_lock_waits",
+              "type": "bool",
+              "required": false,
+              "default": false,
+              "opt_in": true,
+              "description": "승인된 단일 세션이 포함된 락 쌍 추가 조회; 기본 OFF"
+            }
+          ],
+          "notes": [
+            "승인 필수: tools.diagnostic_workflow 실행 컨텍스트를 도구 내부에서 확인한다. registry 등록, opt-in bool, 운영자 환경변수만으로 실행 불가.",
+            "사건·대상·인자·배포지문·만료에 결합된 1회성 진단승인 전용. 변경조치 권한 아님.",
+            "실환경 미검증; 로컬 read-only 호출 계약만 검증. 원격 AgentCore 승인 전달은 검증되지 않음."
+          ]
+        },
+        {
+          "name": "mysql.get_mysql_target_statement_evidence",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_mysql_target_statement_evidence",
+          "description": "승인된 사건에서 **알려진 digest 한 건**의 실행특성을 정밀 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "schema_name",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^(?:[A-Za-z0-9_$]{0,64}|\\(NULL\\))\\Z",
+              "max_length": 64
+            },
+            {
+              "name": "digest",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^[0-9a-f]{32,64}$",
+              "max_length": 64
+            },
+            {
+              "name": "include_histogram",
+              "type": "bool",
+              "required": false,
+              "default": false,
+              "opt_in": true,
+              "description": "승인된 단일 digest의 누적 히스토그램 추가 조회; 기본 OFF, 자동조치 근거 아님"
+            }
+          ],
+          "notes": [
+            "승인 필수: tools.diagnostic_workflow 실행 컨텍스트를 도구 내부에서 확인한다. registry 등록, opt-in bool, 운영자 환경변수만으로 실행 불가.",
+            "사건·대상·인자·배포지문·만료에 결합된 1회성 진단승인 전용. 변경조치 권한 아님.",
+            "실환경 미검증; 로컬 read-only 호출 계약만 검증. 원격 AgentCore 승인 전달은 검증되지 않음."
+          ]
+        },
+        {
+          "name": "mysql.get_redundant_indexes",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_redundant_indexes",
+          "description": "다른 인덱스에 의해 중복(shadowed)되는 인덱스를 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": []
+        },
+        {
+          "name": "mysql.get_tables_without_primary_keys",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_tables_without_primary_keys",
+          "description": "Primary Key가 없는 사용자 테이블을 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": []
+        },
+        {
+          "name": "mysql.get_top_queries",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_top_queries",
+          "description": "Performance Schema에서 가장 부하가 큰 쿼리 다이제스트를 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "sort_by",
+              "type": "enum",
+              "enum": [
+                "total_latency",
+                "avg_latency",
+                "exec_count",
+                "rows_examined"
+              ],
+              "required": false,
+              "default": "total_latency"
+            },
+            {
+              "name": "limit",
+              "type": "int",
+              "required": false,
+              "default": 10,
+              "min": 1,
+              "max": 200
+            },
+            {
+              "name": "lookback_minutes",
+              "type": "int",
+              "required": false,
+              "default": null,
+              "min": 1,
+              "max": 10080
+            }
+          ]
+        },
+        {
+          "name": "mysql.get_unused_indexes",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "get_unused_indexes",
+          "description": "서버 시작 이후 한 번도 사용되지 않은 인덱스를 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": []
+        },
+        {
+          "name": "mysql.list_mysql_instances",
+          "module": "tools.mysql_diagnostic_tools",
+          "function": "list_mysql_instances",
+          "description": "현재 리전의 Aurora MySQL 클러스터 + RDS MySQL 인스턴스를 모두 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/mysql_diagnostic_tools.py",
+          "parameters": []
+        }
+      ]
+    },
+    "oracle": {
+      "description": "RDS Oracle / Oracle Database@AWS 읽기 전용 진단",
+      "tools": [
+        {
+          "name": "oracle.get_odb_database_metrics",
+          "module": "tools.oracle_diagnostic_tools",
+          "function": "get_odb_database_metrics",
+          "description": "Oracle Database@AWS Container DB 또는 Pluggable DB의 CloudWatch 메트릭을 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/oracle_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "container_db_id",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$",
+              "max_length": 255
+            },
+            {
+              "name": "pluggable_db_id",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$",
+              "max_length": 255
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 1440
+            }
+          ]
+        },
+        {
+          "name": "oracle.get_odb_vm_cluster_metrics",
+          "module": "tools.oracle_diagnostic_tools",
+          "function": "get_odb_vm_cluster_metrics",
+          "description": "Oracle Database@AWS VM Cluster의 CloudWatch 메트릭을 조회합니다 (AWS/ODB 네임스페이스).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/oracle_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "vm_cluster_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$",
+              "max_length": 255
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 1440
+            }
+          ]
+        },
+        {
+          "name": "oracle.get_oracle_alert_log",
+          "module": "tools.log_analysis_tools",
+          "function": "get_oracle_alert_log",
+          "description": "RDS Oracle Alert 로그를 분석합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/log_analysis_tools.py",
+          "parameters": [
+            {
+              "name": "db_instance_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$",
+              "max_length": 255
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 60,
+              "min": 1,
+              "max": 1440
+            },
+            {
+              "name": "severity_filter",
+              "type": "str",
+              "required": false,
+              "default": "ORA-",
+              "pattern": "^[A-Za-z0-9 _.:%|/-]{0,64}$",
+              "max_length": 64
+            }
+          ]
+        },
+        {
+          "name": "oracle.get_oracle_cloudwatch_metrics",
+          "module": "tools.oracle_diagnostic_tools",
+          "function": "get_oracle_cloudwatch_metrics",
+          "description": "RDS Oracle의 CloudWatch 핵심 메트릭을 조회합니다 (AWS/RDS 네임스페이스).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/oracle_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "db_instance_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$",
+              "max_length": 255
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 1440
+            }
+          ]
+        },
+        {
+          "name": "oracle.get_oracle_db_load",
+          "module": "tools.oracle_diagnostic_tools",
+          "function": "get_oracle_db_load",
+          "description": "Database Insights에서 DB Load(AAS)와 Wait Events를 조회합니다 (RDS Oracle).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/oracle_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "dbi_resource_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9-]{1,128}$",
+              "max_length": 128
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 1440
+            }
+          ]
+        },
+        {
+          "name": "oracle.get_oracle_load_attribution",
+          "module": "tools.oracle_diagnostic_tools",
+          "function": "get_oracle_load_attribution",
+          "description": "DB Load(AAS)를 선택한 축으로 귀속시키고, 각 항목을 대기 이벤트로 분해합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/oracle_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "dbi_resource_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9-]{1,128}$",
+              "max_length": 128
+            },
+            {
+              "name": "group",
+              "type": "enum",
+              "enum": [
+                "db.sql",
+                "db.wait_event",
+                "db.user",
+                "db.session_type"
+              ],
+              "required": false,
+              "default": "db.wait_event"
+            },
+            {
+              "name": "partition_by_wait",
+              "type": "bool",
+              "required": false,
+              "default": true
+            },
+            {
+              "name": "limit",
+              "type": "int",
+              "required": false,
+              "default": 10,
+              "min": 1,
+              "max": 200
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 1440
+            }
+          ]
+        },
+        {
+          "name": "oracle.get_oracle_os_process_list",
+          "module": "tools.oracle_diagnostic_tools",
+          "function": "get_oracle_os_process_list",
+          "description": "Enhanced Monitoring(RDSOSMetrics) 로그에서 OS 프로세스 목록 스냅샷을 가져옵니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/oracle_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "dbi_resource_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9-]{1,128}$",
+              "max_length": 128
+            },
+            {
+              "name": "top_n",
+              "type": "int",
+              "required": false,
+              "default": 10,
+              "min": 1,
+              "max": 50
+            }
+          ]
+        },
+        {
+          "name": "oracle.get_oracle_pi_capability",
+          "module": "tools.oracle_diagnostic_tools",
+          "function": "get_oracle_pi_capability",
+          "description": "해당 인스턴스에서 Database Insights(PI)로 실제 조회 가능한 메트릭/차원을 확인합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/oracle_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "dbi_resource_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9-]{1,128}$",
+              "max_length": 128
+            }
+          ]
+        },
+        {
+          "name": "oracle.get_oracle_session_evidence",
+          "module": "tools.oracle_readonly_evidence",
+          "function": "get_oracle_session_evidence",
+          "description": "Oracle 사건 시점의 세션 근거를 결속된 대상(로컬 인스턴스)에서 1회 수집합니다(읽기 전용).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/oracle_readonly_evidence.py",
+          "parameters": [
+            {
+              "name": "limit",
+              "type": "int",
+              "required": false,
+              "default": 20,
+              "min": 1,
+              "max": 100
+            },
+            {
+              "name": "include_process_memory",
+              "type": "bool",
+              "required": false,
+              "default": false,
+              "opt_in": true,
+              "description": "운영자 환경설정과 호출 승인이 모두 필요한 프로세스 PGA 상세 조회",
+              "capability_env": "AIOPS_ORACLE_PROCESS_MEMORY_ENABLED"
+            }
+          ]
+        },
+        {
+          "name": "oracle.get_oracle_sql_full_text",
+          "module": "tools.oracle_diagnostic_tools",
+          "function": "get_oracle_sql_full_text",
+          "description": "Database Insights 에서 특정 sql_id 의 SQL 전문을 조회합니다 (마스킹 후 반환).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/oracle_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "dbi_resource_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9-]{1,128}$",
+              "max_length": 128
+            },
+            {
+              "name": "sql_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[0-9a-zA-Z]{1,64}$",
+              "max_length": 64
+            }
+          ]
+        },
+        {
+          "name": "oracle.get_oracle_storage_evidence",
+          "module": "tools.oracle_readonly_evidence",
+          "function": "get_oracle_storage_evidence",
+          "description": "Oracle 스토리지 근거(테이블스페이스 할당/temp/FRA/undo)를 1회 수집합니다(읽기 전용).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/oracle_readonly_evidence.py",
+          "parameters": [
+            {
+              "name": "limit",
+              "type": "int",
+              "required": false,
+              "default": 20,
+              "min": 1,
+              "max": 100
+            }
+          ]
+        },
+        {
+          "name": "oracle.get_oracle_top_sql",
+          "module": "tools.oracle_diagnostic_tools",
+          "function": "get_oracle_top_sql",
+          "description": "Database Insights에서 Top SQL을 조회합니다 (RDS Oracle).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/oracle_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "dbi_resource_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9-]{1,128}$",
+              "max_length": 128
+            },
+            {
+              "name": "limit",
+              "type": "int",
+              "required": false,
+              "default": 10,
+              "min": 1,
+              "max": 200
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 1440
+            }
+          ]
+        },
+        {
+          "name": "oracle.get_oracle_wait_events",
+          "module": "tools.oracle_diagnostic_tools",
+          "function": "get_oracle_wait_events",
+          "description": "Database Insights에서 Oracle Wait Event 상세를 조회합니다 (RDS Oracle).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/oracle_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "dbi_resource_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9-]{1,128}$",
+              "max_length": 128
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 1440
+            }
+          ]
+        },
+        {
+          "name": "oracle.list_all_oracle_instances",
+          "module": "tools.oracle_diagnostic_tools",
+          "function": "list_all_oracle_instances",
+          "description": "RDS Oracle + ODB 모두를 한번에 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/oracle_diagnostic_tools.py",
+          "parameters": []
+        },
+        {
+          "name": "oracle.list_odb_instances",
+          "module": "tools.oracle_diagnostic_tools",
+          "function": "list_odb_instances",
+          "description": "현재 리전의 Oracle Database@AWS (ODB) 인스턴스 목록을 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/oracle_diagnostic_tools.py",
+          "parameters": []
+        },
+        {
+          "name": "oracle.list_rds_oracle_instances",
+          "module": "tools.oracle_diagnostic_tools",
+          "function": "list_rds_oracle_instances",
+          "description": "현재 리전의 RDS Oracle 인스턴스 목록을 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/oracle_diagnostic_tools.py",
+          "parameters": []
+        }
+      ]
+    },
+    "postgresql": {
+      "description": "Aurora/RDS PostgreSQL 읽기 전용 상세 진단",
+      "tools": [
+        {
+          "name": "postgresql.get_autovacuum_status",
+          "module": "tools.db_diagnostic_tools",
+          "function": "get_autovacuum_status",
+          "description": "Autovacuum 워커 상태와 백로그를 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/db_diagnostic_tools.py",
+          "parameters": []
+        },
+        {
+          "name": "postgresql.get_index_bloat",
+          "module": "tools.db_diagnostic_tools",
+          "function": "get_index_bloat",
+          "description": "카탈로그 후보를 나열한다. 물리 B-tree leaf 밀도는 명시적·제한적 opt-in 에서만 읽는다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/db_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "min_bloat_pct",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 0,
+              "max": 100
+            },
+            {
+              "name": "physical_scan",
+              "type": "bool",
+              "required": false,
+              "default": false,
+              "opt_in": true,
+              "description": "운영자 환경설정과 호출 승인이 모두 필요한 단일 B-tree 물리 밀도 조회",
+              "capability_env": "AIOPS_PG_INDEX_PHYSICAL_SCAN_ENABLED"
+            },
+            {
+              "name": "target_index_oid",
+              "type": "int",
+              "required": false,
+              "default": 0,
+              "min": 0,
+              "max": 4294967295
+            },
+            {
+              "name": "max_index_bytes",
+              "type": "int",
+              "required": false,
+              "default": 67108864,
+              "min": 1,
+              "max": 268435456
+            },
+            {
+              "name": "duration_ms",
+              "type": "int",
+              "required": false,
+              "default": 2000,
+              "min": 1,
+              "max": 5000
+            },
+            {
+              "name": "lock_timeout_ms",
+              "type": "int",
+              "required": false,
+              "default": 250,
+              "min": 1,
+              "max": 1000
+            }
+          ]
+        },
+        {
+          "name": "postgresql.get_locks",
+          "module": "tools.db_diagnostic_tools",
+          "function": "get_locks",
+          "description": "현재 Lock 현황과 Blocking Chain을 조회합니다 (읽기 전용, statement_timeout 30s·SQL 200자 절단 적용; 행 수 상한 없음).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/db_diagnostic_tools.py",
+          "parameters": []
+        },
+        {
+          "name": "postgresql.get_pg_generic_plan_evidence",
+          "module": "tools.db_diagnostic_tools",
+          "function": "get_pg_generic_plan_evidence",
+          "description": "Top SQL 의 실행계획을 '실행 없이' 캡처합니다 (EXPLAIN GENERIC_PLAN, PG16+, 읽기 전용).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/db_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "queryid",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^-?[0-9]{1,20}$",
+              "max_length": 20
+            },
+            {
+              "name": "dbid",
+              "type": "int",
+              "required": false,
+              "default": 0,
+              "min": 0,
+              "max": 4294967295
+            },
+            {
+              "name": "userid",
+              "type": "int",
+              "required": false,
+              "default": 0,
+              "min": 0,
+              "max": 4294967295
+            },
+            {
+              "name": "toplevel",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "\\A(?:true|false)?\\Z",
+              "max_length": 5
+            }
+          ]
+        },
+        {
+          "name": "postgresql.get_pg_relation_catalog_evidence",
+          "module": "tools.db_diagnostic_tools",
+          "function": "get_pg_relation_catalog_evidence",
+          "description": "Read bounded vacuum/index/sequence catalog facts for one current-database relation OID.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/db_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "target_relation_oid",
+              "type": "int",
+              "required": true,
+              "min": 1,
+              "max": 4294967295
+            }
+          ]
+        },
+        {
+          "name": "postgresql.get_pg_stat_activity",
+          "module": "tools.db_diagnostic_tools",
+          "function": "get_pg_stat_activity",
+          "description": "현재 실행 중인 쿼리와 세션 상태를 조회합니다 (읽기 전용, statement_timeout 30s·SQL 300자 절단 적용; 행 수 상한 없음).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/db_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "include_background",
+              "type": "bool",
+              "required": false,
+              "default": false
+            }
+          ]
+        },
+        {
+          "name": "postgresql.get_pg_stat_statements",
+          "module": "tools.db_diagnostic_tools",
+          "function": "get_pg_stat_statements",
+          "description": "pg_stat_statements에서 SQL 통계를 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/db_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "sort_by",
+              "type": "enum",
+              "enum": [
+                "total_exec_time",
+                "calls",
+                "mean_exec_time",
+                "rows"
+              ],
+              "required": false,
+              "default": "total_exec_time"
+            },
+            {
+              "name": "limit",
+              "type": "int",
+              "required": false,
+              "default": 10,
+              "min": 1,
+              "max": 200
+            }
+          ]
+        },
+        {
+          "name": "postgresql.get_pg_target_lock_graph",
+          "module": "tools.postgresql_target_diagnostics",
+          "function": "get_pg_target_lock_graph",
+          "description": "승인된 세션 1건(pid@backend_start)의 blocking/lock 그래프를 조회합니다 (읽기 전용).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/postgresql_target_diagnostics.py",
+          "parameters": [
+            {
+              "name": "target_pid",
+              "type": "int",
+              "required": false,
+              "default": 0,
+              "min": 0,
+              "max": 2147483647
+            },
+            {
+              "name": "target_backend_start",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^[0-9TtZz:+. -]{0,64}$",
+              "max_length": 64
+            },
+            {
+              "name": "max_depth",
+              "type": "int",
+              "required": false,
+              "default": 8,
+              "min": 1,
+              "max": 16
+            }
+          ],
+          "notes": [
+            "승인 필수: tools.diagnostic_workflow 실행 컨텍스트를 도구 내부에서 확인한다. registry 등록, opt-in bool, 운영자 환경변수만으로 실행 불가.",
+            "사건·대상·인자·배포지문·만료에 결합된 1회성 진단승인 전용. 변경조치 권한 아님.",
+            "실환경 미검증; 로컬 read-only 호출 계약만 검증. 원격 AgentCore 승인 전달은 검증되지 않음."
+          ]
+        },
+        {
+          "name": "postgresql.get_pg_target_object_metadata",
+          "module": "tools.postgresql_target_diagnostics",
+          "function": "get_pg_target_object_metadata",
+          "description": "승인된 객체 1건(또는 인덱스 2건)의 카탈로그 메타데이터만 조회합니다 (사용자 행 스캔 없음).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/postgresql_target_diagnostics.py",
+          "parameters": [
+            {
+              "name": "aspect",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^(extended_statistics|fk_support|index_equivalence)$",
+              "max_length": 24
+            },
+            {
+              "name": "target_relation_oid",
+              "type": "int",
+              "required": false,
+              "default": 0,
+              "min": 0,
+              "max": 4294967295
+            },
+            {
+              "name": "target_constraint_oid",
+              "type": "int",
+              "required": false,
+              "default": 0,
+              "min": 0,
+              "max": 4294967295
+            },
+            {
+              "name": "index_oid_a",
+              "type": "int",
+              "required": false,
+              "default": 0,
+              "min": 0,
+              "max": 4294967295
+            },
+            {
+              "name": "index_oid_b",
+              "type": "int",
+              "required": false,
+              "default": 0,
+              "min": 0,
+              "max": 4294967295
+            }
+          ],
+          "notes": [
+            "승인 필수: tools.diagnostic_workflow 실행 컨텍스트를 도구 내부에서 확인한다. registry 등록, opt-in bool, 운영자 환경변수만으로 실행 불가.",
+            "사건·대상·인자·배포지문·만료에 결합된 1회성 진단승인 전용. 변경조치 권한 아님.",
+            "실환경 미검증; 로컬 read-only 호출 계약만 검증. 원격 AgentCore 승인 전달은 검증되지 않음."
+          ]
+        },
+        {
+          "name": "postgresql.get_pg_target_statement_stats",
+          "module": "tools.postgresql_target_diagnostics",
+          "function": "get_pg_target_statement_stats",
+          "description": "승인된 statement 1건(정확 복합 identity)의 pg_stat_statements 통계를 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/postgresql_target_diagnostics.py",
+          "parameters": [
+            {
+              "name": "queryid",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^-?[0-9]{1,20}$",
+              "max_length": 21
+            },
+            {
+              "name": "dbid",
+              "type": "int",
+              "required": false,
+              "default": 0,
+              "min": 0,
+              "max": 4294967295
+            },
+            {
+              "name": "userid",
+              "type": "int",
+              "required": false,
+              "default": 0,
+              "min": 0,
+              "max": 4294967295
+            },
+            {
+              "name": "toplevel",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^(?:true|false)?$",
+              "max_length": 5
+            }
+          ],
+          "notes": [
+            "승인 필수: tools.diagnostic_workflow 실행 컨텍스트를 도구 내부에서 확인한다. registry 등록, opt-in bool, 운영자 환경변수만으로 실행 불가.",
+            "사건·대상·인자·배포지문·만료에 결합된 1회성 진단승인 전용. 변경조치 권한 아님.",
+            "실환경 미검증; 로컬 read-only 호출 계약만 검증. 원격 AgentCore 승인 전달은 검증되지 않음."
+          ]
+        },
+        {
+          "name": "postgresql.get_pg_unused_indexes",
+          "module": "tools.db_diagnostic_tools",
+          "function": "get_pg_unused_indexes",
+          "description": "PostgreSQL 미사용 인덱스를 식별합니다 (get_unused_indexes 와 같은 조회의 PostgreSQL 전용 이름).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/db_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "min_age_days",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 0,
+              "max": 3650
+            }
+          ]
+        },
+        {
+          "name": "postgresql.get_pg_vacuum_horizon_sessions",
+          "module": "tools.db_diagnostic_tools",
+          "function": "get_pg_vacuum_horizon_sessions",
+          "description": "VACUUM horizon(정리 가능 범위)을 붙잡는 '후보' 세션과 비세션 보유자를 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/db_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "run_native_diag",
+              "type": "bool",
+              "required": false,
+              "default": false,
+              "opt_in": true,
+              "description": "추가 네이티브 진단 쿼리 실행(부하 증가)"
+            }
+          ]
+        },
+        {
+          "name": "postgresql.get_postgresql_error_log",
+          "module": "tools.log_analysis_tools",
+          "function": "get_postgresql_error_log",
+          "description": "Aurora/RDS PostgreSQL 에러 로그를 분석합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/log_analysis_tools.py",
+          "parameters": [
+            {
+              "name": "cluster_or_instance_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$",
+              "max_length": 255
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 60,
+              "min": 1,
+              "max": 1440
+            },
+            {
+              "name": "is_cluster",
+              "type": "bool",
+              "required": false,
+              "default": true
+            },
+            {
+              "name": "severity",
+              "type": "str",
+              "required": false,
+              "default": "ERROR",
+              "pattern": "^[A-Za-z0-9 _.:%|/-]{0,64}$",
+              "max_length": 64
+            }
+          ]
+        },
+        {
+          "name": "postgresql.get_postgresql_lock_log",
+          "module": "tools.log_analysis_tools",
+          "function": "get_postgresql_lock_log",
+          "description": "Aurora/RDS PostgreSQL Lock 대기 로그를 분석합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/log_analysis_tools.py",
+          "parameters": [
+            {
+              "name": "cluster_or_instance_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$",
+              "max_length": 255
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 60,
+              "min": 1,
+              "max": 1440
+            },
+            {
+              "name": "is_cluster",
+              "type": "bool",
+              "required": false,
+              "default": true
+            }
+          ]
+        },
+        {
+          "name": "postgresql.get_postgresql_slow_query_log",
+          "module": "tools.log_analysis_tools",
+          "function": "get_postgresql_slow_query_log",
+          "description": "Aurora/RDS PostgreSQL 슬로우 쿼리 로그를 분석합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/log_analysis_tools.py",
+          "parameters": [
+            {
+              "name": "cluster_or_instance_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$",
+              "max_length": 255
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 60,
+              "min": 1,
+              "max": 1440
+            },
+            {
+              "name": "is_cluster",
+              "type": "bool",
+              "required": false,
+              "default": true
+            }
+          ]
+        },
+        {
+          "name": "postgresql.get_relation_statistics",
+          "module": "tools.db_diagnostic_tools",
+          "function": "get_relation_statistics",
+          "description": "특정 테이블의 상세 통계를 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/db_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "table_name",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9_$]{1,64}(\\.[A-Za-z0-9_$]{1,64})?$",
+              "max_length": 129
+            }
+          ]
+        },
+        {
+          "name": "postgresql.get_replication_status",
+          "module": "tools.db_diagnostic_tools",
+          "function": "get_replication_status",
+          "description": "Replication 상태 (Replica lag 등)를 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/db_diagnostic_tools.py",
+          "parameters": []
+        },
+        {
+          "name": "postgresql.get_table_bloat",
+          "module": "tools.db_diagnostic_tools",
+          "function": "get_table_bloat",
+          "description": "테이블 bloat(팽창) 분석을 수행합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/db_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "min_bloat_pct",
+              "type": "int",
+              "required": false,
+              "default": 20,
+              "min": 0,
+              "max": 100
+            }
+          ]
+        },
+        {
+          "name": "postgresql.get_transaction_id_age",
+          "module": "tools.db_diagnostic_tools",
+          "function": "get_transaction_id_age",
+          "description": "Transaction ID 나이를 확인합니다 (Wraparound 위험도).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/db_diagnostic_tools.py",
+          "parameters": []
+        },
+        {
+          "name": "postgresql.get_unused_indexes",
+          "module": "tools.db_diagnostic_tools",
+          "function": "get_unused_indexes",
+          "description": "사용되지 않는 인덱스를 식별합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/db_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "min_age_days",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 0,
+              "max": 3650
+            }
+          ]
+        },
+        {
+          "name": "postgresql.get_wal_status",
+          "module": "tools.db_diagnostic_tools",
+          "function": "get_wal_status",
+          "description": "WAL (Write-Ahead Log) 상태를 조회합니다. 측정되지 않은 항목은 0 이 아니라 None 과 사유 코드로 공시합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/db_diagnostic_tools.py",
+          "parameters": []
+        }
+      ]
+    },
+    "sqlserver": {
+      "description": "RDS SQL Server 읽기 전용 진단(CloudWatch/Performance Insights)",
+      "tools": [
+        {
+          "name": "sqlserver.get_sqlserver_cloudwatch_metrics",
+          "module": "tools.sqlserver_diagnostic_tools",
+          "function": "get_sqlserver_cloudwatch_metrics",
+          "description": "RDS SQL Server의 CloudWatch 핵심 메트릭을 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/sqlserver_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "db_instance_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$",
+              "max_length": 255
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 1440
+            }
+          ]
+        },
+        {
+          "name": "sqlserver.get_sqlserver_db_load",
+          "module": "tools.sqlserver_diagnostic_tools",
+          "function": "get_sqlserver_db_load",
+          "description": "Database Insights(Performance Insights)에서 DB Load(AAS)와 Wait Events를 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/sqlserver_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "dbi_resource_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9-]{1,128}$",
+              "max_length": 128
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 1440
+            }
+          ]
+        },
+        {
+          "name": "sqlserver.get_sqlserver_error_log",
+          "module": "tools.log_analysis_tools",
+          "function": "get_sqlserver_error_log",
+          "description": "RDS SQL Server 에러 로그를 분석합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/log_analysis_tools.py",
+          "parameters": [
+            {
+              "name": "db_instance_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$",
+              "max_length": 255
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 60,
+              "min": 1,
+              "max": 1440
+            },
+            {
+              "name": "severity_filter",
+              "type": "str",
+              "required": false,
+              "default": "Error",
+              "pattern": "^[A-Za-z0-9 _.:%|/-]{0,64}$",
+              "max_length": 64
+            }
+          ]
+        },
+        {
+          "name": "sqlserver.get_sqlserver_session_evidence",
+          "module": "tools.sqlserver_readonly_evidence",
+          "function": "get_sqlserver_session_evidence",
+          "description": "SQL Server 사건 시점의 세션/요청 근거를 결속된 대상에서 1회 수집합니다(읽기 전용).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/sqlserver_readonly_evidence.py",
+          "parameters": [
+            {
+              "name": "limit",
+              "type": "int",
+              "required": false,
+              "default": 20,
+              "min": 1,
+              "max": 100
+            }
+          ]
+        },
+        {
+          "name": "sqlserver.get_sqlserver_tempdb_evidence",
+          "module": "tools.sqlserver_readonly_evidence",
+          "function": "get_sqlserver_tempdb_evidence",
+          "description": "SQL Server tempdb 사용 근거를 결속된 대상에서 1회 수집합니다(읽기 전용).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/sqlserver_readonly_evidence.py",
+          "parameters": [
+            {
+              "name": "limit",
+              "type": "int",
+              "required": false,
+              "default": 20,
+              "min": 1,
+              "max": 100
+            }
+          ]
+        },
+        {
+          "name": "sqlserver.get_sqlserver_top_sql",
+          "module": "tools.sqlserver_diagnostic_tools",
+          "function": "get_sqlserver_top_sql",
+          "description": "Database Insights에서 Top SQL (가장 부하가 큰 쿼리)을 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/sqlserver_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "dbi_resource_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9-]{1,128}$",
+              "max_length": 128
+            },
+            {
+              "name": "limit",
+              "type": "int",
+              "required": false,
+              "default": 10,
+              "min": 1,
+              "max": 200
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 1440
+            }
+          ]
+        },
+        {
+          "name": "sqlserver.get_sqlserver_wait_events",
+          "module": "tools.sqlserver_diagnostic_tools",
+          "function": "get_sqlserver_wait_events",
+          "description": "Database Insights에서 SQL Server Wait Event 상세를 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/sqlserver_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "dbi_resource_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9-]{1,128}$",
+              "max_length": 128
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 1440
+            }
+          ]
+        },
+        {
+          "name": "sqlserver.get_sqlserver_wait_evidence",
+          "module": "tools.sqlserver_readonly_evidence",
+          "function": "get_sqlserver_wait_evidence",
+          "description": "SQL Server 대기(wait) 근거를 결속된 대상에서 1회 수집합니다(읽기 전용).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/sqlserver_readonly_evidence.py",
+          "parameters": [
+            {
+              "name": "limit",
+              "type": "int",
+              "required": false,
+              "default": 20,
+              "min": 1,
+              "max": 100
+            }
+          ]
+        },
+        {
+          "name": "sqlserver.list_rds_sqlserver_instances",
+          "module": "tools.sqlserver_diagnostic_tools",
+          "function": "list_rds_sqlserver_instances",
+          "description": "현재 리전의 RDS SQL Server 인스턴스 목록을 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/sqlserver_diagnostic_tools.py",
+          "parameters": []
+        }
+      ]
+    },
+    "valkey_redis": {
+      "description": "ElastiCache(Valkey/Redis) 읽기 전용 진단",
+      "tools": [
+        {
+          "name": "valkey_redis.get_elasticache_cloudwatch_metrics",
+          "module": "tools.elasticache_diagnostic_tools",
+          "function": "get_elasticache_cloudwatch_metrics",
+          "description": "ElastiCache의 CloudWatch 메트릭을 조회합니다 (GetMetricData 일괄 조회).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/elasticache_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "cache_cluster_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z][A-Za-z0-9\\-]{0,49}$",
+              "max_length": 50
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 1440
+            },
+            {
+              "name": "metric_groups",
+              "type": "str",
+              "required": false,
+              "default": "core",
+              "pattern": "^[a-z_]{1,24}(,[a-z_]{1,24}){0,9}$",
+              "max_length": 255
+            }
+          ]
+        },
+        {
+          "name": "valkey_redis.get_elasticache_engine_log",
+          "module": "tools.log_analysis_tools",
+          "function": "get_elasticache_engine_log",
+          "description": "ElastiCache Valkey/Redis 엔진 로그를 분석합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/log_analysis_tools.py",
+          "parameters": [
+            {
+              "name": "replication_group_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$",
+              "max_length": 255
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 60,
+              "min": 1,
+              "max": 1440
+            },
+            {
+              "name": "severity_filter",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^[A-Za-z0-9 _.:%|/-]{0,64}$",
+              "max_length": 64
+            }
+          ]
+        },
+        {
+          "name": "valkey_redis.get_elasticache_metric_catalog",
+          "module": "tools.elasticache_diagnostic_tools",
+          "function": "get_elasticache_metric_catalog",
+          "description": "조회 가능한 ElastiCache CloudWatch 메트릭 그룹 카탈로그를 반환합니다(AWS 미호출).",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/elasticache_diagnostic_tools.py",
+          "parameters": []
+        },
+        {
+          "name": "valkey_redis.get_elasticache_node_metrics",
+          "module": "tools.elasticache_diagnostic_tools",
+          "function": "get_elasticache_node_metrics",
+          "description": "ElastiCache Replication Group의 노드별 메트릭을 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/elasticache_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "replication_group_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z][A-Za-z0-9\\-]{0,49}$",
+              "max_length": 50
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 1440
+            },
+            {
+              "name": "metric_groups",
+              "type": "str",
+              "required": false,
+              "default": "node_core",
+              "pattern": "^[a-z_]{1,24}(,[a-z_]{1,24}){0,9}$",
+              "max_length": 255
+            },
+            {
+              "name": "max_nodes",
+              "type": "int",
+              "required": false,
+              "default": 30,
+              "min": 1,
+              "max": 30
+            }
+          ]
+        },
+        {
+          "name": "valkey_redis.get_elasticache_slow_log",
+          "module": "tools.log_analysis_tools",
+          "function": "get_elasticache_slow_log",
+          "description": "ElastiCache Valkey/Redis 슬로우 로그를 분석합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/log_analysis_tools.py",
+          "parameters": [
+            {
+              "name": "replication_group_id",
+              "type": "str",
+              "required": true,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$",
+              "max_length": 255
+            },
+            {
+              "name": "period_minutes",
+              "type": "int",
+              "required": false,
+              "default": 60,
+              "min": 1,
+              "max": 1440
+            }
+          ]
+        },
+        {
+          "name": "valkey_redis.get_redis_client_evidence",
+          "module": "tools.redis_readonly_evidence",
+          "function": "get_redis_client_evidence",
+          "description": "(옵트인) CLIENT LIST 기반 클라이언트 점유 증거를 제한적으로 수집합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/redis_readonly_evidence.py",
+          "parameters": [
+            {
+              "name": "allow_client_list",
+              "type": "bool",
+              "required": false,
+              "default": false,
+              "opt_in": true,
+              "description": "CLIENT LIST(서버측 O(N), 상한 없음) 실행 — 기본 OFF"
+            }
+          ]
+        },
+        {
+          "name": "valkey_redis.get_redis_runtime_evidence",
+          "module": "tools.redis_readonly_evidence",
+          "function": "get_redis_runtime_evidence",
+          "description": "Valkey/Redis 노드의 읽기전용 런타임 증거(INFO 5섹션 + ROLE)를 수집합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/redis_readonly_evidence.py",
+          "parameters": []
+        },
+        {
+          "name": "valkey_redis.list_elasticache_clusters",
+          "module": "tools.elasticache_diagnostic_tools",
+          "function": "list_elasticache_clusters",
+          "description": "현재 리전의 ElastiCache 클러스터(Valkey/Redis) 목록을 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/elasticache_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "include_standalone",
+              "type": "bool",
+              "required": false,
+              "default": true
+            },
+            {
+              "name": "include_serverless",
+              "type": "bool",
+              "required": false,
+              "default": true
+            }
+          ]
+        },
+        {
+          "name": "valkey_redis.list_elasticache_published_metrics",
+          "module": "tools.elasticache_diagnostic_tools",
+          "function": "list_elasticache_published_metrics",
+          "description": "ListMetrics 로 실제 발행 중인 ElastiCache 메트릭과 차원 조합을 조회합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": false,
+          "credential": "none",
+          "source": "ai-agent/tools/elasticache_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "cache_cluster_id",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^[A-Za-z][A-Za-z0-9\\-]{0,49}$",
+              "max_length": 50
+            },
+            {
+              "name": "max_metrics",
+              "type": "int",
+              "required": false,
+              "default": 300,
+              "min": 1,
+              "max": 1000
+            }
+          ]
+        }
+      ]
+    },
+    "workshop": {
+      "description": "Workshop 시나리오 전용 읽기 전용 진단(Workshop 저장소에만 존재)",
+      "tools": [
+        {
+          "name": "workshop.diagnose_workshop_case",
+          "module": "tools.workshop_diagnostic_tools",
+          "function": "diagnose_workshop_case",
+          "description": "워크샵 추가 케이스(11~14)를 읽기 전용으로 진단합니다.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/workshop_diagnostic_tools.py",
+          "parameters": [
+            {
+              "name": "engine",
+              "type": "str",
+              "required": true,
+              "pattern": "^[a-z0-9-]{1,32}$",
+              "max_length": 32
+            },
+            {
+              "name": "case_id",
+              "type": "int",
+              "required": true,
+              "min": 1,
+              "max": 100
+            },
+            {
+              "name": "schema",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^[A-Za-z0-9_$]{1,64}$",
+              "max_length": 64
+            },
+            {
+              "name": "table",
+              "type": "str",
+              "required": false,
+              "default": "",
+              "pattern": "^[A-Za-z0-9_$]{1,64}$",
+              "max_length": 64
+            },
+            {
+              "name": "include_physical_scan",
+              "type": "bool",
+              "required": false,
+              "default": false,
+              "opt_in": true,
+              "description": "물리 스캔 계열 쿼리(테이블/인덱스 전수 접근 가능)"
+            }
+          ]
+        },
+        {
+          "name": "workshop.list_workshop_diagnostic_cases",
+          "module": "tools.workshop_diagnostic_tools",
+          "function": "list_workshop_diagnostic_cases",
+          "description": "워크샵 추가 케이스(11~14) 진단 카탈로그와 수집 정의 가용성을 반환합니다. DB 접속 없음.",
+          "collection_mode": "on_demand",
+          "read_only": true,
+          "tool_decorated": true,
+          "requires_bound_target": true,
+          "credential": "readonly",
+          "source": "ai-agent/tools/workshop_diagnostic_tools.py",
+          "parameters": []
+        }
+      ]
+    }
+  },
+  "excluded": [
+    {
+      "name": "tools.approval.*",
+      "reason": "승인(HITL) 경로는 진단 레지스트리 범위 밖"
+    },
+    {
+      "name": "tools.baseline_verify.*",
+      "reason": "before/after 검증 오케스트레이션은 리드 소유 공용 경로"
+    },
+    {
+      "name": "tools.db_action_tools.*",
+      "reason": "DB 액션(쓰기) 모듈 전체 제외"
+    },
+    {
+      "name": "tools.db_diagnostic_tools.bind_investigation_target",
+      "reason": "조사 대상 바인딩은 상태 변경이므로 기존 Tool 경로로만 수행"
+    },
+    {
+      "name": "tools.db_diagnostic_tools.explain_analyze_query",
+      "reason": "EXPLAIN ANALYZE 는 실제 실행이므로 읽기 전용 레지스트리에서 제외"
+    },
+    {
+      "name": "tools.db_diagnostic_tools.explain_query",
+      "reason": "임의 SQL 입력 경로이며 레지스트리는 자유 SQL 실행을 허용하지 않는다"
+    },
+    {
+      "name": "tools.evidence_chain.*",
+      "reason": "증거 체인 오케스트레이션은 리드 소유 공용 경로"
+    },
+    {
+      "name": "tools.mysql_action_tools.*",
+      "reason": "MySQL 액션(쓰기) 모듈 전체 제외"
+    },
+    {
+      "name": "tools.prometheus_tools.query_amp",
+      "reason": "임의 PromQL 입력 경로"
+    },
+    {
+      "name": "tools.prometheus_tools.query_amp_canonical",
+      "reason": "임의 PromQL 입력 경로"
+    },
+    {
+      "name": "tools.prometheus_tools.query_amp_range",
+      "reason": "임의 PromQL 입력 경로"
+    }
+  ],
+  "skipped": [
+    {
+      "name": "tools.db_diagnostic_tools.get_pg_generic_plan_evidence.sql",
+      "reason": "자유 SQL 입력은 레지스트리가 제공하지 않는다(queryid 등 식별자 경로만 허용)"
+    },
+    {
+      "name": "tools.elasticache_diagnostic_tools.get_elasticache_cloudwatch_metrics.resolve_dimensions",
+      "reason": "PARAM_RULES 미정의 — 선언하지 않으며 소스 기본값을 사용한다"
+    },
+    {
+      "name": "tools.mysql_diagnostic_tools.get_mysql_metadata_lock_detail.requested_target",
+      "reason": "PARAM_RULES 미정의 — 선언하지 않으며 소스 기본값을 사용한다"
+    },
+    {
+      "name": "tools.mysql_diagnostic_tools.get_mysql_metadata_lock_detail.include_sql",
+      "reason": "PARAM_RULES 미정의 — 선언하지 않으며 소스 기본값을 사용한다"
+    },
+    {
+      "name": "tools.mysql_diagnostic_tools.get_mysql_metadata_lock_detail.use_sys_view",
+      "reason": "PARAM_RULES 미정의 — 선언하지 않으며 소스 기본값을 사용한다"
+    },
+    {
+      "name": "tools.prometheus_tools.get_engine_label_metrics.amp_endpoint",
+      "reason": "엔드포인트는 config/prometheus_config.yaml 가 정한다"
+    },
+    {
+      "name": "tools.prometheus_tools.get_engine_label_metrics.region",
+      "reason": "리전은 배포 환경/환경변수가 정한다"
+    },
+    {
+      "name": "tools.prometheus_tools.get_engine_label_metrics.account_id",
+      "reason": "HA 라벨 범위는 설정이 정한다"
+    },
+    {
+      "name": "tools.prometheus_tools.get_engine_label_metrics.region_label",
+      "reason": "HA 라벨 범위는 설정이 정한다"
+    },
+    {
+      "name": "tools.prometheus_tools.get_engine_label_metrics.max_age_seconds",
+      "reason": "신선도 허용치는 ha_canonical.yaml 기본값을 사용한다"
+    },
+    {
+      "name": "tools.prometheus_tools.get_engine_label_metrics.direction",
+      "reason": "PARAM_RULES 미정의 — 선언하지 않으며 소스 기본값을 사용한다"
+    },
+    {
+      "name": "tools.prometheus_tools.get_engine_label_metrics.label_equals",
+      "reason": "PARAM_RULES 미정의 — 선언하지 않으며 소스 기본값을 사용한다"
+    },
+    {
+      "name": "tools.prometheus_tools.get_engine_metrics.amp_endpoint",
+      "reason": "엔드포인트는 config/prometheus_config.yaml 가 정한다"
+    },
+    {
+      "name": "tools.prometheus_tools.get_engine_metrics.region",
+      "reason": "리전은 배포 환경/환경변수가 정한다"
+    },
+    {
+      "name": "tools.prometheus_tools.get_engine_metrics.canonical",
+      "reason": "HA 정규화 여부는 설정 기본값을 사용한다"
+    },
+    {
+      "name": "tools.prometheus_tools.get_engine_metrics.account_id",
+      "reason": "HA 라벨 범위는 설정이 정한다"
+    },
+    {
+      "name": "tools.prometheus_tools.get_engine_metrics.region_label",
+      "reason": "HA 라벨 범위는 설정이 정한다"
+    },
+    {
+      "name": "tools.prometheus_tools.get_engine_metrics.max_age_seconds",
+      "reason": "신선도 허용치는 ha_canonical.yaml 기본값을 사용한다"
+    }
+  ],
+  "notes": [
+    "모든 항목은 읽기 전용 수집 경로이며, 변경/액션/EXPLAIN ANALYZE 계열은 구조적으로 등록 불가다.",
+    "manifest 는 체크인 산출물이다. 런타임은 소스 reflection 으로 tool 을 자동 등록하지 않는다.",
+    "지원하지 않는 타입(list/dict)이나 호출자가 지정하면 안 되는 인자는 선언하지 않으며 소스 기본값이 쓰인다.",
+    "opt_in 파라미터는 호출자가 allow_opt_in=True 를 명시하지 않으면 거부된다.",
+    "AgentCore 호스팅 런타임 등록/배포는 이 파일로 수행되지 않는다(미배포)."
+  ]
+}

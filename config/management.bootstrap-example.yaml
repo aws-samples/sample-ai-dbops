@@ -1,0 +1,31 @@
+# 신규 설치(클러스터·AMP·역할·이미지 미생성) 상태에서 오프라인 plan 까지 진행하는 예시.
+# apply 는 실제 값을 CLI 로 받아야만 실행됩니다:
+#   MANAGEMENT_EKS_CLUSTER_NAME=... MANAGEMENT_AMP_WORKSPACE_ID=ws-... \
+#   MANAGEMENT_ROLE_ARN=arn:aws:iam::...:role/... MANAGEMENT_IMAGE=...@sha256:... \
+#   ./scripts/deploy-management.sh apply
+edition: workshop
+account_id: "111122223333"
+region: ap-northeast-2
+namespace: observability
+eks_cluster_name: DEFERRED
+amp_workspace_id: DEFERRED
+service_account: dbops-console
+role_arn: DEFERRED
+storage_class: gp3
+state_storage: 5Gi
+ecr_repository: dbops-console
+image: DEFERRED
+bootstrap: true
+ownership_tags:
+  dbops.aws/component: management-console
+  dbops.aws/environment: workshop
+manual_ai:
+  enabled: false
+  disabled_reason: "신규 설치 — Bedrock 모델 선정 전(수동 AI 진단 미구성 상태로 UI 만 먼저 확인)"
+verify_rds_identifiers: []
+# 모델 미선정(manual_ai.enabled: false) 이므로 targets 를 비워 둡니다
+# (targets 만 있고 모델이 없으면 설정 검증에서 멈춥니다)
+diagnosis: {}
+
+# 실행 이력은 클러스터/테이블이 생긴 뒤에 채우세요(비우면 UI 에 '확인 불가' 로 표시)
+automatic_analysis: {}

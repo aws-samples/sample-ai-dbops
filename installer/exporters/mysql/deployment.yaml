@@ -1,0 +1,161 @@
+# =============================================================================
+# [EXPORTER-HA 경고] 이 파일은 참조용(reference-only)이며 어떤 배포 스크립트도
+# kubectl apply 하지 않는다. 실제 배포 매니페스트는 deploy.sh 내부 히어독이
+# 생성한다. 아래 내용의 prometheus.io/* 어노테이션과 단일 replica 구성은
+# 현재 운영 계약(endpoints 기반 전용 job + replicas 2 + required anti-affinity)과
+# 일치하지 않는다. 수정할 경우 deploy.sh 를 수정해야 한다.
+# =============================================================================
+# =============================================================================
+# MySQL Exporter Deployment
+# MySQL 익스포터 배포 매니페스트
+# -----------------------------------------------------------------------------
+# Aurora MySQL / RDS MySQL 인스턴스의 메트릭을 수집하는 Prometheus 익스포터
+# (참고용 예시 — 실제 배포는 deploy.sh 가 .my.cnf 방식으로 인라인 생성하며 이 파일을 사용하지 않습니다)
+# ⚠️ R7: mysqld_exporter v0.15+ 는 DATA_SOURCE_NAME 미지원 → 실배포는 .my.cnf. 아래 표기는 구버전 참고용.
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  # 배포 이름 - config.yaml의 exporter 이름으로 치환
+  name: ${EXPORTER_NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    app: ${EXPORTER_NAME}
+    component: database-exporter
+    exporter-type: mysql
+    managed-by: deploy-sh
+spec:
+  # 기본 1 replica, HA 모드에서는 2 replicas (deploy.sh가 조정)
+  replicas: ${REPLICAS:-1}
+  selector:
+    matchLabels:
+      app: ${EXPORTER_NAME}
+  # 롤링 업데이트 전략 - 무중단 배포 보장
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: ${EXPORTER_NAME}
+        component: database-exporter
+        exporter-type: mysql
+      annotations:
+        # Prometheus 자동 스크래핑 설정
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9104"
+        prometheus.io/path: "/metrics"
+    spec:
+      # HA 모드: Pod Anti-Affinity로 동일 노드 배치 방지
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    - key: app
+                      operator: In
+                      values:
+                        - ${EXPORTER_NAME}
+                topologyKey: kubernetes.io/hostname
+      # 서비스 계정 (IRSA 사용 시 필요)
+      serviceAccountName: ${EXPORTER_NAME}
+      # 보안 컨텍스트 - 최소 권한 원칙
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        fsGroup: 65534
+      containers:
+        - name: mysqld-exporter
+          image: prom/mysqld-exporter:v0.16.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: metrics
+              containerPort: 9104
+              protocol: TCP
+          # NEW-BUG-3: mysqld_exporter v0.15+ 는 DATA_SOURCE_NAME 미지원 -> .my.cnf 로 연결
+          args:
+            - "--config.my-cnf=/etc/mysql/.my.cnf"
+            - "--collect.info_schema.innodb_metrics"
+            - "--mysqld.address=${DB_ENDPOINT}:${DB_PORT}"
+            # MYSQL-EPLUS-1: v0.16.0 에서 둘 다 기본 비활성 컬렉터다. 이 파일은 참고용이고
+            #   렌더러가 없으므로 플레이스홀더 대신 기본값(명시 OFF) 리터럴을 둔다.
+            #   실제 opt-in 은 MYSQL_ENABLE_EVENTS_STATEMENTS / MYSQL_ENABLE_TABLE_LOCKS 환경변수로
+            #   deploy.sh / auto-discovery 템플릿 / scripts/add-*target.sh 경로에서 처리한다.
+            - "--no-collect.perf_schema.eventsstatements"
+            - "--no-collect.perf_schema.tablelocks"
+          env:
+            # 대상 DB 엔드포인트 (참조용 환경변수)
+            - name: DB_ENDPOINT
+              value: "${DB_ENDPOINT}"
+            - name: DB_PORT
+              value: "${DB_PORT}"
+          volumeMounts:
+            - name: mysql-config
+              mountPath: /etc/mysql
+              readOnly: true
+          # 리소스 요청/제한 - 모니터링 워크로드에 적합한 크기
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          # Liveness Probe - 컨테이너 생존 확인
+          livenessProbe:
+            httpGet:
+              # v0.16의 루트 페이지로 프로세스 응답 확인. DB 연결은 수집 지표로 확인.
+              path: /
+              port: metrics
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          # Readiness Probe - 트래픽 수신 준비 확인
+          readinessProbe:
+            httpGet:
+              path: /
+              port: metrics
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          # --- CSI Secret Volume Mount (선택) ---
+          # config.yaml의 monitoring.secret_provider: "csi" 사용 시 활성화
+          # volumeMounts:
+          #   - name: secrets-store
+          #     mountPath: "/mnt/secrets"
+          #     readOnly: true
+      # 종료 시 graceful shutdown 대기 시간
+      terminationGracePeriodSeconds: 30
+      # DNS 정책 - 클러스터 내부 우선
+      dnsPolicy: ClusterFirst
+      restartPolicy: Always
+      volumes:
+        - name: mysql-config
+          secret:
+            secretName: ${EXPORTER_NAME}-secret
+            items:
+              - key: .my.cnf
+                path: .my.cnf
+      # --- CSI Secret Volume (선택) ---
+      # Secrets Store CSI Driver를 사용하여 AWS Secrets Manager에서 직접 마운트
+      # 패스워드 로테이션이 자동 반영됩니다.
+      # config.yaml의 monitoring.secret_provider: "csi" 사용 시 아래 주석 해제
+      #
+      # volumes:
+      #   - name: secrets-store
+      #     csi:
+      #       driver: secrets-store.csi.k8s.io
+      #       readOnly: true
+      #       volumeAttributes:
+      #         secretProviderClass: "db-credentials-mysql"
+      #
+      # 위 설정 사용 시 env의 secretKeyRef 대신 파일 기반으로 비밀번호를 읽습니다:
+      #   DB_PASSWORD_FILE=/mnt/secrets/db-password
+      #
+      # 참조: infrastructure/secrets-store-csi.yaml

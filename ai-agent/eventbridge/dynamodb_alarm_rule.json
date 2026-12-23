@@ -1,0 +1,22 @@
+{
+  "Description": "DynamoDB CloudWatch Alarm (aiops-ddb- prefix) → Lambda → AgentCore Harness",
+  "EventPattern": {
+    "source": ["aws.cloudwatch"],
+    "detail-type": ["CloudWatch Alarm State Change"],
+    "detail": {
+      "alarmName": [{"prefix": "aiops-ddb-"}],
+      "state": {"value": ["ALARM"]}
+    }
+  },
+  "Targets": [
+    {
+      "Id": "invoke-ddb-harness-lambda",
+      "Arn": "arn:aws:lambda:ap-northeast-2:123456789012:function:aiops-ddb-invoke-harness",
+      "DeadLetterConfig": {"Arn": "arn:aws:sqs:ap-northeast-2:123456789012:aiops-ddb-dlq"},
+      "RetryPolicy": {"MaximumEventAgeInSeconds": 300, "MaximumRetryAttempts": 2}
+    }
+  ],
+  "State": "DISABLED",
+  "Name": "aiops-ddb-alarm-to-harness",
+  "Tags": [{"Key": "Project", "Value": "aiops"}, {"Key": "Engine", "Value": "dynamodb"}]
+}

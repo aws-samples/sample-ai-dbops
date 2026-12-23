@@ -1,0 +1,251 @@
+# ─────────────────────────────────────────────────────────────────────
+# DBOps 중앙 관리 콘솔 + 수동 AI 진단 — 추가 배포 매니페스트
+# ─────────────────────────────────────────────────────────────────────
+# 이 파일은 그대로 kubectl apply 하지 않는다. RENDER_* 토큰은
+# scripts/lib/dbops_management/render.py 가 구조적으로(문자열 전체 일치) 치환한다.
+#
+# 접근 경로 (의도적으로 좁다):
+#   브라우저 → kubectl port-forward svc/dbops-console 8765:8765 → Service(ClusterIP) → Pod
+#   - Ingress / LoadBalancer / NodePort 를 만들지 않는다. 공개 엔드포인트가 생기지 않는다
+#   - 콘솔 서버는 비루프백 바인드에 TLS 를 요구한다(기존 guard 유지). 그래서
+#     installer 가 만든 self-signed 인증서(SAN: localhost, 127.0.0.1)를 Secret 으로 마운트하고
+#     --tls-cert/--tls-key 와 --origin https://127.0.0.1:8765 로 기동한다
+#   - Origin/Host 검증이 127.0.0.1:8765 로 고정되므로 kubelet 의 HTTP 프로브(Host: PodIP)는
+#     403 이 된다 → 프로브는 tcpSocket 을 쓴다(바꾸지 말 것)
+#
+# 이 매니페스트가 만들지 않는 것: Namespace, IAM 역할/정책, StorageClass, AMP 워크스페이스, ECR 저장소.
+# 모두 기존 리소스를 '확인' 만 한다(없으면 실패하고 조치를 안내한다).
+# ─────────────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: RENDER_SERVICE_ACCOUNT
+  namespace: RENDER_NAMESPACE
+  labels:
+    app: dbops-console
+    app.kubernetes.io/part-of: db-monitoring
+    dbops.aws/component: RENDER_COMPONENT
+    dbops.aws/environment: RENDER_ENVIRONMENT
+  annotations:
+    # IRSA. 역할은 이 도구가 만들지 않는다. 운영자가 OIDC 신뢰관계와
+    # 최소권한 정책(AMP QueryMetrics + 지정 모델 Bedrock InvokeModel + sts:GetCallerIdentity)
+    # 를 붙인 역할 ARN 을 role_arn 으로 전달한다. 다른 서비스(trigger/daily)의 역할을 재사용하지 말 것
+    eks.amazonaws.com/role-arn: RENDER_ROLE_ARN
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: dbops-console-state
+  namespace: RENDER_NAMESPACE
+  labels:
+    app: dbops-console
+    app.kubernetes.io/part-of: db-monitoring
+    dbops.aws/component: RENDER_COMPONENT
+    dbops.aws/environment: RENDER_ENVIRONMENT
+    dbops.aws/retain: "true"
+  annotations:
+    # 보존 전용 볼륨: 콘솔 SQLite(사용자·세션·감사·변경이력)와 /state/repo 사본, /state/diagnosis.json.
+    # 삭제하면 관리자 계정과 변경 이력이 사라진다. 일괄 정리 스크립트에서 제외할 것
+    helm.sh/resource-policy: keep
+    dbops.aws/delete-policy: "never-auto-delete"
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: RENDER_STORAGE_CLASS
+  resources:
+    requests:
+      storage: RENDER_STATE_STORAGE
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dbops-console
+  namespace: RENDER_NAMESPACE
+  labels:
+    app: dbops-console
+    app.kubernetes.io/part-of: db-monitoring
+    dbops.aws/component: RENDER_COMPONENT
+    dbops.aws/environment: RENDER_ENVIRONMENT
+spec:
+  # ClusterIP 고정. type 을 LoadBalancer/NodePort 로 바꾸면 공개 노출이 된다
+  type: ClusterIP
+  selector:
+    app: dbops-console
+  ports:
+    - name: https
+      port: 8765
+      targetPort: 8765
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dbops-console
+  namespace: RENDER_NAMESPACE
+  labels:
+    app: dbops-console
+    app.kubernetes.io/part-of: db-monitoring
+    dbops.aws/component: RENDER_COMPONENT
+    dbops.aws/environment: RENDER_ENVIRONMENT
+spec:
+  # SQLite 단일 프로세스 전제 → replicas 1 + Recreate + RWO PVC. HPA 를 붙이지 않는다
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: dbops-console
+  template:
+    metadata:
+      labels:
+        app: dbops-console
+        dbops.aws/component: RENDER_COMPONENT
+        dbops.aws/environment: RENDER_ENVIRONMENT
+      annotations:
+        prometheus.io/scrape: "false"
+        dbops.aws/config-hash: RENDER_CONFIG_HASH
+        dbops.aws/bundle-hash: RENDER_BUNDLE_HASH
+    spec:
+      serviceAccountName: RENDER_SERVICE_ACCOUNT
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        # EBS(/state)를 그룹 10001 로 넘겨 비루트 쓰기를 가능하게 한다
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: console
+          # 불변 digest 참조만 허용한다(<repo>@sha256:...)
+          image: RENDER_IMAGE
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            # 초기 관리자 비밀번호. entrypoint 가 '관리자 계정이 없을 때만' init-user 에 쓰고,
+            # serve 를 exec 하기 전에 환경에서 제거한다(env -u). 로그에 출력하지 않는다
+            - name: DBOPS_CONSOLE_INIT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: dbops-console-admin
+                  key: initial-password
+            - name: DBOPS_CONSOLE_INIT_USERNAME
+              value: admin
+            - name: DBOPS_MANUAL_AI_ENABLED
+              value: RENDER_MANUAL_AI_ENABLED
+            - name: AWS_REGION
+              value: RENDER_REGION
+            # 인시던트 조사 백엔드 연결(Workshop: dbops-agent-* 스택 Export 사용)
+            - name: DBOPS_PEER_INCIDENTS
+              value: "true"
+            # 워크샵: 조사 시작/질문/승인 허용(--enable-live-writes)
+            - name: DBOPS_LIVE_WRITES
+              value: "true"
+            - name: DBOPS_AMP_QUERY_URL
+              value: RENDER_AMP_QUERY_URL
+            # 실행 이력(저널/승인) 조회. 비어 있으면 콘솔은 해당 인자 없이 기동하고
+            # UI 는 실행 이력을 '확인 불가' 로 표시한다(0건 성공이 아니다)
+            - name: DBOPS_EXECUTION_REGION
+              value: RENDER_EXECUTION_REGION
+            - name: DBOPS_APPROVAL_TABLE
+              value: RENDER_APPROVAL_TABLE
+            - name: DBOPS_JOURNAL_LOG_GROUP
+              value: RENDER_JOURNAL_LOG_GROUP
+            # 플랫폼 상태(EKS/Prometheus) 화면. 세 값이 모두 있을 때만 콘솔이 상태 조회를
+            # 켠다. 하나라도 비면 기동은 되고 UI 가 unavailable 로 표시한다(부분 설정은 거부)
+            - name: DBOPS_HEALTH_REGION
+              value: RENDER_HEALTH_REGION
+            - name: DBOPS_HEALTH_WORKSPACE_ID
+              value: RENDER_HEALTH_WORKSPACE_ID
+            - name: DBOPS_HEALTH_CLUSTER_NAME
+              value: RENDER_HEALTH_CLUSTER_NAME
+            # 진단이 클러스터 안 Prometheus(metrics_backend: eks)를 고른 경우에만 채워진다.
+            # 워크스페이스 ID 와 동시에 채워지지 않는다(콘솔이 혼합 설정을 거부한다)
+            - name: DBOPS_HEALTH_PROMETHEUS_NAMESPACE
+              value: RENDER_HEALTH_PROMETHEUS_NAMESPACE
+            - name: DBOPS_HEALTH_PROMETHEUS_SERVICE
+              value: RENDER_HEALTH_PROMETHEUS_SERVICE
+            - name: DBOPS_HEALTH_PROMETHEUS_PORT
+              value: RENDER_HEALTH_PROMETHEUS_PORT
+          ports:
+            - name: https
+              containerPort: 8765
+          # Origin/Host 가 127.0.0.1:8765 로 고정되어 HTTP 프로브는 403 이 된다 → TCP 프로브
+          startupProbe:
+            tcpSocket:
+              port: 8765
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            tcpSocket:
+              port: 8765
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            tcpSocket:
+              port: 8765
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          volumeMounts:
+            - name: state
+              mountPath: /state
+            - name: config
+              mountPath: /config
+              readOnly: true
+            - name: tls
+              mountPath: /tls
+              readOnly: true
+            # readOnlyRootFilesystem 에서 쓰기가 필요한 유일한 임시 경로
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: dbops-console-state
+        - name: config
+          configMap:
+            name: dbops-console-config
+        - name: tls
+          secret:
+            secretName: dbops-console-tls
+            # runAsUser 10001 + fsGroup 10001: Secret 볼륨은 root:fsGroup 소유로 마운트되므로
+            # 0400(소유자만 읽기)이면 컨테이너가 읽을 수 없다. 그룹 읽기(0440)가 필요하다
+            defaultMode: 0440
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dbops-console-config
+  namespace: RENDER_NAMESPACE
+  labels:
+    app: dbops-console
+    app.kubernetes.io/part-of: db-monitoring
+    dbops.aws/component: RENDER_COMPONENT
+    dbops.aws/environment: RENDER_ENVIRONMENT
+data:
+  # entrypoint 가 /state/diagnosis.json 으로 반영한다(없으면 생성, 바뀌면 해시 기반 업그레이드,
+  # 운영자가 /state 에서 직접 고친 내용과 충돌하면 덮지 않고 실패한다)
+  diagnosis.json: RENDER_DIAGNOSIS_JSON
+  # status 판정용 메타데이터(배포 도구가 생성). 번들 해시와 진단 백엔드 포함 여부를 남겨
+  # '롤아웃 성공' 과 '수동 AI 진단 사용 가능' 을 구분해 보고할 수 있게 한다
+  deploy-metadata.json: RENDER_DEPLOY_METADATA

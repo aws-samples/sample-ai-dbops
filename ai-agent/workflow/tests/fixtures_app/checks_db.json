@@ -1,0 +1,602 @@
+{
+ "postgresql": [
+  {
+   "id": "HC-COLLECTOR",
+   "title": "exporter 수집 상태",
+   "kind": "collector",
+   "expr": "pg_up{{{L}}}"
+  },
+  {
+   "id": "HC-PG-CPU",
+   "title": "writer CPU 사용률(CloudWatch)",
+   "unit": "%",
+   "kind": "cloudwatch",
+   "namespace": "AWS/RDS",
+   "metric": "CPUUtilization",
+   "stat": "Average",
+   "dims": {
+    "DBInstanceIdentifier": "{W}"
+   },
+   "abnormal": [
+    ">=",
+    80
+   ],
+   "ratio": [
+    2.5,
+    40
+   ]
+  },
+  {
+   "id": "HC-PG-ACTIVE",
+   "title": "active 세션 수",
+   "kind": "promql",
+   "unit": "sessions",
+   "expr": "max(pg_rt_sessions_summary_active_sessions{{{L}}})",
+   "abnormal": [
+    ">=",
+    20
+   ],
+   "ratio": [
+    3,
+    8
+   ]
+  },
+  {
+   "id": "HC-PG-CONN",
+   "title": "연결 사용률(total/max_connections)",
+   "kind": "promql",
+   "unit": "ratio",
+   "expr": "max(pg_rt_sessions_summary_total_sessions{{{L}}}) / max(pg_settings_max_connections{{{L}}})",
+   "abnormal": [
+    ">=",
+    0.8
+   ],
+   "ratio": [
+    3,
+    0.3
+   ]
+  },
+  {
+   "id": "HC-PG-IDLE-TX",
+   "title": "idle in transaction 세션 수",
+   "kind": "promql",
+   "unit": "sessions",
+   "expr": "max(pg_rt_sessions_summary_idle_in_transaction{{{L}}})",
+   "abnormal": [
+    ">=",
+    3
+   ]
+  },
+  {
+   "id": "HC-PG-LONG-XACT",
+   "title": "최장 트랜잭션 경과",
+   "kind": "promql",
+   "unit": "s",
+   "expr": "max(pg_rt_sessions_summary_max_xact_duration_seconds{{{L}}})",
+   "abnormal": [
+    ">=",
+    300
+   ]
+  },
+  {
+   "id": "HC-PG-LONG-QUERY",
+   "title": "최장 실행 쿼리 경과",
+   "kind": "promql",
+   "unit": "s",
+   "expr": "max(pg_rt_sessions_summary_max_query_duration_seconds{{{L}}})",
+   "abnormal": [
+    ">=",
+    60
+   ]
+  },
+  {
+   "id": "HC-PG-BLOCKING",
+   "title": "lock 대기(blocked) 세션 수",
+   "kind": "promql",
+   "unit": "sessions",
+   "expr": "max(pg_rt_blocking_sessions_blocked_sessions{{{L}}})",
+   "abnormal": [
+    ">=",
+    1
+   ]
+  },
+  {
+   "id": "HC-PG-DEADLOCK",
+   "title": "최근 15분 deadlock 수",
+   "kind": "promql",
+   "unit": "count",
+   "expr": "max(sum by (pod) (increase(pg_rt_database_counters_deadlocks{{{L}}}[15m])))",
+   "abnormal": [
+    ">=",
+    1
+   ]
+  },
+  {
+   "id": "HC-PG-CACHE",
+   "title": "buffer cache hit ratio 최근 5분 (postgres DB)",
+   "kind": "promql",
+   "unit": "ratio",
+   "expr": "min((sum by (pod) (rate(pg_stat_database_blks_hit{{{L},datname=\"postgres\"}}[5m])) + 1) / (sum by (pod) (rate(pg_stat_database_blks_hit{{{L},datname=\"postgres\"}}[5m])) + sum by (pod) (rate(pg_stat_database_blks_read{{{L},datname=\"postgres\"}}[5m])) + 1))",
+   "abnormal": [
+    "<",
+    0.95
+   ]
+  },
+  {
+   "id": "HC-PG-DEADTUP",
+   "title": "dead tuple 비율 최대 테이블",
+   "kind": "promql",
+   "unit": "ratio",
+   "expr": "max((max by (schemaname, relname) (pg_stat_user_tables_n_dead_tup{{{L}}}) / clamp_min(max by (schemaname, relname) (pg_stat_user_tables_n_live_tup{{{L}}}) + max by (schemaname, relname) (pg_stat_user_tables_n_dead_tup{{{L}}}), 1)) and max by (schemaname, relname) (pg_stat_user_tables_n_dead_tup{{{L}}}) > 100000) or on() (0 * max(pg_stat_user_tables_n_live_tup{{{L}}}))",
+   "abnormal": [
+    ">=",
+    0.2
+   ]
+  },
+  {
+   "id": "HC-PG-TEMP",
+   "title": "temp 파일 쓰기량",
+   "kind": "promql",
+   "unit": "bytes/s",
+   "expr": "max(sum by (pod) (rate(pg_std_io_timing_temp_bytes{{{L}}}[5m])))",
+   "ratio": [
+    5,
+    1048576
+   ]
+  },
+  {
+   "id": "HC-PG-AUTOVAC",
+   "title": "autovacuum 워커 포화율",
+   "kind": "promql",
+   "unit": "ratio",
+   "expr": "max(pg_std_autovacuum_worker_queue_worker_saturation_ratio{{{L}}})",
+   "abnormal": [
+    ">=",
+    1
+   ]
+  },
+  {
+   "id": "HC-PG-XID",
+   "title": "vacuum horizon 최대 XID age",
+   "kind": "promql",
+   "unit": "xids",
+   "expr": "max(pg_std_vacuum_horizon_max_xid_age{{{L}}})",
+   "abnormal": [
+    ">=",
+    200000000
+   ]
+  },
+  {
+   "id": "HC-PG-REPL",
+   "title": "reader 복제 지연 최대(CloudWatch)",
+   "unit": "ms",
+   "kind": "cloudwatch",
+   "namespace": "AWS/RDS",
+   "metric": "AuroraReplicaLagMaximum",
+   "stat": "Maximum",
+   "dims": {
+    "DBClusterIdentifier": "{C}"
+   },
+   "abnormal": [
+    ">=",
+    1000
+   ]
+  },
+  {
+   "id": "HC-PG-TOPSQL",
+   "title": "Top SQL (Performance Insights)",
+   "kind": "tool",
+   "tool": "get_top_sql",
+   "args": {
+    "db_identifier": "{W}",
+    "limit": 5,
+    "start_time": "{WS}"
+   },
+   "parser": "pi"
+  },
+  {
+   "id": "HC-PG-LOG",
+   "title": "DB 에러 로그 (CloudWatch Logs)",
+   "kind": "tool",
+   "tool": "get_postgresql_error_log",
+   "args": {
+    "cluster_or_instance_id": "{C}",
+    "period_minutes": 60
+   },
+   "parser": "log"
+  }
+ ],
+ "mysql": [
+  {
+   "id": "HC-COLLECTOR",
+   "title": "exporter 수집 상태",
+   "kind": "collector",
+   "expr": "mysql_up{{{L}}}"
+  },
+  {
+   "id": "HC-MY-CPU",
+   "title": "writer CPU 사용률(CloudWatch)",
+   "unit": "%",
+   "kind": "cloudwatch",
+   "namespace": "AWS/RDS",
+   "metric": "CPUUtilization",
+   "stat": "Average",
+   "dims": {
+    "DBInstanceIdentifier": "{W}"
+   },
+   "abnormal": [
+    ">=",
+    80
+   ],
+   "ratio": [
+    2.5,
+    40
+   ]
+  },
+  {
+   "id": "HC-MY-RUNNING",
+   "title": "Threads_running",
+   "kind": "promql",
+   "unit": "threads",
+   "expr": "max(mysql_global_status_threads_running{{{L}}})",
+   "abnormal": [
+    ">=",
+    32
+   ],
+   "ratio": [
+    3,
+    8
+   ]
+  },
+  {
+   "id": "HC-MY-CONN",
+   "title": "연결 사용률(Threads_connected/max_connections)",
+   "kind": "promql",
+   "unit": "ratio",
+   "expr": "max(mysql_global_status_threads_connected{{{L}}}) / max(mysql_global_variables_max_connections{{{L}}})",
+   "abnormal": [
+    ">=",
+    0.8
+   ],
+   "ratio": [
+    3,
+    0.3
+   ]
+  },
+  {
+   "id": "HC-MY-ROWLOCK",
+   "title": "row lock 대기 중 트랜잭션",
+   "kind": "promql",
+   "unit": "waits",
+   "expr": "max(mysql_global_status_innodb_row_lock_current_waits{{{L}}})",
+   "abnormal": [
+    ">=",
+    1
+   ]
+  },
+  {
+   "id": "HC-MY-LOCKCHAIN",
+   "title": "lock 대기 체인 차단 세션 수",
+   "kind": "promql",
+   "unit": "blockers",
+   "expr": "max(mysql_rt_lock_wait_edges_distinct_blockers{{{L}}})",
+   "abnormal": [
+    ">=",
+    1
+   ]
+  },
+  {
+   "id": "HC-MY-MDL",
+   "title": "metadata lock 대기",
+   "kind": "promql",
+   "unit": "pending",
+   "expr": "max(mysql_rt_metadata_lock_pending_pending_count{{{L}}})",
+   "abnormal": [
+    ">=",
+    1
+   ]
+  },
+  {
+   "id": "HC-MY-HLL",
+   "title": "History List Length",
+   "kind": "promql",
+   "unit": "undo",
+   "expr": "max(mysql_std_innodb_undo_history_history_length{{{L}}})",
+   "abnormal": [
+    ">=",
+    100000
+   ],
+   "ratio": [
+    5,
+    10000
+   ]
+  },
+  {
+   "id": "HC-MY-LONG-TRX",
+   "title": "최장 열린 트랜잭션 경과",
+   "kind": "promql",
+   "unit": "s",
+   "expr": "max(mysql_std_open_trx_age_aggregate_max_trx_age_seconds{{{L}}}) or (max(mysql_up{{{L}}}) * 0)",
+   "abnormal": [
+    ">=",
+    300
+   ]
+  },
+  {
+   "id": "HC-MY-TMPDISK",
+   "title": "디스크 임시 테이블 생성률",
+   "kind": "promql",
+   "unit": "/s",
+   "expr": "max(rate(mysql_global_status_created_tmp_disk_tables{{{L}}}[5m]))",
+   "ratio": [
+    1.8,
+    0.1
+   ]
+  },
+  {
+   "id": "HC-MY-REPL",
+   "title": "reader 복제 지연 최대(CloudWatch)",
+   "unit": "ms",
+   "kind": "cloudwatch",
+   "namespace": "AWS/RDS",
+   "metric": "AuroraReplicaLagMaximum",
+   "stat": "Maximum",
+   "dims": {
+    "DBClusterIdentifier": "{C}"
+   },
+   "abnormal": [
+    ">=",
+    1000
+   ]
+  },
+  {
+   "id": "HC-MY-TOPSQL",
+   "title": "Top digest (performance_schema)",
+   "kind": "tool",
+   "tool": "get_mysql_top_queries",
+   "args": {
+    "db_identifier": "{C}",
+    "limit": 5
+   },
+   "parser": "info"
+  },
+  {
+   "id": "HC-MY-PI",
+   "title": "DB Load (Performance Insights)",
+   "kind": "tool",
+   "tool": "get_top_sql",
+   "args": {
+    "db_identifier": "{W}",
+    "limit": 5,
+    "start_time": "{WS}"
+   },
+   "parser": "pi"
+  },
+  {
+   "id": "HC-MY-LOG",
+   "title": "DB 에러 로그 (CloudWatch Logs)",
+   "kind": "tool",
+   "tool": "get_mysql_error_log",
+   "args": {
+    "cluster_or_instance_id": "{C}",
+    "period_minutes": 60
+   },
+   "parser": "log"
+  }
+ ],
+ "sqlserver": [
+  {
+   "id": "HC-COLLECTOR",
+   "title": "exporter 수집 상태",
+   "kind": "collector",
+   "expr": "mssql_up{{{L}}}"
+  },
+  {
+   "id": "HC-SS-CPU",
+   "title": "CPU 사용률(CloudWatch)",
+   "unit": "%",
+   "kind": "cloudwatch",
+   "namespace": "AWS/RDS",
+   "metric": "CPUUtilization",
+   "stat": "Average",
+   "dims": {
+    "DBInstanceIdentifier": "{C}"
+   },
+   "abnormal": [
+    ">=",
+    80
+   ],
+   "ratio": [
+    2.5,
+    40
+   ]
+  },
+  {
+   "id": "HC-SS-BLOCKING",
+   "title": "blocking 체인 최대 깊이",
+   "kind": "promql",
+   "unit": "depth",
+   "expr": "max(sqlserver_rt_blocking_chain_max_chain_depth{{{L}}})",
+   "abnormal": [
+    ">=",
+    1
+   ]
+  },
+  {
+   "id": "HC-SS-LONGREQ",
+   "title": "장시간 실행 요청 수",
+   "kind": "promql",
+   "unit": "requests",
+   "expr": "max(sqlserver_rt_long_running_requests_long_running_count{{{L}}})",
+   "abnormal": [
+    ">=",
+    1
+   ]
+  },
+  {
+   "id": "HC-SS-PLE",
+   "title": "Page Life Expectancy",
+   "kind": "promql",
+   "unit": "s",
+   "expr": "max(sqlserver_rt_page_life_expectancy_cntr_value{{{L}}})",
+   "abnormal": [
+    "<",
+    300
+   ]
+  },
+  {
+   "id": "HC-SS-GRANTS",
+   "title": "memory grants pending",
+   "kind": "promql",
+   "unit": "grants",
+   "expr": "max(sqlserver_rt_memory_grants_pending_cntr_value{{{L}}})",
+   "abnormal": [
+    ">=",
+    1
+   ]
+  },
+  {
+   "id": "HC-SS-TEMPDB",
+   "title": "tempdb latch 대기 작업",
+   "kind": "promql",
+   "unit": "tasks",
+   "expr": "max(sqlserver_rt_tempdb_contention_pagelatch_waiting_tasks{{{L}}})",
+   "abnormal": [
+    ">=",
+    5
+   ]
+  },
+  {
+   "id": "HC-SS-CONN",
+   "title": "연결 수",
+   "kind": "promql",
+   "unit": "connections",
+   "expr": "max(sqlserver_rt_connections_connection_count{{{L}}})",
+   "ratio": [
+    3,
+    50
+   ]
+  },
+  {
+   "id": "HC-SS-PI",
+   "title": "DB Load (Performance Insights)",
+   "kind": "tool",
+   "tool": "get_sqlserver_db_load",
+   "args": {
+    "dbi_resource_id": "{DBI}"
+   },
+   "parser": "pi"
+  },
+  {
+   "id": "HC-SS-LOG",
+   "title": "에러 로그 (CloudWatch Logs)",
+   "kind": "tool",
+   "tool": "get_sqlserver_error_log",
+   "args": {
+    "db_instance_id": "{C}",
+    "period_minutes": 60
+   },
+   "parser": "log"
+  }
+ ],
+ "valkey": [
+  {
+   "id": "HC-COLLECTOR",
+   "title": "exporter 수집 상태",
+   "kind": "collector",
+   "expr": "redis_up{{{L}}}"
+  },
+  {
+   "id": "HC-VK-CPU",
+   "title": "Engine CPU 최대(CloudWatch)",
+   "kind": "promql",
+   "unit": "%",
+   "expr": "max(aws_elasticache_engine_cpuutilization_average{{dimension_CacheClusterId=~\"{CACHE}\"}})",
+   "abnormal": [
+    ">=",
+    80
+   ],
+   "ratio": [
+    2.5,
+    30
+   ]
+  },
+  {
+   "id": "HC-VK-MEM",
+   "title": "메모리 사용률(used/maxmemory)",
+   "kind": "promql",
+   "unit": "ratio",
+   "expr": "max(redis_memory_used_bytes{{{L}}} / redis_memory_max_bytes{{{L}}})",
+   "abnormal": [
+    ">=",
+    0.85
+   ]
+  },
+  {
+   "id": "HC-VK-EVICT",
+   "title": "최근 15분 evicted keys",
+   "kind": "promql",
+   "unit": "keys",
+   "expr": "max(increase(redis_evicted_keys_total{{{L}}}[15m]))",
+   "abnormal": [
+    ">=",
+    1
+   ]
+  },
+  {
+   "id": "HC-VK-CLIENTS",
+   "title": "연결 클라이언트 수",
+   "kind": "promql",
+   "unit": "clients",
+   "expr": "max(redis_connected_clients{{{L}}})",
+   "ratio": [
+    3,
+    100
+   ]
+  },
+  {
+   "id": "HC-VK-BLOCKED",
+   "title": "blocked 클라이언트 수",
+   "kind": "promql",
+   "unit": "clients",
+   "expr": "max(redis_blocked_clients{{{L}}})",
+   "abnormal": [
+    ">=",
+    10
+   ]
+  },
+  {
+   "id": "HC-VK-REJECT",
+   "title": "최근 15분 거부된 연결",
+   "kind": "promql",
+   "unit": "connections",
+   "expr": "max(increase(redis_rejected_connections_total{{{L}}}[15m]))",
+   "abnormal": [
+    ">=",
+    1
+   ]
+  },
+  {
+   "id": "HC-VK-SLOWLOG",
+   "title": "slowlog 길이",
+   "kind": "promql",
+   "unit": "entries",
+   "expr": "max(redis_slowlog_length{{{L}}})",
+   "ratio": [
+    3,
+    10
+   ]
+  },
+  {
+   "id": "HC-VK-REPL",
+   "title": "복제 지연(CloudWatch)",
+   "kind": "promql",
+   "unit": "s",
+   "expr": "max(aws_elasticache_replication_lag_maximum{{dimension_CacheClusterId=~\"{CACHE}\"}})",
+   "abnormal": [
+    ">=",
+    5
+   ]
+  }
+ ]
+}

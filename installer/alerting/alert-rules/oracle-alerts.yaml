@@ -1,0 +1,67 @@
+# =============================================================================
+# AMP Alerting Rules - Oracle
+# Amazon Managed Prometheus 알림 규칙
+# =============================================================================
+# [GAP-EXPANSION 2026-10-14] 신규 파일: 기존에는 Oracle 알림 그룹이 존재하지 않았음
+#   (MySQL/PostgreSQL/SQL Server/Redis 는 alert-rules/*.yaml 존재, Oracle 만 공백).
+#   이번 작업으로 수집된 custom-metrics/oracle/official/{realtime,standard}.yaml 의
+#   sup_blocking_chain / sup_undo_risk 두 컨텍스트에 대한 최소 알림만 우선 추가한다.
+#   기존 Oracle exporter 기본 지표(oracledb_rt_*, oracledb_deep_*) 기반 알림은
+#   이번 범위에 포함하지 않음 — 별도 후속 작업 필요.
+# 적용: aws amp put-rule-groups-namespace \
+#        --workspace-id ${AMP_WORKSPACE_ID} \
+#        --name oracle-alerts \
+#        --data fileb://oracle-alerts.yaml
+# =============================================================================
+# SNS 대상:
+#   - warning → monitoring-production-warning
+#   - critical → monitoring-production-critical
+# =============================================================================
+
+groups:
+  - name: oracle_custom_deep_alerts
+    rules:
+      # -----------------------------------------------------------------------
+      # 1. 다단 블로킹 체인 / Deep Blocking Chain
+      #    V$SESSION CONNECT BY NOCYCLE 로 전개한 실제 체인 깊이. Diagnostics Pack 불필요.
+      # -----------------------------------------------------------------------
+      - alert: OracleBlockingChainDeep
+        expr: |
+          # HA: alert-only raw leaf(canonical 없음) → query-time liveness/freshness gate 후 dedup.
+          max by (account_id, region, db_instance) (
+            oracledb_sup_blocking_chain_max_chain_depth
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+            and ((time() - timestamp(oracledb_sup_blocking_chain_max_chain_depth)) <= 90)
+          ) > 3
+        for: 1m
+        labels: { severity: critical, service: oracle, team: dba }
+        annotations:
+          summary: "Oracle 다단 블로킹 체인 ({{ $labels.db_instance }})"
+          description: "블로킹 체인 깊이 {{ $value }}. 루트 블로커 세션 확인 필요."
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경
+
+      # -----------------------------------------------------------------------
+      # 2. UNDO 보유시간 부족 (ORA-01555 위험) / Undo Retention Risk
+      #    V$UNDOSTAT 기반. Diagnostics Pack 불필요.
+      # -----------------------------------------------------------------------
+      - alert: OracleUndoRetentionRisk
+        expr: |
+          # HA: alert-only raw leaf(canonical 없음) → query-time liveness/freshness gate 후 dedup.
+          #   min 은 '가장 위험한 쪽(여유 최소)'을 고르는 기존 semantics 그대로 유지한다.
+          min by (account_id, region, db_instance) (
+            oracledb_sup_undo_risk_retention_margin_seconds
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+            and ((time() - timestamp(oracledb_sup_undo_risk_retention_margin_seconds)) <= 90)
+          ) < 0
+        for: 1m
+        labels: { severity: critical, service: oracle, team: dba }
+        annotations:
+          summary: "Oracle UNDO 보유시간 부족 - ORA-01555 위험 ({{ $labels.db_instance }})"
+          description: "조정된 UNDO 보유시간이 버킷 내 최장 쿼리보다 {{ $value }}초 짧음(음수=위험). 장기 쿼리에서 snapshot too old 발생 가능."
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경

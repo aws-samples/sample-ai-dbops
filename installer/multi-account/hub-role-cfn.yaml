@@ -1,0 +1,249 @@
+# =============================================================================
+# Hub Account IAM Role - CloudFormation Template
+# Hub(중앙) 계정 IAM Role - CloudFormation 템플릿
+# -----------------------------------------------------------------------------
+# Hub 계정에 배포할 IAM Role을 생성/업데이트합니다.
+# 이 Role은 EKS ServiceAccount(IRSA)에 연결되어:
+#   1. Hub 계정의 DB 리소스를 직접 읽고
+#   2. Spoke 계정의 DBMonitoringTargetRole을 AssumeRole합니다.
+#
+# 배포:
+#   aws cloudformation deploy \
+#     --stack-name db-monitoring-hub-role \
+#     --template-file hub-role-cfn.yaml \
+#     --parameter-overrides \
+#       EKSClusterName=db-monitoring-eks \
+#       Namespace=observability \
+#       ServiceAccountName=db-discovery-sa \
+#       TargetAccountIds=222222222222,333333333333,444444444444 \
+#     --capabilities CAPABILITY_NAMED_IAM
+# =============================================================================
+
+AWSTemplateFormatVersion: "2010-09-09"
+Description: |
+  DB Monitoring Platform - Hub Account IAM Role
+  DB 모니터링 플랫폼 - Hub 계정 IAM Role
+  Auto-Discovery CronJob이 사용할 IAM Role (IRSA 연동)
+
+# =============================================================================
+# 파라미터
+# =============================================================================
+Parameters:
+  EKSClusterName:
+    Type: String
+    Default: "db-monitoring-eks"
+    Description: "EKS 클러스터 이름"
+
+  Namespace:
+    Type: String
+    Default: "observability"
+    Description: "Discovery CronJob이 실행되는 K8s 네임스페이스"
+
+  ServiceAccountName:
+    Type: String
+    Default: "db-discovery-sa"
+    Description: "Discovery CronJob의 K8s ServiceAccount 이름"
+
+  RoleName:
+    Type: String
+    Default: "db-discovery-role"
+    Description: "생성할 IAM Role 이름"
+
+  TargetAccountIds:
+    Type: CommaDelimitedList
+    Default: ""
+    Description: "AssumeRole할 대상(Spoke) 계정 ID 목록 (쉼표 구분)"
+
+  TargetRoleName:
+    Type: String
+    Default: "DBMonitoringTargetRole"
+    Description: "대상 계정에서 Assume할 Role 이름"
+
+  OIDCProviderArn:
+    Type: String
+    Default: ""
+    Description: "EKS OIDC Provider ARN. 예: arn:aws:iam::<acct>:oidc-provider/oidc.eks.<region>.amazonaws.com/id/<OIDC_ID>"
+
+  OIDCProviderUrl:
+    Type: String
+    Default: ""
+    Description: "EKS OIDC Provider URL (https 제외). 예: oidc.eks.ap-northeast-2.amazonaws.com/id/ABCD1234. describe-cluster의 cluster.identity.oidc.issuer에서 https:// 를 제거해 입력."
+
+# =============================================================================
+# 조건
+# =============================================================================
+Conditions:
+  HasTargetAccounts: !Not
+    - !Equals
+      - !Join ["", !Ref TargetAccountIds]
+      - ""
+
+  HasOIDCProvider: !Not
+    - !Equals
+      - !Ref OIDCProviderArn
+      - ""
+
+  HasOIDCUrl: !Not
+    - !Equals
+      - !Ref OIDCProviderUrl
+      - ""
+
+# =============================================================================
+# 리소스
+# =============================================================================
+Resources:
+
+  # ---------------------------------------------------------------------------
+  # IAM Role: db-discovery-role
+  # IRSA를 통해 EKS ServiceAccount에 연결
+  # ---------------------------------------------------------------------------
+  DiscoveryRole:
+    Type: "AWS::IAM::Role"
+    Properties:
+      RoleName: !Ref RoleName
+      Description: "DB Auto-Discovery CronJob용 IAM Role (IRSA 연동)"
+
+      # Trust Policy: EKS OIDC Provider를 통한 ServiceAccount 인증
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              # OIDCProviderArn 파라미터를 반드시 전달해야 함 (플레이스홀더 제거).
+              Federated: !Ref OIDCProviderArn
+            Action: "sts:AssumeRoleWithWebIdentity"
+            Condition:
+              StringEquals:
+                # OIDCProviderUrl 파라미터(https 제외)로 :sub/:aud 조건 키를 동적 구성
+                !Sub "${OIDCProviderUrl}:sub": !Sub "system:serviceaccount:${Namespace}:${ServiceAccountName}"
+                !Sub "${OIDCProviderUrl}:aud": "sts.amazonaws.com"
+
+      # 관리형 정책 및 인라인 정책
+      Policies:
+        # Hub 계정 내부 DB 리소스 읽기 권한
+        - PolicyName: "HubAccountDBReadPolicy"
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # RDS/Aurora 읽기
+              - Sid: "RDSReadAccess"
+                Effect: Allow
+                Action:
+                  - "rds:DescribeDBClusters"
+                  - "rds:DescribeDBInstances"
+                  - "rds:ListTagsForResource"
+                  - "rds:DescribeDBClusterEndpoints"
+                Resource: "*"
+
+              # ElastiCache 읽기
+              - Sid: "ElastiCacheReadAccess"
+                Effect: Allow
+                Action:
+                  - "elasticache:DescribeReplicationGroups"
+                  - "elasticache:DescribeCacheClusters"
+                  - "elasticache:ListTagsForResource"
+                Resource: "*"
+
+              # DynamoDB 읽기
+              - Sid: "DynamoDBReadAccess"
+                Effect: Allow
+                Action:
+                  - "dynamodb:ListTables"
+                  - "dynamodb:DescribeTable"
+                  - "dynamodb:ListTagsOfResource"
+                Resource: "*"
+
+              # CloudWatch 메트릭 읽기
+              - Sid: "CloudWatchReadAccess"
+                Effect: Allow
+                Action:
+                  - "cloudwatch:GetMetricData"
+                  - "cloudwatch:ListMetrics"
+                  - "cloudwatch:GetMetricStatistics"
+                Resource: "*"
+
+              # Secrets Manager 읽기 (모니터링 자격증명)
+              - Sid: "SecretsManagerReadAccess"
+                Effect: Allow
+                Action:
+                  - "secretsmanager:GetSecretValue"
+                  - "secretsmanager:DescribeSecret"
+                Resource: !Sub "arn:aws:secretsmanager:*:${AWS::AccountId}:secret:/db-monitoring/*"
+
+        # 크로스 계정 AssumeRole 권한
+        - PolicyName: "CrossAccountAssumeRolePolicy"
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: "AssumeTargetAccountRoles"
+                Effect: Allow
+                Action:
+                  - "sts:AssumeRole"
+                # PROD-HIGH-3: 기존에는 미정의 파라미터 ${TargetAccount1} 를 !Sub 로 참조하여
+                #   CloudFormation 배포가 실패했다(Parameters에는 CommaDelimitedList
+                #   TargetAccountIds 만 정의됨). CFn은 리스트를 순회하며 계정별 ARN을 조립할 수
+                #   없으므로, 모든 대상 계정의 동일 역할명(TargetRoleName)을 와일드카드로 허용한다.
+                #   (WORKSHOP hub-account-role-cfn.yaml 과 동일한 안전 패턴)
+                Resource:
+                  - !Sub "arn:aws:iam::*:role/${TargetRoleName}"
+
+      Tags:
+        - Key: "Project"
+          Value: "db-monitoring"
+        - Key: "Component"
+          Value: "auto-discovery"
+        - Key: "ManagedBy"
+          Value: "cloudformation"
+
+  # ---------------------------------------------------------------------------
+  # 추가: 대상 계정 목록이 변경될 때 쉽게 업데이트할 수 있는 정책
+  # 별도 정책으로 분리하여 계정 추가/삭제 시 Role 전체 재배포 불필요
+  # ---------------------------------------------------------------------------
+  TargetAccountsPolicy:
+    Type: "AWS::IAM::Policy"
+    Condition: HasTargetAccounts
+    Properties:
+      PolicyName: "TargetAccountsAssumeRole"
+      Roles:
+        - !Ref DiscoveryRole
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: "AssumeRoleToTargetAccounts"
+            Effect: Allow
+            Action:
+              - "sts:AssumeRole"
+            Resource:
+              # 모든 대상 계정의 DBMonitoringTargetRole을 AssumeRole 허용
+              - !Sub "arn:aws:iam::*:role/${TargetRoleName}"
+
+# =============================================================================
+# 출력
+# =============================================================================
+Outputs:
+  RoleArn:
+    Description: "Hub Discovery IAM Role ARN (IRSA ServiceAccount annotation에 사용)"
+    Value: !GetAtt DiscoveryRole.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-RoleArn"
+
+  RoleName:
+    Description: "Hub Discovery IAM Role 이름"
+    Value: !Ref DiscoveryRole
+
+  ServiceAccountAnnotation:
+    Description: "K8s ServiceAccount에 추가할 annotation"
+    Value: !Sub "eks.amazonaws.com/role-arn: ${DiscoveryRole.Arn}"
+
+  SetupInstructions:
+    Description: "IRSA 설정 지침"
+    Value: !Sub |
+      1. EKS 클러스터의 OIDC Provider를 이 Role의 Trust Policy에 업데이트하세요:
+         eksctl utils associate-iam-oidc-provider --cluster ${EKSClusterName} --approve
+
+      2. ServiceAccount를 업데이트하세요:
+         kubectl annotate serviceaccount ${ServiceAccountName} -n ${Namespace} \
+           eks.amazonaws.com/role-arn=${DiscoveryRole.Arn} --overwrite
+
+      3. CronJob을 재시작하여 새 자격증명을 반영하세요:
+         kubectl delete pod -n ${Namespace} -l app=db-discovery

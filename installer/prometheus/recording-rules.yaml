@@ -1,0 +1,181 @@
+# =============================================================================
+# AMP Recording Rules — CloudWatch/YACE aggregation only
+# =============================================================================
+# The MySQL/PostgreSQL/SQL Server/Redis exporter dedup rules that used to live
+# here were superseded by the shared HA layer and MOVED, not deleted:
+#
+#   prometheus/recording-rules-ha-canonical.yaml   dbha:<RAW>:max / :rate5m / :observed_at
+#                                                  (live-gated, one logical series per DB)
+#   prometheus/recording-rules-ha-aliases.yaml     the legacy names below, unchanged
+#                                                  (mysql:connections:max, db:mysql_qps, ...)
+#
+# Both files are byte-identical in the production/ and workshop/ repositories and
+# MUST be loaded by both environments. Keeping the legacy definitions here as
+# well would record the same series twice from two different expressions.
+#
+# What stays in this file: DynamoDB and RDS/ElastiCache CloudWatch (YACE) series.
+# Those are not exporter-replicated, so they must NOT be gated on DB exporter
+# health — the `max without(pod)` / `max by (dimension_*)` shape is kept as is.
+#
+# aws amp create-rule-groups-namespace \
+#   --workspace-id ${AMP_WORKSPACE_ID} \
+#   --name recording-rules \
+#   --data fileb://recording-rules.yaml
+# =============================================================================
+
+groups:
+  # ===========================================================================
+  # DynamoDB 레코딩 룰
+  # ===========================================================================
+  - name: dynamodb_recording_rules
+    interval: 15s
+    rules:
+      # 소비된 RCU / Consumed Read Capacity Units
+      - record: dynamodb:consumed_rcu:max
+        expr: max without(pod) (aws_dynamodb_consumed_read_capacity_units_sum)
+        labels:
+          source: "recording_rule"
+
+      # 소비된 WCU / Consumed Write Capacity Units
+      - record: dynamodb:consumed_wcu:max
+        expr: max without(pod) (aws_dynamodb_consumed_write_capacity_units_sum)
+        labels:
+          source: "recording_rule"
+
+      # RCU 사용률 / Read capacity utilization
+      - record: dynamodb:rcu_utilization_percent:max
+        expr: |
+          max without(pod) (
+            # [G03-refix] DynamoDB Consumed*Average = '요청당' 평균 소비(초당 아님). 소비율은
+            #   (Sum / 실제 CloudWatch period 초) / Provisioned(Average, 초당) 로 계산한다.
+            #   __CW_PERIOD_SECONDS__ 는 deploy 가 config 의 scrape_interval_seconds 로 치환(60/300/600).
+            (aws_dynamodb_consumed_read_capacity_units_sum / __CW_PERIOD_SECONDS__) /
+            (aws_dynamodb_provisioned_read_capacity_units_average > 0) * 100
+          )
+        labels:
+          source: "recording_rule"
+
+      # WCU 사용률 / Write capacity utilization
+      - record: dynamodb:wcu_utilization_percent:max
+        expr: |
+          max without(pod) (
+            # [G03-refix] Sum/period / Provisioned(Average). __CW_PERIOD_SECONDS__ = deploy 치환.
+            (aws_dynamodb_consumed_write_capacity_units_sum / __CW_PERIOD_SECONDS__) /
+            (aws_dynamodb_provisioned_write_capacity_units_average > 0) * 100
+          )
+        labels:
+          source: "recording_rule"
+
+      # 읽기 스로틀 이벤트 / Read throttle events
+      - record: dynamodb:read_throttle_events:max
+        # [G03-fix] YACE period-Sum(구간 발생 건수). period(interval) 의존 /60 제거 — 수집 구간 내
+        #   스로틀 발생 건수 자체를 노출(경보는 구간 건수 > 0 로 판단). 초당화가 필요하면 YACE period 와
+        #   일치하는 분모를 쓸 것(현재 구간 건수 계약).
+        expr: max without(pod) (aws_dynamodb_read_throttle_events_sum)
+        labels:
+          source: "recording_rule"
+
+      # 쓰기 스로틀 이벤트 / Write throttle events
+      - record: dynamodb:write_throttle_events:max
+        expr: max without(pod) (aws_dynamodb_write_throttle_events_sum)   # [G03-fix] 구간 발생 건수(period 의존 /60 제거)
+        labels:
+          source: "recording_rule"
+
+      # 시스템 에러 수 / System errors
+      - record: dynamodb:system_errors:max
+        expr: sum without(pod, dimension_Operation) (aws_dynamodb_system_errors_sum)   # [G03-fix] 구간 건수(period 의존 /60 제거)d-Sum/60
+        labels:
+          source: "recording_rule"
+
+      # 성공적인 요청 레이턴시 / Successful request latency (ms)
+      - record: dynamodb:successful_request_latency_ms:max
+        expr: max without(pod) (aws_dynamodb_successful_request_latency_average)
+        labels:
+          source: "recording_rule"
+
+  # ===========================================================================
+  # ① AWS 기본 모니터링(CloudWatch) 레코딩 룰 — YACE 수집 지표
+  # ===========================================================================
+  # YACE(cloudwatch-exporter)가 수집한 CloudWatch 지표를 인스턴스별로 집계.
+  # YACE 는 dimension 을 소문자 label 로 노출: dimension_DBInstanceIdentifier / dimension_CacheClusterId.
+  # AWS/RDS 는 엔진(MySQL/PG/SQLServer/Oracle) 구분 label 이 없으므로 인스턴스 단위로 관리
+  # (엔진 식별은 인스턴스명/태그로). cloudwatch.mode=off 이면 이 룰들은 no-data.
+  - name: cloudwatch_recording_rules
+    rules:
+      # ─ RDS (인스턴스별) ─────────────────────────────────────────────
+      - record: rds:cpu_utilization_percent:max
+        expr: label_replace(max by (dimension_DBInstanceIdentifier) (aws_rds_cpuutilization_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: rds:freeable_memory_bytes:min
+        expr: label_replace(min by (dimension_DBInstanceIdentifier) (aws_rds_freeable_memory_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: rds:free_storage_bytes:min
+        expr: label_replace(min by (dimension_DBInstanceIdentifier) (aws_rds_free_storage_space_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: rds:read_latency_seconds:max
+        expr: label_replace(max by (dimension_DBInstanceIdentifier) (aws_rds_read_latency_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: rds:write_latency_seconds:max
+        expr: label_replace(max by (dimension_DBInstanceIdentifier) (aws_rds_write_latency_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: rds:read_iops:max
+        expr: label_replace(max by (dimension_DBInstanceIdentifier) (aws_rds_read_iops_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: rds:write_iops:max
+        expr: label_replace(max by (dimension_DBInstanceIdentifier) (aws_rds_write_iops_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: rds:disk_queue_depth:max
+        expr: label_replace(max by (dimension_DBInstanceIdentifier) (aws_rds_disk_queue_depth_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: rds:swap_usage_bytes:max
+        expr: label_replace(max by (dimension_DBInstanceIdentifier) (aws_rds_swap_usage_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: rds:replica_lag_seconds:max
+        expr: label_replace(max by (dimension_DBInstanceIdentifier) (aws_rds_replica_lag_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: rds:aurora_replica_lag_ms:max
+        expr: label_replace(max by (dimension_DBInstanceIdentifier) (aws_rds_aurora_replica_lag_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: rds:burst_balance_percent:min
+        expr: label_replace(min by (dimension_DBInstanceIdentifier) (aws_rds_burst_balance_average), "db_instance", "$1", "dimension_DBInstanceIdentifier", "(.+)")
+        labels:
+          source: "cloudwatch"
+      # ─ ElastiCache (노드별) ─────────────────────────────────────────
+      - record: elasticache:cpu_utilization_percent:max
+        expr: label_replace(max by (dimension_CacheClusterId) (aws_elasticache_cpuutilization_average), "db_instance", "$1", "dimension_CacheClusterId", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: elasticache:engine_cpu_utilization_percent:max
+        expr: label_replace(max by (dimension_CacheClusterId) (aws_elasticache_engine_cpuutilization_average), "db_instance", "$1", "dimension_CacheClusterId", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: elasticache:freeable_memory_bytes:min
+        expr: label_replace(min by (dimension_CacheClusterId) (aws_elasticache_freeable_memory_average), "db_instance", "$1", "dimension_CacheClusterId", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: elasticache:swap_usage_bytes:max
+        expr: label_replace(max by (dimension_CacheClusterId) (aws_elasticache_swap_usage_average), "db_instance", "$1", "dimension_CacheClusterId", "(.+)")
+        labels:
+          source: "cloudwatch"
+      - record: elasticache:replication_lag_seconds:max
+        expr: label_replace(max by (dimension_CacheClusterId) (aws_elasticache_replication_lag_average), "db_instance", "$1", "dimension_CacheClusterId", "(.+)")
+        labels:
+          source: "cloudwatch"
+      # Aurora MySQL Reader 복제 지연 (CloudWatch AuroraReplicaLag, 초 단위로 환산)
+      # exporter 메트릭이 아니라 CloudWatch 지표이므로 DB exporter health gate 대상이 아니다.
+      # (이전에는 mysql_recording_rules 그룹에 있었으나 CloudWatch 그룹으로 이동)
+      - record: mysql:aurora_replica_lag_seconds:max
+        expr: max without(pod) (aws_rds_aurora_replica_lag_average / 1000)
+        labels:
+          source: "cloudwatch"

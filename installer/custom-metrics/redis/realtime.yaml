@@ -1,0 +1,109 @@
+# =============================================================================
+# Redis/Valkey Tier A - Realtime (초 단위, 1~60초)
+# =============================================================================
+# redis_exporter는 SQL이 아닌 INFO/명령 기반이므로,
+# tier 주기는 Prometheus scrape_interval 분리로 제어합니다.
+# 이 파일은 해당 tier에서 수집할 메트릭 범위를 정의합니다.
+#
+# 적용: deploy-custom-metrics.sh 가 generated-scrape-config.yaml 에
+#         job 'db-custom-realtime' 을 생성하고 scrape_interval 을 주입.
+# =============================================================================
+tier: realtime
+description: "경량 INFO 카운터 - DB 부하 무시 가능"
+
+# AUDIT C08: 아래 목록은 실제 노출 메트릭명으로 교체됨 (Lua=redis_script_values{key}, 나머지는 exporter 기본/옵션)
+# (이전 설명) redis_custom_* 메트릭 수집 메커니즘 (표준 redis_exporter INFO로 자동 수집 안 됨):
+#   redis_custom_main_thread_cpu_pct / redis_custom_io_thread_cpu_pct 등은
+#   oliver006/redis_exporter의 기본 INFO 파싱으로는 노출되지 않는 커스텀 지표임.
+#   수집하려면 다음 중 하나를 구성해야 함:
+#     (A) redis_exporter의 -script 옵션으로 Lua 스크립트를 지정해 INFO/명령 결과를 게이지로 노출
+#         (예: --script=/etc/redis-exporter/custom_metrics.lua)
+#     (B) 별도 사이드카 exporter가 INFO ALL / CONFIG GET / COMMANDLOG 결과를 파싱해 노출
+#   Lua/사이드카 미구성 시 이 tier의 redis_custom_* 는 no data 이므로, 배포 시 반드시 연결할 것.
+
+# redis_exporter 기본 INFO 메트릭 (초 단위 수집)
+# 아래 메트릭은 redis_exporter가 INFO로 자동 수집 - 고빈도 scrape에 적합
+metrics:
+  - redis_connected_clients        # 현재 연결 클라이언트
+  - redis_blocked_clients          # 블로킹된 클라이언트
+  - redis_memory_used_bytes        # 사용 메모리
+  - redis_commands_processed_total # 처리된 명령 수 (rate용)
+  - redis_instantaneous_ops_per_sec # 초당 ops
+  - redis_keyspace_hits_total      # 키스페이스 hit
+  - redis_keyspace_misses_total    # 키스페이스 miss
+  - redis_script_values{key=~"used_cpu_.*main_thread_seconds"}   # rate() → 메인 스레드 CPU
+  - redis_script_values{key=~"used_cpu_.*io_thread.*_seconds"}  # Valkey IO 스레드 필드가 있을 때만
+
+# Prometheus scrape job 에서 이 tier의 scrape_interval 이 적용됨 (1~60초)
+
+# ---------------------------------------------------------------------------
+# GAP-2026-10-14 신규 (redis-custom-metrics.lua, INFO 1회 파생 / 추가 DB 부하 없음)
+# 주의: Redis tier 파일은 "해석·경보 주기 권고"이며, Lua 는 exporter 의 매 스크레이프마다
+#       1회 실행된다(exporter/lua.go). 아래 항목은 전부 INFO 기본 섹션 파생 집계다.
+# ---------------------------------------------------------------------------
+  # [공백형] 블로킹/대기 범위 — exporter 는 redis_blocked_clients(개수)만 노출
+  - redis_script_values{key="blocking_keys_total"}            # INFO clients total_blocking_keys
+  - redis_script_values{key="blocking_keys_on_nokey_total"}   # 삭제 대기 블로킹 키 수
+  - redis_script_values{key="watched_keys_total"}             # WATCH 대상 키 수
+  - redis_script_values{key="watching_clients"}               # WATCH 중 클라이언트 수
+  - redis_script_values{key="pubsub_clients"}                 # pubsub 모드 클라이언트 수
+  # [공백형] 클라이언트 축출 / maxmemory 초과 체류 — CW·exporter 모두 미노출
+  - redis_script_values{key="evicted_clients_total"}          # maxmemory-clients 로 끊긴 클라이언트
+  - redis_script_values{key="evicted_scripts_total"}
+  - redis_script_values{key="eviction_exceeded_time_total_ms"}
+  - redis_script_values{key="eviction_exceeded_time_current_ms"}
+  # [공백형] 이벤트루프 포화 — CW EngineCPUUtilization(CPU%)과 정의가 다른 루프 점유 시간
+  - redis_script_values{key="eventloop_cycles_total"}
+  - redis_script_values{key="eventloop_duration_usec_total"}
+  - redis_script_values{key="eventloop_cycles_per_sec"}
+  - redis_script_values{key="eventloop_duration_usec_avg"}
+  # [공백형] 해시필드 TTL 만료 이벤트 (expired_keys 와 다른 대상)
+  - redis_script_values{key="expired_subkeys_total"}
+  # [보완형] 복제 백로그 압박도 — 원시 offset/histlen 은 재노출하지 않고 파생만
+  - redis_script_values{key="repl_max_slave_lag_bytes"}
+  - redis_script_values{key="repl_backlog_pressure_ratio"}    # >1 이면 부분 재동기화 불가 구간
+  - redis_script_values{key="repl_backlog_margin_bytes"}
+  # 수집 자기진단 플래그 (ElastiCache 명령 제한 시 0)
+  - redis_script_values{key="script_info_ok"}
+
+# ---------------------------------------------------------------------------
+# GAP-2026-10-15 신규 (redis-custom-metrics.lua 10~12절 / 추가 명령 0건 = 기존 INFO 1회 파생)
+# 근거: valkey 8.1 src/server.c INFO 필드 + redis_exporter v1.62.0 exporter/exporter.go 맵 부재 확인.
+# ---------------------------------------------------------------------------
+  # [공백형] 연결 포화도 — exporter 의 redis_config_maxclients 는 CONFIG GET 경로(exporter.go:541)라
+  #   CONFIG 제한 환경(ElastiCache)에서 비어 있다. INFO clients.maxclients 로 항상 계산.
+  - redis_script_values{key="maxclients_limit"}
+  - redis_script_values{key="clients_saturation_ratio"}      # connected_clients / maxclients
+  # [공백형] CLIENT PAUSE / failover 창 식별 (E0·CW 모두 미노출)
+  - redis_script_values{key="clients_paused_code"}           # 0=none 1=write 2=all
+  - redis_script_values{key="clients_paused_timeout_ms"}
+  # [공백형] 복제 링크 건강·재동기화 진행 — exporter 는 master_link_status(문자열)를 숫자로 노출하지 않음
+  - redis_script_values{key="repl_master_link_up"}           # 1=up 0=down (복제본에서만 노출)
+  - redis_script_values{key="repl_master_link_down_since_seconds"}
+  - redis_script_values{key="repl_master_sync_progress_ratio"}   # 전체 재동기화 진행률(read/total bytes)
+  - redis_script_values{key="repl_master_sync_left_bytes"}
+  - redis_script_values{key="repl_failover_state_code"}      # 0=no-failover 1=waiting-for-sync 2=in-progress 3=unknown
+  - redis_script_values{key="repl_good_replicas"}            # min-replicas-to-write 설정 시에만 노출
+  - redis_script_values{key="repl_replicas_waiting_psync"}
+  - redis_script_values{key="repl_replicas_buffer_bytes"}
+  - redis_script_values{key="repl_replicas_buffer_peak_bytes"}
+  # [공백형] 인증·권한 거부 (INFO stats ACL 블록, server.c:5522-5525). CW 의 *AuthorizationFailures 와 동급의 노드 로컬 카운터
+  - redis_script_values{key="acl_denied_auth_total"}
+  - redis_script_values{key="acl_denied_cmd_total"}
+  - redis_script_values{key="acl_denied_key_total"}
+  - redis_script_values{key="acl_denied_channel_total"}
+  # [공백형] 복제 트래픽 분리 — exporter 의 net_input/output_bytes_total 은 복제분 합산값이라 분리 불가
+  - redis_script_values{key="net_repl_input_bytes_total"}
+  - redis_script_values{key="net_repl_output_bytes_total"}
+  # [공백형] 버퍼 한도로 끊긴 클라이언트 (E0·CW 모두 없음)
+  - redis_script_values{key="client_qbuf_limit_disconnections_total"}
+  - redis_script_values{key="client_obuf_limit_disconnections_total"}
+  # [공백형] 진행 중 fork/COW·비동기 적재 — exporter 는 rdb_last_cow_size/loading 완료값까지만
+  - redis_script_values{key="fork_current_perc"}
+  - redis_script_values{key="fork_cow_bytes"}
+  - redis_script_values{key="fork_cow_peak_bytes"}
+  - redis_script_values{key="fork_cow_age_seconds"}
+  - redis_script_values{key="fork_save_keys_processed"}
+  - redis_script_values{key="fork_save_keys_total"}
+  - redis_script_values{key="forks_total"}
+  - redis_script_values{key="async_loading_flag"}

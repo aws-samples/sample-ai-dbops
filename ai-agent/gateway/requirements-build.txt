@@ -1,0 +1,11 @@
+# 로컬 빌드/테스트용 (스키마 생성 시 도구 모듈 import, 대상 조회, Gateway 테스트 클라이언트)
+boto3>=1.43.122
+pyyaml==6.0.3
+psycopg2-binary==2.9.13
+pymysql==1.2.3
+requests==2.34.2
+structlog==26.1.0
+numpy==2.4.6 ; python_version < "3.12"
+numpy==2.5.4 ; python_version >= "3.12"
+pglast==7.20
+pytest>=8

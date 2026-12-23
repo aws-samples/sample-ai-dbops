@@ -1,0 +1,75 @@
+# =============================================================================
+# EXPORTER-HA-1: Exporter PodDisruptionBudget (WORKSHOP)
+# =============================================================================
+# 목적: 롤링 업데이트 / 노드 드레인 중에도 '같은 DB 를 보는 Exporter' 가 최소 1개 남아
+#   해당 DB 의 시계열이 끊기지 않게 한다(차트 공백·AI 판정 공백 방지).
+# 전제: 각 Exporter 가 replicas >= 2 (helm-charts/*/values.yaml replicaCount: 2,
+#   deploy-all.sh 인라인 mssql/mysql-sqlexporter replicas: 2).
+#   ⚠️ replicas=1 인 워크로드에 minAvailable=1 PDB 를 걸면 드레인이 영구 차단되므로
+#      replica 를 1로 내리는 경우에는 이 파일도 함께 조정해야 한다.
+# 선택자: 커뮤니티 차트는 app.kubernetes.io/instance(= helm release), 인라인 매니페스트는
+#   app 라벨을 쓴다(라벨 규약이 다르므로 PDB 를 릴리스 단위로 분리한다).
+# PRODUCTION 대응물: deploy.sh 의 *-pdb (replicas>=2 일 때 항상 생성) 및
+#   auto-discovery/templates/*-exporter-template.yaml 의 ${EXPORTER_NAME}-pdb.
+# =============================================================================
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: mysql-exporter-pdb
+  namespace: observability
+  labels: { app.kubernetes.io/part-of: db-monitoring, exporter-type: mysql }
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: mysql-exporter
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: postgres-exporter-pdb
+  namespace: observability
+  labels: { app.kubernetes.io/part-of: db-monitoring, exporter-type: postgresql }
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: postgres-exporter
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: redis-exporter-pdb
+  namespace: observability
+  labels: { app.kubernetes.io/part-of: db-monitoring, exporter-type: redis }
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: redis-exporter
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: mssql-exporter-pdb
+  namespace: observability
+  labels: { app.kubernetes.io/part-of: db-monitoring, exporter-type: sqlserver }
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: mssql-exporter
+---
+# MySQL 커스텀(sql_exporter) 전용 Deployment — 기본 Exporter 와 별도 Pod 이므로 PDB 도 별도
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: mysql-sqlexporter-pdb
+  namespace: observability
+  labels: { app.kubernetes.io/part-of: db-monitoring, exporter-type: mysql }
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: mysql-exporter
+      component: sql-exporter-sidecar

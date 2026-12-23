@@ -1,0 +1,437 @@
+{
+  "__doc__": "DynamoDB Overview Dashboard - 프로덕션 모니터링 플랫폼",
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": "-- Grafana --",
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "DynamoDB 상세 모니터링 - RCU/WCU, 스로틀, 레이턴시, 에러율",
+  "editable": true,
+  "gnetId": null,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "title": "Consumed vs Provisioned RCU / 소비 vs 프로비저닝 읽기 용량",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10
+          },
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "dynamodb:consumed_rcu:max{dimension_TableName=~\"$table\"}",
+          "legendFormat": "Consumed RCU - {{dimension_TableName}}",
+          "refId": "A"
+        },
+        {
+          "expr": "max without(pod) (aws_dynamodb_provisioned_read_capacity_units_average{dimension_TableName=~\"$table\"})",
+          "legendFormat": "Provisioned RCU - {{dimension_TableName}}",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "title": "Consumed vs Provisioned WCU / 소비 vs 프로비저닝 쓰기 용량",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "id": 2,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10
+          },
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "dynamodb:consumed_wcu:max{dimension_TableName=~\"$table\"}",
+          "legendFormat": "Consumed WCU - {{dimension_TableName}}",
+          "refId": "A"
+        },
+        {
+          "expr": "max without(pod) (aws_dynamodb_provisioned_write_capacity_units_average{dimension_TableName=~\"$table\"})",
+          "legendFormat": "Provisioned WCU - {{dimension_TableName}}",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "title": "RCU Utilization (%) / 읽기 용량 사용률",
+      "type": "gauge",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 0,
+        "y": 8
+      },
+      "id": 3,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 60
+              },
+              {
+                "color": "red",
+                "value": 80
+              }
+            ]
+          },
+          "unit": "percent",
+          "max": 100
+        }
+      },
+      "targets": [
+        {
+          "expr": "dynamodb:rcu_utilization_percent:max{dimension_TableName=~\"$table\"}",
+          "legendFormat": "{{dimension_TableName}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "WCU Utilization (%) / 쓰기 용량 사용률",
+      "type": "gauge",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 6,
+        "y": 8
+      },
+      "id": 4,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 60
+              },
+              {
+                "color": "red",
+                "value": 80
+              }
+            ]
+          },
+          "unit": "percent",
+          "max": 100
+        }
+      },
+      "targets": [
+        {
+          "expr": "dynamodb:wcu_utilization_percent:max{dimension_TableName=~\"$table\"}",
+          "legendFormat": "{{dimension_TableName}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "Throttled Requests / 스로틀된 요청",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "id": 5,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "drawStyle": "bars"
+          },
+          "unit": "ops"
+        }
+      },
+      "targets": [
+        {
+          "expr": "dynamodb:read_throttle_events:max{dimension_TableName=~\"$table\"}",
+          "legendFormat": "Read Throttle - {{dimension_TableName}}",
+          "refId": "A"
+        },
+        {
+          "expr": "dynamodb:write_throttle_events:max{dimension_TableName=~\"$table\"}",
+          "legendFormat": "Write Throttle - {{dimension_TableName}}",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "title": "Request Latency (ms) / 요청 레이턴시",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "id": 6,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10
+          },
+          "unit": "ms"
+        }
+      },
+      "targets": [
+        {
+          "expr": "dynamodb:successful_request_latency_ms:max{dimension_TableName=~\"$table\", dimension_Operation=\"GetItem\"}",
+          "legendFormat": "GetItem - {{dimension_TableName}}",
+          "refId": "A"
+        },
+        {
+          "expr": "dynamodb:successful_request_latency_ms:max{dimension_TableName=~\"$table\", dimension_Operation=\"PutItem\"}",
+          "legendFormat": "PutItem - {{dimension_TableName}}",
+          "refId": "B"
+        },
+        {
+          "expr": "dynamodb:successful_request_latency_ms:max{dimension_TableName=~\"$table\", dimension_Operation=\"Query\"}",
+          "legendFormat": "Query - {{dimension_TableName}}",
+          "refId": "C"
+        },
+        {
+          "expr": "dynamodb:successful_request_latency_ms:max{dimension_TableName=~\"$table\", dimension_Operation=\"Scan\"}",
+          "legendFormat": "Scan - {{dimension_TableName}}",
+          "refId": "D"
+        }
+      ]
+    },
+    {
+      "title": "Latency (avg, p99) / 레이턴시 (실제 수집: 평균·p99)",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "id": 7,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10
+          },
+          "unit": "ms"
+        }
+      },
+      "targets": [
+        {
+          "expr": "max without(pod) (aws_dynamodb_successful_request_latency_average{dimension_TableName=~\"$table\"})",
+          "legendFormat": "avg - {{dimension_TableName}}",
+          "refId": "A"
+        },
+        {
+          "expr": "max without(pod) (aws_dynamodb_successful_request_latency_p99{dimension_TableName=~\"$table\"})",
+          "legendFormat": "p99 - {{dimension_TableName}}",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "title": "Error Rate / 에러율",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "id": 8,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "drawStyle": "bars"
+          },
+          "unit": "ops"
+        }
+      },
+      "targets": [
+        {
+          "expr": "dynamodb:system_errors:max{dimension_TableName=~\"$table\"}",
+          "legendFormat": "System Errors - {{dimension_TableName}}",
+          "refId": "A"
+        },
+        {
+          "expr": "max without(pod) (aws_dynamodb_user_errors_sum{dimension_TableName=~\"$table\"})",
+          "legendFormat": "User Errors - {{dimension_TableName}}",
+          "refId": "B"
+        },
+        {
+          "expr": "max without(pod) (aws_dynamodb_conditional_check_failed_requests_sum{dimension_TableName=~\"$table\"})",
+          "legendFormat": "Conditional Check Failed - {{dimension_TableName}}",
+          "refId": "C"
+        }
+      ]
+    },
+    {
+      "title": "Table Item Count & Size (CloudWatch 미제공 — No data) / 테이블 아이템 수·크기",
+      "type": "stat",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "id": 9,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Table Size"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "expr": "max without(pod) (aws_dynamodb_item_count{dimension_TableName=~\"$table\"})",
+          "legendFormat": "Item Count - {{dimension_TableName}}",
+          "refId": "A"
+        },
+        {
+          "expr": "max without(pod) (aws_dynamodb_table_size_bytes{dimension_TableName=~\"$table\"})",
+          "legendFormat": "Table Size - {{dimension_TableName}}",
+          "refId": "B"
+        }
+      ],
+      "description": "※ ItemCount/TableSizeBytes 는 CloudWatch 메트릭이 아니라 DynamoDB DescribeTable API 값입니다. YACE/Prometheus 로 수집되지 않으므로 이 패널은 데이터가 없습니다(No data). 해당 값은 AI 진단 도구(dynamodb_diagnostic_tools)가 온디맨드로 조회합니다. Prometheus 상시 수집이 필요하면 별도 커스텀 exporter 로 DescribeTable 을 노출해야 합니다."
+    }
+  ],
+  "schemaVersion": 38,
+  "style": "dark",
+  "tags": [
+    "dynamodb",
+    "nosql",
+    "aws",
+    "production"
+  ],
+  "templating": {
+    "list": [
+      {
+        "allValue": ".*",
+        "current": {},
+        "datasource": "${DS_PROMETHEUS}",
+        "definition": "label_values(aws_dynamodb_consumed_read_capacity_units_sum, dimension_TableName)",
+        "hide": 0,
+        "includeAll": true,
+        "label": "Table",
+        "multi": true,
+        "name": "table",
+        "query": "label_values(aws_dynamodb_consumed_read_capacity_units_sum, dimension_TableName)",
+        "refresh": 2,
+        "regex": "",
+        "sort": 1,
+        "type": "query"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "Asia/Seoul",
+  "title": "DynamoDB Overview",
+  "uid": "dynamodb-overview-prod",
+  "version": 1
+}

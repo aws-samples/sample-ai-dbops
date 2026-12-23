@@ -1,0 +1,47 @@
+{
+  "Comment": "AIOps - CloudWatch Alarm 상태 변경 시 Lambda 트리거",
+  "Description": "aiops- 접두사 알람이 ALARM 상태로 전환될 때 InvokeHarness Lambda를 호출합니다.",
+  "Name": "aiops-alarm-to-agent",
+  "State": "DISABLED",
+  "EventPattern": {
+    "source": ["aws.cloudwatch"],
+    "detail-type": ["CloudWatch Alarm State Change"],
+    "detail": {
+      "alarmName": [
+        {
+          "prefix": "aiops-"
+        }
+      ],
+      "state": {
+        "value": ["ALARM"]
+      }
+    }
+  },
+  "Targets": [
+    {
+      "Id": "invoke-harness-lambda",
+      "Arn": "arn:aws:lambda:ap-northeast-2:123456789012:function:aiops-invoke-harness",
+      "RetryPolicy": {
+        "MaximumRetryAttempts": 2,
+        "MaximumEventAgeInSeconds": 300
+      },
+      "DeadLetterConfig": {
+        "Arn": "arn:aws:sqs:ap-northeast-2:123456789012:aiops-dlq"
+      }
+    }
+  ],
+  "Tags": [
+    {
+      "Key": "Project",
+      "Value": "AIOps"
+    },
+    {
+      "Key": "Environment",
+      "Value": "Production"
+    },
+    {
+      "Key": "ManagedBy",
+      "Value": "ai-agent"
+    }
+  ]
+}

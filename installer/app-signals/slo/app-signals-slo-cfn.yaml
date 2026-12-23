@@ -1,0 +1,154 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Application Signals SLOs (latency + availability) for one operation of an existing instrumented service, and an
+  optional CloudWatch alarm on its fault rate that publishes to the platform SNS topic (.generated/sns-topic-arn).
+  Deploy once per service/operation. Deploy only after the service has reported Application Signals metrics:
+  Application Signals rejects SLOs on operations that have not reported standard metrics yet.
+
+Parameters:
+  Environment:
+    Type: String
+    Description: Application Signals Environment of the service, e.g. eks:<app-cluster>/<namespace>
+    AllowedPattern: '.+'
+  ServiceName:
+    Type: String
+    Description: Application Signals service name (usually the Kubernetes workload name)
+    AllowedPattern: '.+'
+  OperationName:
+    Type: String
+    Description: 'Operation, e.g. "POST /orders" (as shown in the Application Signals console)'
+    AllowedPattern: '.+'
+  SloNamePrefix:
+    Type: String
+    Description: Prefix for SLO and alarm names (lowercase letters, digits, hyphens)
+    AllowedPattern: '^[a-z0-9-]{1,60}$'
+  LatencyThresholdMs:
+    Type: Number
+    Default: 1000
+    Description: p99 latency threshold (ms)
+  AvailabilityThreshold:
+    Type: Number
+    Default: 99
+    Description: Per-period availability threshold (%)
+  AttainmentGoal:
+    Type: Number
+    Default: 99
+    Description: Share of good periods over the rolling 1-day interval (%)
+  FaultRateAlarmPercent:
+    Type: Number
+    Default: 5
+    Description: Fault (5xx) rate that triggers the alarm after 3 consecutive minutes (%)
+  AlarmTopicArn:
+    Type: String
+    Default: ''
+    Description: Optional SNS topic ARN (the platform alert topic, see .generated/sns-topic-arn)
+
+Conditions:
+  HasAlarmTopic: !Not [!Equals [!Ref AlarmTopicArn, '']]
+
+Resources:
+  LatencySlo:
+    Type: AWS::ApplicationSignals::ServiceLevelObjective
+    Properties:
+      Name: !Sub '${SloNamePrefix}-latency'
+      Description: !Sub '${ServiceName} ${OperationName} p99 latency'
+      Sli:
+        SliMetric:
+          KeyAttributes:
+            Type: Service
+            Name: !Ref ServiceName
+            Environment: !Ref Environment
+          OperationName: !Ref OperationName
+          MetricType: LATENCY
+          Statistic: p99
+          PeriodSeconds: 60
+        MetricThreshold: !Ref LatencyThresholdMs
+        ComparisonOperator: LessThanOrEqualTo
+      Goal:
+        Interval:
+          RollingInterval:
+            DurationUnit: DAY
+            Duration: 1
+        AttainmentGoal: !Ref AttainmentGoal
+        WarningThreshold: 50
+      BurnRateConfigurations:
+        - LookBackWindowMinutes: 60
+
+  AvailabilitySlo:
+    Type: AWS::ApplicationSignals::ServiceLevelObjective
+    Properties:
+      Name: !Sub '${SloNamePrefix}-availability'
+      Description: !Sub '${ServiceName} ${OperationName} availability (5xx and span errors count as faults)'
+      Sli:
+        SliMetric:
+          KeyAttributes:
+            Type: Service
+            Name: !Ref ServiceName
+            Environment: !Ref Environment
+          OperationName: !Ref OperationName
+          MetricType: AVAILABILITY
+          PeriodSeconds: 60
+        MetricThreshold: !Ref AvailabilityThreshold
+        ComparisonOperator: GreaterThanOrEqualTo
+      Goal:
+        Interval:
+          RollingInterval:
+            DurationUnit: DAY
+            Duration: 1
+        AttainmentGoal: !Ref AttainmentGoal
+        WarningThreshold: 50
+      BurnRateConfigurations:
+        - LookBackWindowMinutes: 60
+
+  # Fault rate >= FaultRateAlarmPercent for 3 minutes → SNS (RCA start signal; the AI agent subscribes to this topic)
+  FaultAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: HasAlarmTopic
+    Properties:
+      AlarmName: !Sub '${SloNamePrefix}-fault-rate'
+      AlarmDescription: !Sub >-
+        ${ServiceName} ${OperationName} fault rate >= ${FaultRateAlarmPercent}% for 3 minutes. Next step:
+        python3 app-signals/rca/rca.py --environment ${Environment} --service ${ServiceName}
+        --operation "${OperationName}" --minutes 15
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: !Ref FaultRateAlarmPercent
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 3
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopicArn]
+      OKActions: [!Ref AlarmTopicArn]
+      Metrics:
+        - Id: faults
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: ApplicationSignals
+              MetricName: Fault
+              Dimensions:
+                - { Name: Environment, Value: !Ref Environment }
+                - { Name: Service, Value: !Ref ServiceName }
+                - { Name: Operation, Value: !Ref OperationName }
+            Period: 60
+            Stat: Sum
+        - Id: requests
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: ApplicationSignals
+              MetricName: Latency
+              Dimensions:
+                - { Name: Environment, Value: !Ref Environment }
+                - { Name: Service, Value: !Ref ServiceName }
+                - { Name: Operation, Value: !Ref OperationName }
+            Period: 60
+            Stat: SampleCount
+        - Id: faultRate
+          Label: fault rate (%)
+          ReturnData: true
+          Expression: 'IF(requests > 0, 100 * faults / requests, 0)'
+
+Outputs:
+  LatencySloArn:
+    Value: !Ref LatencySlo
+  AvailabilitySloArn:
+    Value: !Ref AvailabilitySlo

@@ -1,0 +1,160 @@
+# =============================================================================
+# Multi-Account / Multi-Region 설정 예제
+# 멀티 계정 / 멀티 리전 구성 파일
+# -----------------------------------------------------------------------------
+# 이 파일은 DB 모니터링 플랫폼이 여러 AWS 계정과 리전에 걸쳐
+# DB 인스턴스를 탐색하고 모니터링할 수 있도록 설정합니다.
+#
+# 아키텍처:
+#   Hub (중앙) 계정: 모니터링 플랫폼 (EKS, Prometheus, Grafana) 설치됨
+#   Spoke (대상) 계정: 모니터링 대상 DB가 존재하는 계정들
+#
+# Hub 계정에서 Spoke 계정으로 AssumeRole을 통해 크로스 계정 접근합니다.
+# 각 Spoke 계정에는 DBMonitoringTargetRole이 사전 배포되어 있어야 합니다.
+# (target-role-cfn.yaml 참조)
+# ExternalId는 기본 db-monitoring-<대상 계정 ID>입니다. 기존 역할에 다른
+# 신뢰 조건이 있으면 해당 accounts 항목에 external_id: "역할의 값"을 설정합니다.
+# =============================================================================
+
+# =============================================================================
+# 계정 목록 (Accounts)
+# =============================================================================
+accounts:
+
+  # ---------------------------------------------------------------------------
+  # Hub 계정 - 모니터링 플랫폼 자체가 설치된 계정
+  # ---------------------------------------------------------------------------
+  # Hub 계정은 IRSA를 통해 직접 AWS API에 접근하므로 role_arn이 불필요합니다.
+  - account_id: "111111111111"
+    role_arn: ""
+    regions:
+      - "ap-northeast-2"
+      - "us-east-1"
+    description: "Hub Account - Monitoring Platform"
+    # 이 계정에서 모니터링할 DB 엔진 유형 (비워두면 모든 엔진 탐색)
+    engines: []
+    # 계정 레벨 태그 (Exporter에 추가됨)
+    tags:
+      environment: "hub"
+      team: "platform"
+
+  # ---------------------------------------------------------------------------
+  # Production 계정 - 운영 환경 DB
+  # ---------------------------------------------------------------------------
+  - account_id: "222222222222"
+    role_arn: "arn:aws:iam::222222222222:role/DBMonitoringTargetRole"
+    external_id: "db-monitoring-222222222222"
+    regions:
+      - "ap-northeast-2"
+      - "us-east-1"
+    description: "Production Account"
+    # 특정 엔진만 모니터링 (비워두면 모든 엔진)
+    engines:
+      - "aurora-mysql"
+      - "aurora-postgresql"
+      - "redis"
+      - "dynamodb"
+    tags:
+      environment: "production"
+      team: "backend"
+
+  # ---------------------------------------------------------------------------
+  # Development 계정 - 개발 환경 DB
+  # ---------------------------------------------------------------------------
+  - account_id: "333333333333"
+    role_arn: "arn:aws:iam::333333333333:role/DBMonitoringTargetRole"
+    regions:
+      - "ap-northeast-2"
+    description: "Development Account"
+    engines: []
+    tags:
+      environment: "development"
+      team: "backend"
+
+  # ---------------------------------------------------------------------------
+  # Data Analytics 계정 - 데이터 분석용 DB
+  # ---------------------------------------------------------------------------
+  - account_id: "444444444444"
+    role_arn: "arn:aws:iam::444444444444:role/DBMonitoringTargetRole"
+    regions:
+      - "ap-northeast-2"
+      - "us-west-2"
+    description: "Data Analytics Account"
+    engines:
+      - "aurora-postgresql"
+      - "dynamodb"
+    tags:
+      environment: "analytics"
+      team: "data"
+
+  # ---------------------------------------------------------------------------
+  # Game Service 계정 - 게임 서비스 DB
+  # ---------------------------------------------------------------------------
+  # - account_id: "555555555555"
+  #   role_arn: "arn:aws:iam::555555555555:role/DBMonitoringTargetRole"
+  #   regions:
+  #     - "ap-northeast-2"
+  #     - "us-east-1"
+  #     - "eu-west-1"
+  #   description: "Game Service Account"
+  #   engines:
+  #     - "aurora-mysql"
+  #     - "redis"
+  #     - "dynamodb"
+  #   tags:
+  #     environment: "production"
+  #     team: "game"
+
+# =============================================================================
+# 글로벌 설정 (Global Settings)
+# =============================================================================
+global:
+  # 기본 탐색 간격 (CronJob 스케줄과 별개로, 스크립트 내부 throttling용)
+  discovery_interval: "1h"
+
+  # Hub 계정 ID (Auto-Discovery가 설치된 계정)
+  hub_account_id: "111111111111"
+
+  # 기본 네임스페이스
+  namespace: "db-monitoring"
+
+  # AssumeRole 세션 지속 시간 (초)
+  assume_role_duration: 3600
+
+  # API 호출 간 대기 시간 (Rate limiting 방지, 밀리초)
+  api_throttle_ms: 100
+
+  # 최대 동시 계정 처리 수 (1 = 순차 처리)
+  max_concurrent_accounts: 1
+
+# =============================================================================
+# 네트워크 연결 매트릭스 (Network Connectivity Matrix)
+# 각 계정/리전 간 네트워크 연결 방식 기록 (참조용)
+# =============================================================================
+network_connectivity:
+  # Hub 계정 ↔ Production 계정 (같은 리전)
+  - source_account: "111111111111"
+    target_account: "222222222222"
+    region: "ap-northeast-2"
+    connectivity_type: "transit-gateway"
+    tgw_id: "tgw-0abc123def456"
+    notes: "Transit Gateway를 통한 연결"
+
+  # Hub 계정 ↔ Development 계정 (같은 리전)
+  - source_account: "111111111111"
+    target_account: "333333333333"
+    region: "ap-northeast-2"
+    connectivity_type: "vpc-peering"
+    peering_id: "pcx-0abc123def456"
+    notes: "VPC Peering을 통한 연결"
+
+  # Hub 계정 ↔ Production 계정 (크로스 리전)
+  - source_account: "111111111111"
+    target_account: "222222222222"
+    region: "us-east-1"
+    connectivity_type: "transit-gateway-inter-region"
+    tgw_id: "tgw-0abc123def456"
+    notes: "Inter-region Transit Gateway peering"
+
+  # DynamoDB는 네트워크 연결 불필요 (CloudWatch API 사용)
+  # ElastiCache, RDS는 반드시 네트워크 연결 필요

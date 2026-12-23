@@ -1,0 +1,38 @@
+# opt-in: --optional pg-function-stats (PG_OPTIONAL_QUERIES=pg-function-stats)
+# 기본 OFF / Custom □: track_functions enabling adds workload overhead; this file never changes it.
+# Explicit enable only after measurement, 300s cache, no function identity labels.
+# Disable by removing the optional name; existing function stats can survive setting changes.
+pg_opt_function_stats:
+  query: |
+    SELECT current_database() AS database,
+           CASE WHEN current_setting('track_functions')='none' THEN 0 ELSE 1 END AS tracking_enabled,
+           current_setting('track_functions') AS tracking_mode,
+           COUNT(*) AS functions_observed,
+           COALESCE(SUM(calls),0) AS calls,
+           COALESCE(SUM(total_time),0)/1000.0 AS total_seconds,
+           COALESCE(SUM(self_time),0)/1000.0 AS self_seconds
+    FROM pg_stat_user_functions
+  master: false
+  cache_seconds: 300
+  metrics:
+  - database:
+      usage: LABEL
+      description: Connected database
+  - tracking_enabled:
+      usage: GAUGE
+      description: 0 if this session sees track_functions=none; application sessions may override setting
+  - tracking_mode:
+      usage: LABEL
+      description: none/pl/all, session-visible mode only
+  - functions_observed:
+      usage: GAUGE
+      description: Tracked functions represented; old stats may remain after tracking disabled
+  - calls:
+      usage: GAUGE
+      description: Sum of cumulative function calls; resets/DDL can reduce sum
+  - total_seconds:
+      usage: GAUGE
+      description: Sum of inclusive function execution times; nested calls may double count
+  - self_seconds:
+      usage: GAUGE
+      description: Sum of exclusive function execution times

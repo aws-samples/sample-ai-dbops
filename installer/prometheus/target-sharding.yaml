@@ -1,0 +1,263 @@
+# ⚠️ AUDIT I10/I11: 참고용 템플릿 — deploy.sh 가 자동 적용하지 않으며 그대로 kubectl apply 하면 미치환 변수로 실패합니다.
+# =============================================================================
+# Prometheus Target Sharding (hashmod 기반)
+# 50+ DB 인스턴스 환경에서 수집 부하를 분산하는 StatefulSet 구성
+# =============================================================================
+# 원리:
+#   - 각 Prometheus Pod에 POD_SHARD_ID 환경변수가 자동 할당 (0, 1, 2, ...)
+#   - relabel_configs의 hashmod로 타겟을 샤드에 균등 분배
+#   - 모든 샤드가 동일 AMP로 remote_write → 중앙 집계 유지
+#
+# 사용 조건:
+#   - config.yaml의 monitoring.shard_count >= 2
+#   - DB 인스턴스 50개 이상 권장 (그 미만이면 단일 Prometheus로 충분)
+#
+# 참조: https://prometheus.io/docs/prometheus/latest/configuration/configuration/#relabel_config
+# =============================================================================
+
+---
+# =============================================================================
+# StatefulSet: Prometheus Sharded Instances
+# =============================================================================
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: prometheus-sharded
+  namespace: ${NAMESPACE:-db-monitoring}
+  labels:
+    app: prometheus
+    component: sharded-collector
+    app.kubernetes.io/part-of: db-monitoring
+spec:
+  # 샤드 수 = replicas (config.yaml의 monitoring.shard_count와 동일하게 설정)
+  replicas: ${SHARD_COUNT:-4}
+  serviceName: prometheus-sharded
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: prometheus
+      component: sharded-collector
+  template:
+    metadata:
+      labels:
+        app: prometheus
+        component: sharded-collector
+      annotations:
+        prometheus.io/scrape: "false"  # 자기 자신은 스크래핑하지 않음
+    spec:
+      serviceAccountName: prometheus-server
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        fsGroup: 65534
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v2.53.0
+          args:
+            - "--config.file=/etc/prometheus/prometheus.yml"
+            - "--storage.tsdb.path=/prometheus"
+            - "--storage.tsdb.retention.time=2h"
+            - "--web.enable-lifecycle"
+            - "--web.enable-admin-api"
+          ports:
+            - name: http
+              containerPort: 9090
+              protocol: TCP
+          env:
+            # StatefulSet ordinal index → 샤드 ID로 사용
+            # prometheus-sharded-0 → SHARD_ID=0, prometheus-sharded-1 → SHARD_ID=1, ...
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+            - name: storage
+              mountPath: /prometheus
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              cpu: 2000m
+              memory: 4Gi
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+        # --- Sidecar: config reloader ---
+        - name: config-reloader
+          image: jimmidyson/configmap-reload:v0.12.0
+          args:
+            - "--volume-dir=/etc/prometheus"
+            - "--webhook-url=http://127.0.0.1:9090/-/reload"
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+              readOnly: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 50m
+              memory: 64Mi
+      volumes:
+        - name: config
+          configMap:
+            name: prometheus-sharded-config
+      terminationGracePeriodSeconds: 300
+  volumeClaimTemplates:
+    - metadata:
+        name: storage
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: gp3
+        resources:
+          requests:
+            storage: 20Gi
+
+---
+# =============================================================================
+# Headless Service (StatefulSet용)
+# =============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus-sharded
+  namespace: ${NAMESPACE:-db-monitoring}
+  labels:
+    app: prometheus
+    component: sharded-collector
+spec:
+  clusterIP: None
+  ports:
+    - name: http
+      port: 9090
+      targetPort: http
+  selector:
+    app: prometheus
+    component: sharded-collector
+
+---
+# =============================================================================
+# ConfigMap: Prometheus 설정 (hashmod 샤딩 relabel 포함)
+# =============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-sharded-config
+  namespace: ${NAMESPACE:-db-monitoring}
+  labels:
+    app: prometheus
+    component: sharded-collector
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      scrape_timeout: 10s
+      evaluation_interval: 15s
+      # 샤드 식별 외부 라벨 (AMP에서 구분용)
+      external_labels:
+        cluster: "${EKS_CLUSTER_NAME}"
+        # __pod_shard_id__는 relabel에서 주입됨
+
+    # AMP Remote Write (모든 샤드가 동일 엔드포인트로 전송)
+    remote_write:
+      - url: "${AMP_ENDPOINT}api/v1/remote_write"
+        sigv4:
+          region: "${AWS_REGION}"
+        queue_config:
+          max_samples_per_send: 1000
+          max_shards: 200
+          capacity: 2500
+
+    scrape_configs:
+      # =================================================================
+      # DB Exporter 스크래핑 (hashmod 샤딩 적용)
+      # =================================================================
+      - job_name: 'db-exporters-sharded'
+        scrape_interval: 15s
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names:
+                - ${NAMESPACE:-db-monitoring}
+        relabel_configs:
+          # 1. prometheus.io/scrape=true인 Pod만 수집
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: "true"
+
+          # 2. ★ hashmod 샤딩 ★
+          # __address__를 해싱하여 SHARD_COUNT로 나눈 나머지를 계산
+          # 자신의 샤드 ID와 일치하는 타겟만 수집
+          - source_labels: [__address__]
+            modulus: ${SHARD_COUNT:-4}
+            target_label: __tmp_hash
+            action: hashmod
+
+          # 3. 현재 Pod의 샤드 ID와 매칭되지 않는 타겟 드롭
+          # ⚠️ ConfigMap 내부에서는 shell 치환($(...))이 동작하지 않으므로 리터럴 문자열이 됨.
+          #    StatefulSet initContainer가 Pod ordinal을 추출해 아래 ${SHARD_ID}를 sed로 치환한 뒤
+          #    Prometheus를 기동해야 함 (파일 하단 "샤딩 InitContainer 방식" 참조).
+          - source_labels: [__tmp_hash]
+            regex: "${SHARD_ID}"
+            action: keep
+
+          # 4. 커스텀 메트릭 경로 지원
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+
+          # 5. 커스텀 포트 지원
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__
+
+          # 6. 메타데이터 라벨 추가
+          - action: labelmap
+            regex: __meta_kubernetes_pod_label_(.+)
+          - source_labels: [__meta_kubernetes_namespace]
+            action: replace
+            target_label: namespace
+          - source_labels: [__meta_kubernetes_pod_name]
+            action: replace
+            target_label: pod
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            action: replace
+            target_label: service
+          - source_labels: [__meta_kubernetes_pod_label_target]
+            action: replace
+            target_label: db_instance
+
+---
+# =============================================================================
+# 샤딩 InitContainer 방식 (필수 — 위 relabel의 regex: "${SHARD_ID}" 치환용)
+# StatefulSet ordinal을 추출해 prometheus.yml의 ${SHARD_ID}를 실제 숫자로 렌더링해야 함.
+# (치환하지 않으면 "${SHARD_ID}" 리터럴이 hash 값과 매칭되지 않아 ALL 타겟 드롭)
+# =============================================================================
+# 프로덕션 권장: Prometheus Operator의 shards 기능 또는
+# Thanos Receive hashring을 사용하면 더 자동화된 샤딩이 가능합니다.
+#
+# 참고 - 수동 샤드 ID 설정 스크립트 (initContainer에서 실행):
+#
+# #!/bin/sh
+# # Pod 이름에서 ordinal 추출
+# SHARD_ID=$(echo $HOSTNAME | grep -oP '\d+$')
+# # prometheus.yml에 환경변수 치환
+# sed -i "s/\${SHARD_ID}/$SHARD_ID/g" /etc/prometheus/prometheus.yml
+# sed -i "s/\${SHARD_COUNT}/${SHARD_COUNT}/g" /etc/prometheus/prometheus.yml
+# =============================================================================

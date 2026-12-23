@@ -1,0 +1,71 @@
+# RDS Oracle PromQL Metrics — 공식 Oracle exporter + custom-metrics/oracle/official (AUDIT C08)
+engine: oracle
+
+buffer:
+  buffer_cache_hit_ratio:
+    query: '(1 - rate(oracledb_rt_sysstat_counters_physical_reads{instance=~"$instance"}[5m]) / clamp_min(rate(oracledb_rt_sysstat_counters_consistent_gets{instance=~"$instance"}[5m]) + rate(oracledb_rt_sysstat_counters_db_block_gets{instance=~"$instance"}[5m]), 1)) * 100'
+    description: "Buffer Cache Hit Ratio (%)"
+    unit: percent
+    warning_threshold: 95
+    critical_threshold: 85
+
+  physical_reads_per_sec:
+    query: 'rate(oracledb_rt_sysstat_counters_physical_reads{instance=~"$instance"}[5m])'
+    description: "초당 물리적 읽기 (disk I/O)"
+    unit: per_second
+
+  consistent_gets_per_sec:
+    query: 'rate(oracledb_rt_sysstat_counters_consistent_gets{instance=~"$instance"}[5m])'
+    description: "초당 논리적 읽기 (consistent read)"
+    unit: per_second
+
+sessions:
+  active_sessions:
+    query: 'oracledb_rt_sessions_summary_active_sessions{instance=~"$instance"}'
+    description: "Active 세션 수"
+    unit: count
+    warning_threshold: 50
+    critical_threshold: 100
+
+  blocked_sessions:
+    query: 'oracledb_rt_blocking_sessions_blocked_count{instance=~"$instance"}'
+    description: "Blocked 세션 수"
+    unit: count
+    critical_threshold: 1
+
+waits:
+  enqueue_waits_per_sec:
+    query: 'rate(oracledb_rt_system_events_by_class_total_waits{wait_class="Concurrency",instance=~"$instance"}[5m])'
+    description: "초당 enqueue(lock) 대기"
+    unit: per_second
+    warning_threshold: 10
+
+  redo_log_space_wait:
+    query: 'rate(oracledb_rt_redo_contention_value{stat_name="redo log space requests",instance=~"$instance"}[5m])'
+    description: "Redo log space 대기 시간"
+    unit: ms_per_second
+
+performance:
+  execute_count_per_sec:
+    query: 'rate(oracledb_rt_sysstat_counters_execute_count{instance=~"$instance"}[5m])'
+    description: "초당 SQL 실행 수"
+    unit: per_second
+
+  parse_count_per_sec:
+    query: 'rate(oracledb_rt_sysstat_counters_parse_count_total{instance=~"$instance"}[5m])'
+    description: "초당 parse 수 (hard + soft)"
+    unit: per_second
+
+  hard_parse_per_sec:
+    query: 'rate(oracledb_rt_sysstat_counters_parse_count_hard{instance=~"$instance"}[5m])'
+    description: "초당 hard parse 수"
+    unit: per_second
+    warning_threshold: 50
+
+tablespace:
+  tablespace_usage_pct:
+    query: 'oracledb_deep_tablespace_usage_used_pct{instance=~"$instance"}'
+    description: "테이블스페이스 사용률 (%)"
+    unit: percent
+    warning_threshold: 80
+    critical_threshold: 90

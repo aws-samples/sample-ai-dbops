@@ -1,0 +1,108 @@
+[
+  {"name": "list_monitored_services", "arguments": {}, "expect_text": "\"allowed_environments\""},
+
+  {"name": "find_traces", "arguments": {"service_name": "order-api"}, "expect_text": "\"root_cause_summary\""},
+  {"name": "find_traces", "arguments": {"service_name": "payment-service", "environment": "{{environment}}",
+                                        "start_time": "{{now-30m}}", "end_time": "{{now}}", "max_results": 5}},
+  {"name": "find_traces", "arguments": {"service_name": "inventory-service", "min_response_time_seconds": 0.001,
+                                        "max_results": 5}},
+  {"name": "find_traces", "arguments": {"service_name": "order-api", "environment": "{{environment}}",
+                                        "has_fault": true, "has_error": true, "max_results": 5}},
+  {"name": "find_traces", "arguments": {"service_name": "order-api", "max_results": 2}},
+  {"name": "get_xray_trace", "arguments": {"trace_ids": "{{trace_ids}}"}, "expect_text": "\"segments\""},
+
+  {"name": "query_service_metrics", "arguments": {"service_name": "order-api", "metric_name": "Latency",
+                                                  "statistic": "Average", "hours": 1}},
+  {"name": "query_service_metrics", "arguments": {"service_name": "payment-service", "metric_name": "Fault",
+                                                  "statistic": "Sum", "hours": 1}},
+  {"name": "query_service_metrics", "arguments": {"service_name": "inventory-service", "metric_name": "Latency",
+                                                  "statistic": "Maximum", "hours": 1}},
+  {"name": "get_endpoint_performance", "arguments": {"service_name": "order-api", "hours": 1},
+   "expect_text": "application_signals"},
+  {"name": "get_endpoint_performance", "arguments": {"service_name": "payment-service",
+                                                     "environment": "{{environment}}", "hours": 1}},
+  {"name": "get_endpoint_performance", "arguments": {"service_name": "inventory-service", "hours": 1}},
+  {"name": "get_endpoint_performance", "arguments": {"service_name": "order-api", "hours": 24}},
+  {"name": "get_endpoint_performance", "arguments": {"service_name": "payment-service", "hours": 24}},
+
+  {"name": "list_change_events", "arguments": {
+    "start_time": "{{now-3h}}", "end_time": "{{now}}",
+    "service_key_attributes": {"Type": "Service", "Name": "order-api", "Environment": "{{environment}}"}},
+   "expect_text": "\"change_events\""},
+  {"name": "get_group_dependencies", "arguments": {"group_name": "{{environment}}"}},
+  {"name": "list_slos", "arguments": {"key_attributes": {"$json": {
+    "Type": "Service", "Name": "order-api", "Environment": "{{environment}}"}}}},
+
+  {"name": "audit_services", "blocking": false, "arguments": {
+    "service_targets": {"$json": [{"Type": "service", "Data": {"Service": {
+      "Type": "Service", "Name": "order-api", "Environment": "{{environment}}"}}}]},
+    "start_time": "{{now-30m}}", "end_time": "{{now}}"}},
+  {"name": "audit_service_operations", "blocking": false, "arguments": {
+    "operation_targets": {"$json": [{"Type": "service_operation", "Data": {"ServiceOperation": {
+      "Service": {"Type": "Service", "Name": "order-api", "Environment": "{{environment}}"},
+      "Operation": "POST /orders", "MetricType": "Latency"}}}]},
+    "start_time": "{{now-30m}}", "end_time": "{{now}}"}},
+
+  {"name": "find_traces", "expect_error": true, "expect_text": "is not an allowed environment",
+   "arguments": {"service_name": "order-api", "environment": "eks:not-this-cluster/default"}},
+  {"name": "find_traces", "expect_error": true, "expect_text": "wildcards are not accepted",
+   "arguments": {"service_name": "*"}},
+  {"name": "find_traces", "expect_error": true, "expect_text": "Invalid argument: service_name",
+   "arguments": {"service_name": "order-api\" OR service(\"x\")"}},
+  {"name": "get_xray_trace", "expect_error": true, "expect_text": "trace_ids: expected",
+   "arguments": {"trace_ids": "not-a-trace-id"}},
+  {"name": "get_xray_trace", "expect_error": true, "optional": true,
+   "expect_text": "no segment in an allowed environment", "arguments": {"trace_ids": "{{foreign_trace_id}}"}},
+  {"name": "query_service_metrics", "expect_error": true,
+   "expect_text": "is not a service of the allowed environment",
+   "arguments": {"service_name": "not-a-service-of-this-environment", "metric_name": "Latency"}},
+  {"name": "query_service_metrics", "expect_error": true, "expect_text": "wildcards are not accepted",
+   "arguments": {"service_name": "*", "metric_name": "Latency"}},
+  {"name": "query_service_metrics", "expect_error": true, "expect_text": "hours must be an integer from 1 to 24",
+   "arguments": {"service_name": "order-api", "metric_name": "Latency", "hours": 168}},
+  {"name": "get_endpoint_performance", "expect_error": true, "expect_text": "is not an allowed environment",
+   "arguments": {"service_name": "order-api", "environment": "eks:not-this-cluster/default"}},
+  {"name": "get_endpoint_performance", "expect_error": true, "expect_text": "service_name is required",
+   "arguments": {"hours": 1}},
+  {"name": "get_endpoint_performance", "expect_error": true, "expect_text": "this server excludes",
+   "arguments": {"service_name": "order-api", "operation": "GET /chaos"}},
+  {"name": "list_change_events", "expect_error": true, "expect_text": "service_key_attributes is required",
+   "arguments": {"start_time": "{{now-3h}}", "end_time": "{{now}}"}},
+  {"name": "list_change_events", "expect_error": true, "expect_text": "is not an allowed environment",
+   "arguments": {"start_time": "{{now-3h}}", "end_time": "{{now}}", "service_key_attributes": {
+     "Type": "Service", "Name": "order-api", "Environment": "eks:not-this-cluster/default"}}},
+  {"name": "list_change_events", "expect_error": true, "expect_text": "start_time must be ISO-8601",
+   "arguments": {"start_time": "an hour ago", "end_time": "now", "service_key_attributes": {
+     "Type": "Service", "Name": "order-api", "Environment": "{{environment}}"}}},
+  {"name": "audit_services", "expect_error": true, "expect_text": "wildcards are not accepted", "arguments": {
+    "service_targets": {"$json": [{"Type": "service", "Data": {"Service": {"Type": "Service", "Name": "*"}}}]},
+    "start_time": "{{now-30m}}", "end_time": "{{now}}"}},
+  {"name": "audit_services", "expect_error": true, "expect_text": "start_time, end_time is required",
+   "arguments": {"service_targets": {"$json": [{"Type": "service", "Data": {"Service": {
+     "Type": "Service", "Name": "order-api", "Environment": "{{environment}}"}}}]}}},
+  {"name": "audit_service_operations", "expect_error": true, "expect_text": "wildcards are not accepted",
+   "arguments": {"operation_targets": {"$json": [{"Type": "service_operation", "Data": {"ServiceOperation": {
+     "Service": {"Type": "Service", "Name": "order-api", "Environment": "{{environment}}"},
+     "Operation": "*", "MetricType": "Latency"}}}]}, "start_time": "{{now-30m}}", "end_time": "{{now}}"}},
+  {"name": "audit_service_operations", "expect_error": true, "expect_text": "this server excludes",
+   "arguments": {"operation_targets": {"$json": [{"Type": "service_operation", "Data": {"ServiceOperation": {
+     "Service": {"Type": "Service", "Name": "payment-service", "Environment": "{{environment}}"},
+     "Operation": "POST /chaos/:name", "MetricType": "Latency"}}}]}, "start_time": "{{now-30m}}", "end_time": "{{now}}"}},
+  {"name": "audit_slos", "expect_error": true, "expect_text": "wildcards are not accepted", "arguments": {
+    "slo_targets": {"$json": [{"Type": "slo", "Data": {"Slo": {"SloName": "*"}}}]},
+    "start_time": "{{now-30m}}", "end_time": "{{now}}"}},
+  {"name": "audit_slos", "expect_error": true, "expect_text": "is not an SLO of an allowed service", "arguments": {
+    "slo_targets": {"$json": [{"Type": "slo", "Data": {"Slo": {"SloName": "not-an-slo-of-this-environment"}}}]},
+    "start_time": "{{now-30m}}", "end_time": "{{now}}"}},
+  {"name": "get_slo", "expect_error": true, "expect_text": "is not an SLO of an allowed service",
+   "arguments": {"slo_id": "not-an-slo-of-this-environment"}},
+  {"name": "list_slos", "expect_error": true, "expect_text": "key_attributes is required",
+   "arguments": {"key_attributes": "{}"}},
+  {"name": "list_slos", "expect_error": true, "expect_text": "is not a service of the allowed environment",
+   "arguments": {"key_attributes": {"$json": {"Type": "Service", "Name": "not-a-service-of-this-environment"}}}},
+  {"name": "get_group_dependencies", "expect_error": true, "expect_text": "is not an allowed environment",
+   "arguments": {"group_name": "eks:not-this-cluster/default"}},
+  {"name": "get_group_dependencies", "expect_error": true, "expect_text": "wildcards are not accepted",
+   "arguments": {"group_name": "*"}},
+  {"name": "create_instrumentation", "expect_error": true, "expect_text": "Unknown tool", "arguments": {}}
+]

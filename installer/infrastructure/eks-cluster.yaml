@@ -1,0 +1,172 @@
+# =============================================================================
+# eksctl ClusterConfig - DB 모니터링 플랫폼용 EKS 클러스터
+# 기존 VPC/서브넷을 사용하여 프라이빗 서브넷에 노드 그룹을 배포합니다.
+#
+# 사용법:
+#   1. 플레이스홀더를 실제 값으로 교체하세요
+#   2. eksctl create cluster -f infrastructure/eks-cluster.yaml
+#
+# 플레이스홀더:
+#   ${CLUSTER_NAME}  - EKS 클러스터 이름 (예: db-monitoring-prod)
+#   ${REGION}        - AWS 리전 (예: ap-northeast-2)
+#   ${VPC_ID}        - 기존 VPC ID
+#   ${SUBNET_IDS}    - 프라이빗 서브넷 ID (쉼표 구분)
+#   ${AMP_WORKSPACE_ARN} - AMP 워크스페이스 ARN
+# =============================================================================
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+
+metadata:
+  name: ${CLUSTER_NAME}
+  region: ${REGION}
+  version: "${EKS_VERSION}"
+  tags:
+    project: db-monitoring
+    environment: production
+    managed-by: eksctl
+
+# -----------------------------------------------------------------------------
+# VPC 설정: 기존 VPC와 프라이빗 서브넷 사용
+# 새 VPC를 생성하지 않고 DB가 있는 VPC 또는 피어링된 VPC를 사용합니다.
+# -----------------------------------------------------------------------------
+vpc:
+  id: ${VPC_ID}
+  subnets:
+    private:
+      # 프라이빗 서브넷에 노드를 배포하여 보안을 강화합니다. 최소 2개 AZ에 걸쳐 배포하세요.
+      # P-TECH-1: 서브넷 맵 키로 subnet ID 자체를 사용합니다(리전 독립적).
+      #   AZ 이름(예: ap-northeast-2a)을 키로 하드코딩하면 다른 리전에서 eksctl AZ 매핑 오류가 납니다.
+      #   eksctl은 subnet ID로부터 AZ를 자동 조회하므로 리전에 무관하게 동작합니다.
+      ${PRIVATE_SUBNET_1}:
+        id: ${PRIVATE_SUBNET_1}
+      ${PRIVATE_SUBNET_2}:
+        id: ${PRIVATE_SUBNET_2}
+      ${PRIVATE_SUBNET_3}:
+        id: ${PRIVATE_SUBNET_3}
+  clusterEndpoints:
+    # 프라이빗 엔드포인트: VPC 내부에서만 API 서버에 접근
+    privateAccess: true
+    # 퍼블릭 엔드포인트: 초기 설정 후 비활성화 권장
+    publicAccess: true
+
+# -----------------------------------------------------------------------------
+# IAM & OIDC: IRSA(IAM Roles for Service Accounts) 활성화
+# Pod 수준의 세밀한 IAM 권한 제어를 가능하게 합니다.
+# -----------------------------------------------------------------------------
+iam:
+  withOIDC: true
+  serviceAccounts:
+    # Prometheus - AMP RemoteWrite 권한
+    - metadata:
+        name: prometheus
+        namespace: db-monitoring
+        labels:
+          app.kubernetes.io/name: prometheus
+          app.kubernetes.io/component: server
+      wellKnownPolicies:
+        # AMP(Amazon Managed Prometheus)에 메트릭을 원격 쓰기할 수 있는 권한
+        ampIngest: true
+      attachPolicyARNs:
+        - "arn:aws:iam::aws:policy/AmazonPrometheusRemoteWriteAccess"
+
+    # Grafana - AMP 쿼리 권한 (AMG 대신 자체 Grafana 사용 시)
+    - metadata:
+        name: grafana
+        namespace: db-monitoring
+        labels:
+          app.kubernetes.io/name: grafana
+      attachPolicyARNs:
+        - "arn:aws:iam::aws:policy/AmazonPrometheusQueryAccess"
+
+    # External Secrets Operator - Secrets Manager 읽기 권한
+    - metadata:
+        name: external-secrets
+        namespace: db-monitoring
+        labels:
+          app.kubernetes.io/name: external-secrets
+      attachPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action:
+              - secretsmanager:GetSecretValue
+              - secretsmanager:DescribeSecret
+            Resource: "arn:aws:secretsmanager:${REGION}:*:secret:db-monitoring/*"
+
+# -----------------------------------------------------------------------------
+# 매니지드 노드 그룹: 모니터링 워크로드용
+# Exporter + Prometheus가 실행되는 노드 그룹입니다.
+# -----------------------------------------------------------------------------
+managedNodeGroups:
+  - name: monitoring-nodes
+    # m5.large: 2 vCPU, 8GB RAM - Prometheus + Exporter 구동에 적합
+    instanceType: m5.large
+    # 기본 3대로 HA 구성 (최소 2대, 최대 5대 오토스케일링)
+    desiredCapacity: 3
+    minSize: 2
+    maxSize: 5
+    # 프라이빗 서브넷에만 배포 (인터넷 직접 노출 방지)
+    privateNetworking: true
+    # Graviton 인스턴스로 비용 절감 시 아래 주석 해제
+    # instanceType: m6g.large
+
+    labels:
+      role: monitoring
+      workload-type: observability
+
+    tags:
+      nodegroup-role: monitoring
+      auto-scaling: "true"
+
+    # 볼륨 설정 (Prometheus TSDB 임시 저장용)
+    volumeSize: 50
+    volumeType: gp3
+    volumeIOPS: 3000
+    volumeThroughput: 125
+
+    # IMDSv2 필수 (보안 모범 사례)
+    disableIMDSv1: true
+
+    iam:
+      withAddonPolicies:
+        # VPC CNI 플러그인 권한
+        autoScaler: true
+        # CloudWatch 로그 전송
+        cloudWatch: true
+
+    # Taint 설정: 모니터링 워크로드만 이 노드에 스케줄링
+    # 필요 시 주석 해제
+    # taints:
+    #   - key: dedicated
+    #     value: monitoring
+    #     effect: NoSchedule
+
+# -----------------------------------------------------------------------------
+# 애드온: EKS 관리형 애드온
+# -----------------------------------------------------------------------------
+addons:
+  - name: vpc-cni
+    version: latest
+    attachPolicyARNs:
+      - arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy
+  - name: coredns
+    version: latest
+  - name: kube-proxy
+    version: latest
+  - name: aws-ebs-csi-driver
+    version: latest
+    wellKnownPolicies:
+      ebsCSIController: true
+
+# -----------------------------------------------------------------------------
+# CloudWatch 로깅: 컨트롤 플레인 로그
+# -----------------------------------------------------------------------------
+cloudWatch:
+  clusterLogging:
+    enableTypes:
+      - api
+      - audit
+      - authenticator
+      - controllerManager
+      - scheduler
+    logRetentionInDays: 30

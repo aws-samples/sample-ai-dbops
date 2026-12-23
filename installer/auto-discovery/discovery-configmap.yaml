@@ -1,0 +1,112 @@
+# =============================================================================
+# DB Auto-Discovery ConfigMap
+# DB 자동 탐색 설정 ConfigMap
+# -----------------------------------------------------------------------------
+# 자동 탐색에 필요한 설정을 관리합니다:
+#   - 대상 계정/리전 목록
+#   - 모니터링 자격증명 시크릿 이름 패턴
+#   - 기본 레플리카 수
+#   - 자동 정리 설정
+#   - 제외할 DB 식별자 목록
+# =============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: db-discovery-config
+  namespace: db-monitoring
+  labels:
+    app: db-discovery
+    component: auto-discovery
+data:
+  # ---------------------------------------------------------------------------
+  # 자동 정리 설정
+  # true: 삭제된 DB에 대응하는 고아 Exporter를 자동 삭제
+  # false: 고아 Exporter를 그대로 유지 (수동 정리 필요)
+  # ---------------------------------------------------------------------------
+  auto_cleanup: "false"
+
+  # ---------------------------------------------------------------------------
+  # 기본 레플리카 수
+  # 새로 배포되는 Exporter의 기본 레플리카 수
+  # ---------------------------------------------------------------------------
+  default_replicas: "2"   # A1: HA 기본 2개 (podAntiAffinity로 노드 분산)
+
+  # R3/GRADE-SPLIT: 자동탐색 exporter 의 커스텀 수집 등급 (DB 태그 monitoring:grade 가 우선)
+  #   gold=realtime+standard+deep / silver=realtime+standard / bronze=realtime / none=tier 커스텀 없음
+  default_grade: "gold"
+
+  # ---------------------------------------------------------------------------
+  # 엔진별 수집 on/off
+  # 쉼표 또는 공백 구분 목록: mysql postgresql sqlserver redis dynamodb
+  # 비워두면(기본) 전체 엔진 활성 — 기존 동작과 동일(하위호환).
+  # 예) MySQL 만 자동 수집하려면: enabled_engines: "mysql"
+  # oracle 은 포함되지 않음 — RDS Oracle 은 이 auto-discovery 대상이 아니라
+  #   항상 config.yaml(databases.rds_oracle) / scripts/add-manual-target.sh 로만 등록됨.
+  # 이미 배포된 Exporter는 건드리지 않음 — 다음 탐색 주기부터 신규 발견 대상만 필터링.
+  # ---------------------------------------------------------------------------
+  enabled_engines: ""
+
+  # ---------------------------------------------------------------------------
+  # Secrets Manager 시크릿 이름 패턴
+  # {identifier}는 DB 인스턴스/클러스터 식별자로 치환됨
+  # 예: /db-monitoring/my-aurora-cluster/credentials
+  # ---------------------------------------------------------------------------
+  secret_name_pattern: "/db-monitoring/{identifier}/credentials"
+
+  # ---------------------------------------------------------------------------
+  # 제외할 DB 식별자 목록
+  # 한 줄에 하나씩 작성 (태그 기반 제외 외 추가 제외가 필요한 경우 사용)
+  # ---------------------------------------------------------------------------
+  excluded_identifiers: |
+    # 예시 - 아래에 제외할 DB 식별자를 추가하세요
+    # test-db-instance
+    # dev-temporary-cluster
+
+  # ---------------------------------------------------------------------------
+  # 대상 계정 및 리전 설정 (YAML 형식)
+  # 멀티 계정/멀티 리전 탐색 범위를 정의합니다.
+  # ---------------------------------------------------------------------------
+  accounts.yaml: |
+    # ==========================================================================
+    # 대상 AWS 계정 및 리전 설정
+    # Multi-Account / Multi-Region Target Configuration
+    # --------------------------------------------------------------------------
+    # 각 계정에 대해 다음 정보를 설정합니다:
+    #   account_id  : AWS 계정 ID (12자리)
+    #   role_arn    : 해당 계정에서 Assume할 IAM Role ARN
+    #                 (Hub 계정 자체인 경우 비워두세요)
+    #   regions     : 탐색할 리전 목록
+    #   description : 계정 설명 (로그 가독성용)
+    # ==========================================================================
+    accounts:
+      # --- Hub 계정 (모니터링 플랫폼이 설치된 계정) ---
+      # Hub 계정은 role_arn이 불필요 (IRSA 자격증명 직접 사용)
+      - account_id: "111111111111"
+        role_arn: ""
+        regions:
+          - "ap-northeast-2"
+          - "us-east-1"
+        description: "Hub Account (Monitoring Platform)"
+
+      # --- Production 계정 (크로스 계정 접근) ---
+      - account_id: "222222222222"
+        role_arn: "arn:aws:iam::222222222222:role/DBMonitoringTargetRole"
+        regions:
+          - "ap-northeast-2"
+          - "us-east-1"
+          - "eu-west-1"
+        description: "Production Account"
+
+      # --- Development 계정 ---
+      - account_id: "333333333333"
+        role_arn: "arn:aws:iam::333333333333:role/DBMonitoringTargetRole"
+        regions:
+          - "ap-northeast-2"
+        description: "Development Account"
+
+      # --- Staging 계정 ---
+      # - account_id: "444444444444"
+      #   role_arn: "arn:aws:iam::444444444444:role/DBMonitoringTargetRole"
+      #   regions:
+      #     - "ap-northeast-2"
+      #   description: "Staging Account"

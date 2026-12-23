@@ -1,0 +1,414 @@
+# =============================================================================
+# MySQL Tier C — Deep Analysis (시간 단위, 1~24시간 조절 가능)
+# MySQL 티어 C — 심층 분석 (시간 단위, 1~24시간 조절 가능)
+# =============================================================================
+# Medium DB load queries for capacity planning and optimization.
+# 용량 계획 및 최적화를 위한 중간 DB 부하 쿼리.
+#
+# ⚠️ Some queries scan system tables — run on monitoring replica if possible
+# ⚠️ 일부 쿼리는 시스템 테이블 스캔 — 가능하면 모니터링 레플리카에서 실행
+#
+# Format: mysqld_exporter custom query YAML
+# AUDIT C09: information_schema.INNODB_METRICS 컬럼은 NAME / COUNT (stat_name/stat_value 아님)
+# =============================================================================
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Table/Index Size Analysis / 테이블/인덱스 크기 분석
+# Full table size scan from information_schema
+# information_schema에서 전체 테이블 크기 스캔
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_deep_table_sizes:
+  query: |
+    SELECT
+      TABLE_SCHEMA AS schema_name,
+      TABLE_NAME AS table_name,
+      TABLE_ROWS AS estimated_rows,
+      DATA_LENGTH AS data_bytes,
+      INDEX_LENGTH AS index_bytes,
+      DATA_FREE AS free_bytes,
+      (DATA_LENGTH + INDEX_LENGTH) AS total_bytes,
+      CASE WHEN (DATA_LENGTH + INDEX_LENGTH) > 0
+        THEN ROUND(DATA_FREE / (DATA_LENGTH + INDEX_LENGTH) * 100, 2)
+        ELSE 0 END AS fragmentation_pct
+    FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA NOT IN ('mysql', 'performance_schema', 'information_schema', 'sys')
+      AND TABLE_TYPE = 'BASE TABLE'
+    ORDER BY (DATA_LENGTH + INDEX_LENGTH) DESC
+    LIMIT 50
+  metrics:
+    - schema_name:
+        usage: "LABEL"
+        description: "Schema name / 스키마 이름"
+    - table_name:
+        usage: "LABEL"
+        description: "Table name / 테이블 이름"
+    - estimated_rows:
+        usage: "GAUGE"
+        description: "Estimated row count / 추정 행 수"
+    - data_bytes:
+        usage: "GAUGE"
+        description: "Data size (bytes) / 데이터 크기(바이트)"
+    - index_bytes:
+        usage: "GAUGE"
+        description: "Index size (bytes) / 인덱스 크기(바이트)"
+    - free_bytes:
+        usage: "GAUGE"
+        description: "Free (fragmented) space (bytes) / 사용 가능한(단편화된) 공간(바이트)"
+    - total_bytes:
+        usage: "GAUGE"
+        description: "Total table size (bytes) / 총 테이블 크기(바이트)"
+    - fragmentation_pct:
+        usage: "GAUGE"
+        description: "Fragmentation percentage / 단편화 비율(%)"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Table Bloat Estimation / 테이블 팽창 추정
+# Compare DATA_FREE to total size for bloat detection
+# 팽창 감지를 위해 DATA_FREE와 전체 크기 비교
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_deep_table_bloat:
+  query: |
+    SELECT
+      TABLE_SCHEMA AS schema_name,
+      TABLE_NAME AS table_name,
+      TABLE_ROWS AS estimated_rows,
+      DATA_LENGTH AS data_bytes,
+      DATA_FREE AS free_bytes,
+      CASE WHEN DATA_LENGTH > 0
+        THEN ROUND(DATA_FREE / DATA_LENGTH * 100, 2)
+        ELSE 0 END AS bloat_pct,
+      CASE WHEN DATA_FREE > 104857600 THEN 1 ELSE 0 END AS bloat_critical
+    FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA NOT IN ('mysql', 'performance_schema', 'information_schema', 'sys')
+      AND TABLE_TYPE = 'BASE TABLE'
+      AND DATA_FREE > 10485760
+    ORDER BY DATA_FREE DESC
+    LIMIT 30
+  metrics:
+    - schema_name:
+        usage: "LABEL"
+        description: "Schema name / 스키마 이름"
+    - table_name:
+        usage: "LABEL"
+        description: "Table name / 테이블 이름"
+    - estimated_rows:
+        usage: "GAUGE"
+        description: "Estimated row count / 추정 행 수"
+    - data_bytes:
+        usage: "GAUGE"
+        description: "Data size (bytes) / 데이터 크기(바이트)"
+    - free_bytes:
+        usage: "GAUGE"
+        description: "Free (wasted) space (bytes) / 낭비 공간(바이트)"
+    - bloat_pct:
+        usage: "GAUGE"
+        description: "Bloat percentage / 팽창 비율(%)"
+    - bloat_critical:
+        usage: "GAUGE"
+        description: "1 if free space > 100MB / 100MB 이상이면 1"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Unused / Redundant Indexes / 미사용/중복 인덱스
+# Indexes with zero reads since last server restart
+# 마지막 서버 재시작 이후 읽기가 0인 인덱스
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_deep_unused_indexes:
+  query: |
+    SELECT
+      s.OBJECT_SCHEMA AS schema_name,
+      s.OBJECT_NAME AS table_name,
+      s.INDEX_NAME AS index_name,
+      s.COUNT_READ AS read_count,
+      s.COUNT_WRITE AS write_count,
+      ROUND(t.DATA_LENGTH / 1048576, 2) AS table_size_mb,
+      CASE WHEN s.COUNT_READ = 0 AND s.COUNT_WRITE > 0 THEN 1 ELSE 0 END AS write_only
+    FROM performance_schema.table_io_waits_summary_by_index_usage s
+    JOIN information_schema.TABLES t
+      ON s.OBJECT_SCHEMA = t.TABLE_SCHEMA AND s.OBJECT_NAME = t.TABLE_NAME
+    WHERE s.INDEX_NAME IS NOT NULL
+      AND s.INDEX_NAME != 'PRIMARY'
+      AND s.OBJECT_SCHEMA NOT IN ('mysql', 'performance_schema', 'information_schema', 'sys')
+      AND s.COUNT_READ = 0
+    ORDER BY t.DATA_LENGTH DESC
+    LIMIT 30
+  metrics:
+    - schema_name:
+        usage: "LABEL"
+        description: "Schema name / 스키마 이름"
+    - table_name:
+        usage: "LABEL"
+        description: "Table name / 테이블 이름"
+    - index_name:
+        usage: "LABEL"
+        description: "Index name / 인덱스 이름"
+    - read_count:
+        usage: "GAUGE"
+        description: "Read operations on this index (should be 0) / 인덱스 읽기 연산 수"
+    - write_count:
+        usage: "COUNTER"
+        description: "Write operations on this index / 인덱스 쓰기 연산 수"
+    - table_size_mb:
+        usage: "GAUGE"
+        description: "Parent table size (MB) / 상위 테이블 크기(MB)"
+    - write_only:
+        usage: "GAUGE"
+        description: "1 if index has writes but no reads / 쓰기만 있고 읽기 없으면 1"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Duplicate/Redundant Index Detection / 중복 인덱스 감지
+# Indexes that are prefix-redundant with other indexes
+# 다른 인덱스와 접두사 중복인 인덱스
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_deep_redundant_indexes:
+  query: |
+    -- [SQL-A-6] 중복 인덱스 후보 탐지 (보수적). 이 지표만으로 DROP 을 확정하지 말 것 — 쿼리 사용 패턴·
+    --   제약조건·FK 를 함께 검토해야 한다. 아래로 '명백한 오탐'과 '위험한 제약조건 삭제 유도'를 제거한다.
+    --   (1) 비교 키에 컬럼 순서 + SUB_PART(접두 인덱스 길이) + COLLATION(정렬방향) 을 포함해 서로 다른 인덱스를
+    --       같다고 오판하지 않는다.  (2) LIKE 와일드카드(_,%) 오매칭을 피하려고 접두 판정은 문자열 함수로 한다.
+    --   (3) NON_UNIQUE=1 인 보조 인덱스만 대상 — PRIMARY/UNIQUE 는 제외(제약조건 삭제 유도 금지).
+    --   (4) 완전 동일 쌍은 이름 순서로 한쪽만(중복 제거), 접두 포함 관계는 '짧은 쪽이 긴 쪽에 포함'일 때만 redundant.
+    SELECT
+      a.TABLE_SCHEMA AS schema_name,
+      a.TABLE_NAME AS table_name,
+      a.INDEX_NAME AS redundant_index,
+      a.COLS AS redundant_columns,
+      b.INDEX_NAME AS dominant_index,
+      b.COLS AS dominant_columns,
+      1 AS is_redundant
+    FROM (
+      SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME,
+        GROUP_CONCAT(CONCAT(COLUMN_NAME, '(', IFNULL(SUB_PART, 0), ',', IFNULL(COLLATION, 'A'), ')')
+                     ORDER BY SEQ_IN_INDEX SEPARATOR '|') AS COLS
+      FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA NOT IN ('mysql', 'performance_schema', 'information_schema', 'sys')
+        AND NON_UNIQUE = 1
+        AND INDEX_TYPE = 'BTREE'
+      GROUP BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME
+    ) a
+    JOIN (
+      SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME,
+        GROUP_CONCAT(CONCAT(COLUMN_NAME, '(', IFNULL(SUB_PART, 0), ',', IFNULL(COLLATION, 'A'), ')')
+                     ORDER BY SEQ_IN_INDEX SEPARATOR '|') AS COLS
+      FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA NOT IN ('mysql', 'performance_schema', 'information_schema', 'sys')
+        AND NON_UNIQUE = 1
+        AND INDEX_TYPE = 'BTREE'
+      GROUP BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME
+    ) b ON a.TABLE_SCHEMA = b.TABLE_SCHEMA
+      AND a.TABLE_NAME = b.TABLE_NAME
+      AND a.INDEX_NAME <> b.INDEX_NAME
+      AND (
+        -- 완전 동일(두 인덱스 컬럼열 완전 일치): 이름 순서로 한쪽만 redundant 로 보고(대칭 중복 제거)
+        (a.COLS = b.COLS AND a.INDEX_NAME < b.INDEX_NAME)
+        -- 접두 포함(a 가 b 의 선두 부분집합): 길이 경계로 정확 판정(LIKE 와일드카드 미사용).
+        --   a.COLS 가 b.COLS 의 '|' 경계 prefix 이면 a 는 b 로 커버되어 redundant.
+        OR (a.COLS <> b.COLS
+            AND LEFT(b.COLS, CHAR_LENGTH(a.COLS) + 1) = CONCAT(a.COLS, '|'))
+      )
+    LIMIT 30
+  metrics:
+    - schema_name:
+        usage: "LABEL"
+        description: "Schema name / 스키마 이름"
+    - table_name:
+        usage: "LABEL"
+        description: "Table name / 테이블 이름"
+    - redundant_index:
+        usage: "LABEL"
+        description: "Redundant index name / 중복 인덱스 이름"
+    - redundant_columns:
+        usage: "LABEL"
+        description: "Redundant index columns / 중복 인덱스 컬럼"
+    - dominant_index:
+        usage: "LABEL"
+        description: "Dominant index name / 우선 인덱스 이름"
+    - dominant_columns:
+        usage: "LABEL"
+        description: "Dominant index columns / 우선 인덱스 컬럼"
+    - is_redundant:
+        usage: "GAUGE"
+        description: "Always 1 — for counting / 항상 1 — 카운팅용"
+
+---
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# InnoDB Adaptive Hash Index Stats / InnoDB 적응형 해시 인덱스 통계
+# Low AHI hit rate may justify disabling AHI
+# 낮은 AHI 히트율은 AHI 비활성화 근거가 될 수 있음
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_deep_innodb_ahi_stats:
+  query: |
+    SELECT
+      MAX(CASE WHEN NAME = 'adaptive_hash_searches' THEN `COUNT` END) AS searches,
+      MAX(CASE WHEN NAME = 'adaptive_hash_searches_btree' THEN `COUNT` END) AS searches_btree,
+      MAX(CASE WHEN NAME = 'adaptive_hash_pages_added' THEN `COUNT` END) AS pages_added,
+      MAX(CASE WHEN NAME = 'adaptive_hash_pages_removed' THEN `COUNT` END) AS pages_removed
+    FROM information_schema.innodb_metrics
+    WHERE NAME IN (
+      'adaptive_hash_searches', 'adaptive_hash_searches_btree',
+      'adaptive_hash_pages_added', 'adaptive_hash_pages_removed'
+    )
+  metrics:
+    - searches:
+        usage: "COUNTER"
+        description: "Successful AHI searches / AHI 성공 검색 횟수"
+    - searches_btree:
+        usage: "COUNTER"
+        description: "B-tree fallback searches (AHI miss) / B-tree 폴백 검색 횟수 (AHI 미적중)"
+    - pages_added:
+        usage: "COUNTER"
+        description: "Pages added to AHI / AHI에 추가된 페이지 수"
+    - pages_removed:
+        usage: "COUNTER"
+        description: "Pages removed from AHI / AHI에서 제거된 페이지 수"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# InnoDB Memory Breakdown / InnoDB 메모리 내부 분배
+# Complements buffer pool metrics with internal allocator stats
+# 내부 할당기 통계로 버퍼풀 메트릭 보완
+# MySQL 8.4 공식 INNODB_METRICS 목록에 존재하는 buffer_pool_size만 조회한다.
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_deep_innodb_memory:
+  # AHI 메모리 크기는 이 뷰의 NAME으로 제공되지 않으므로 이 쿼리는 buffer_pool_size만 수집한다.
+  query: |
+    SELECT
+      MAX(CASE WHEN NAME = 'buffer_pool_size' THEN `COUNT` END) AS buffer_pool_size
+    FROM information_schema.innodb_metrics
+    WHERE NAME IN (
+      'buffer_pool_size'
+    )
+  metrics:
+    - buffer_pool_size:
+        usage: "GAUGE"
+        description: "Buffer pool size (bytes) / 버퍼풀 크기(바이트)"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Top N Query EXPLAIN Plans / 상위 N개 쿼리 EXPLAIN 계획
+# Collect estimated execution plans for top queries by time
+# 시간 기준 상위 쿼리의 추정 실행 계획 수집
+#
+# Note: This collects EXPLAIN metadata, not full plans. Full EXPLAIN
+# requires dynamic SQL and is handled by the AI agent instead.
+# 참고: 전체 EXPLAIN이 아닌 메타데이터 수집. 전체 EXPLAIN은
+# 동적 SQL이 필요하여 AI 에이전트가 처리합니다.
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_deep_query_plan_stats:
+  query: |
+    SELECT
+      DIGEST AS sql_digest,
+      SCHEMA_NAME AS schema_name,
+      COUNT_STAR AS exec_count,
+      SUM_TIMER_WAIT / 1000000000000 AS total_time_seconds,
+      SUM_ROWS_EXAMINED AS rows_examined,
+      SUM_ROWS_SENT AS rows_sent,
+      SUM_SORT_MERGE_PASSES AS sort_merge_passes,
+      SUM_SORT_ROWS AS sort_rows,
+      SUM_NO_INDEX_USED AS no_index_used,
+      SUM_NO_GOOD_INDEX_USED AS no_good_index_used,
+      SUM_SELECT_FULL_JOIN AS full_joins,
+      SUM_SELECT_FULL_RANGE_JOIN AS full_range_joins,
+      SUM_SELECT_RANGE AS select_range,
+      SUM_SELECT_RANGE_CHECK AS select_range_check,
+      SUM_SELECT_SCAN AS select_scan
+    FROM performance_schema.events_statements_summary_by_digest
+    WHERE SCHEMA_NAME IS NOT NULL
+      AND DIGEST IS NOT NULL
+      AND SUM_NO_INDEX_USED > 0
+    ORDER BY SUM_TIMER_WAIT DESC
+    LIMIT 10
+  metrics:
+    - sql_digest:
+        usage: "LABEL"
+        description: "SQL digest hash / SQL 다이제스트 해시"
+    - schema_name:
+        usage: "LABEL"
+        description: "Schema name / 스키마 이름"
+    - exec_count:
+        usage: "COUNTER"
+        description: "Execution count / 실행 횟수"
+    - total_time_seconds:
+        usage: "COUNTER"
+        description: "Total time (seconds) / 총 소요 시간(초)"
+    - rows_examined:
+        usage: "COUNTER"
+        description: "Total rows examined / 총 스캔 행 수"
+    - rows_sent:
+        usage: "COUNTER"
+        description: "Total rows sent / 총 반환 행 수"
+    - sort_merge_passes:
+        usage: "COUNTER"
+        description: "Sort merge passes / 정렬 병합 패스 수"
+    - sort_rows:
+        usage: "COUNTER"
+        description: "Sorted rows / 정렬된 행 수"
+    - no_index_used:
+        usage: "COUNTER"
+        description: "Executions without index / 인덱스 미사용 실행 수"
+    - no_good_index_used:
+        usage: "COUNTER"
+        description: "Executions without good index / 적합한 인덱스 없는 실행 수"
+    - full_joins:
+        usage: "COUNTER"
+        description: "Full join count / 풀 조인 횟수"
+    - full_range_joins:
+        usage: "COUNTER"
+        description: "Full range join count / 풀 범위 조인 횟수"
+    - select_range:
+        usage: "COUNTER"
+        description: "Range select count / 범위 선택 횟수"
+    - select_range_check:
+        usage: "COUNTER"
+        description: "Range check count / 범위 확인 횟수"
+    - select_scan:
+        usage: "COUNTER"
+        description: "Full scan count / 풀 스캔 횟수"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Schema-Level Aggregated Size / 스키마 수준 집계 크기
+# Total size per schema for capacity planning
+# 용량 계획을 위한 스키마별 총 크기
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_deep_schema_sizes:
+  query: |
+    SELECT
+      TABLE_SCHEMA AS schema_name,
+      COUNT(*) AS table_count,
+      SUM(TABLE_ROWS) AS total_rows,
+      SUM(DATA_LENGTH) AS data_bytes,
+      SUM(INDEX_LENGTH) AS index_bytes,
+      SUM(DATA_FREE) AS free_bytes,
+      SUM(DATA_LENGTH + INDEX_LENGTH) AS total_bytes
+    FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA NOT IN ('mysql', 'performance_schema', 'information_schema', 'sys')
+      AND TABLE_TYPE = 'BASE TABLE'
+    GROUP BY TABLE_SCHEMA
+    ORDER BY total_bytes DESC
+  metrics:
+    - schema_name:
+        usage: "LABEL"
+        description: "Schema name / 스키마 이름"
+    - table_count:
+        usage: "GAUGE"
+        description: "Number of tables / 테이블 수"
+    - total_rows:
+        usage: "GAUGE"
+        description: "Estimated total rows / 추정 총 행 수"
+    - data_bytes:
+        usage: "GAUGE"
+        description: "Total data size (bytes) / 총 데이터 크기(바이트)"
+    - index_bytes:
+        usage: "GAUGE"
+        description: "Total index size (bytes) / 총 인덱스 크기(바이트)"
+    - free_bytes:
+        usage: "GAUGE"
+        description: "Total free space (bytes) / 총 사용 가능 공간(바이트)"
+    - total_bytes:
+        usage: "GAUGE"
+        description: "Total schema size (bytes) / 총 스키마 크기(바이트)"

@@ -1,0 +1,83 @@
+# AUDIT C08: 실제 노출 메트릭명 기준으로 정리됨
+# =============================================================================
+# Redis/Valkey Tier B - Standard (분 단위, 1~60분)
+# =============================================================================
+# SLOWLOG, keyspace 분포 등 중간 부하 메트릭.
+# Lua 스크립트 기반 수집 항목.
+# =============================================================================
+tier: standard
+description: "SLOWLOG, keyspace 분포 - 낮은 DB 부하"
+
+metrics:
+  - redis_slowlog_length                     # exporter 기본 (SLOWLOG LEN)
+  - redis_slowlog_last_slow_execution_duration_seconds  # exporter 기본
+  - redis_script_values{key=~"db[0-9]+_expires_ratio"}
+  - redis_key_size                         # 패턴별 키 수 (--check-keys)
+  - redis_cluster_slots_ok                   # exporter 기본 (cluster mode)
+  - redis_cluster_slots_fail                 # exporter 기본 (cluster mode)
+  # 교정(2026-10-15): COMMANDLOG 는 스크립트 제한 명령이 아니다.
+  #   valkey 8.1 src/commands/commandlog-get.json command_flags=[ADMIN,LOADING,STALE] (NOSCRIPT 없음, since 8.1.0).
+  #   → redis-custom-metrics.lua 15절에서 버전 가드(valkey_version>=8.1) 하에 직접 수집한다(아래 commandlog_* 참조).
+  # ACL LOG 는 실제로 NOSCRIPT 다(src/commands/acl-log.json) → Lua 불가.
+  #   상시 집계는 INFO stats 의 acl_denied_*_total(realtime.yaml)로 대체하고,
+  #   사유/사용자별 상세는 옵트인 D 수집기(custom-metrics/redis/optional-external-diagnostics)가 담당한다.
+
+# Prometheus scrape job 에서 이 tier의 scrape_interval 이 적용됨 (1~60분)
+
+# ---------------------------------------------------------------------------
+# GAP-2026-10-14 신규 (redis-custom-metrics.lua / SLOWLOG GET<=32, MEMORY STATS, CLUSTER NODES)
+# 전부 집계값. 엔트리 덤프·클라이언트 IP·키 이름은 노출하지 않는다(상세 증거 = ai-agent/tools 레이어).
+# 키스페이스 순회(KEYS/SCAN) 명령은 하나도 사용하지 않는다.
+# ---------------------------------------------------------------------------
+  # [보완형] SLOWLOG 귀속 — exporter 는 SLOWLOG GET 1 로 length/last_id/last_duration 만 노출
+  - redis_script_values{key="slowlog_sampled_entries"}
+  - redis_script_values{key="slowlog_invalid_entries"}  # 값 파싱 실패·제외 건수(0=제외 없음)
+  - redis_script_values{key="slowlog_max_duration_usec"}
+  - redis_script_values{key="slowlog_sum_duration_usec"}
+  - redis_script_values{key="slowlog_distinct_cmds"}
+  - redis_script_values{key=~"slowlog_cmd_entries_.*"}   # 상위 3개 명령만 (카디널리티 가드)
+  - redis_script_values{key="slowlog_distinct_clients"}  # IP 는 노출하지 않고 개수만
+  - redis_script_values{key="slowlog_top_client_entries"}
+  # [공백형] 클러스터 슬롯 마이그레이션 — CW 무, exporter 는 CLUSTER INFO(slots_ok/fail)까지만
+  - redis_script_values{key="cluster_myself_migrating_slots"}
+  - redis_script_values{key="cluster_myself_importing_slots"}
+  - redis_script_values{key="cluster_nodes_fail_flagged"}
+  - redis_script_values{key="cluster_nodes_pfail_flagged"}   # CLUSTER NODES fail?(PFAIL) 노드 개수 집계; 노드 ID 미노출
+  - redis_script_values{key="cluster_nodes_handshake_flagged"} # handshake 상태 노드 개수 집계; 개별 노드 매핑 아님
+  # 수집 가용성 플래그 (ElastiCache 가 해당 명령을 제한하면 0 → no-data 와 구분 가능)
+  - redis_script_values{key="cap_slowlog"}
+  - redis_script_values{key="cap_cluster_nodes"}
+
+# ---------------------------------------------------------------------------
+# GAP-2026-10-15 신규 (redis-custom-metrics.lua 14~15절)
+#   * defrag/expire 소요 시간: 추가 명령 0건 (기존 INFO 1회 파생)
+#   * commandlog_*: COMMANDLOG GET <=32 × 2타입 = 명령 2회 추가, Valkey 8.1+ 에서만 호출(버전 가드)
+# ---------------------------------------------------------------------------
+  # [공백형] 조각모음/만료 사이클이 실제로 소비한 시간 — exporter 는 running/hits/misses 만 노출
+  - redis_script_values{key="defrag_time_total_ms"}
+  - redis_script_values{key="defrag_time_current_ms"}
+  - redis_script_values{key="expire_cycle_cpu_ms_total"}
+  # [공백형] COMMANDLOG large-request/large-reply — 키 순회(KEYS/SCAN) 없이 과대 요청·응답을 잡는 유일한 상시 경로
+  #   (exporter·CW·New Relic 전부 미지원. slow 타입은 SLOWLOG 와 중복이라 수집하지 않음)
+  - redis_script_values{key="commandlog_large_request_entries"}
+  - redis_script_values{key="commandlog_large_request_invalid_entries"}  # 값 파싱 실패·제외 건수(0=제외 없음)
+  - redis_script_values{key="commandlog_large_request_max_bytes"}
+  - redis_script_values{key="commandlog_large_request_sum_bytes"}
+  - redis_script_values{key="commandlog_large_request_distinct_cmds"}
+  - redis_script_values{key="commandlog_large_request_distinct_clients"}
+  - redis_script_values{key=~"commandlog_large_request_cmd_entries_.*"}   # 상위 3개 명령만
+  - redis_script_values{key="commandlog_large_reply_entries"}
+  - redis_script_values{key="commandlog_large_reply_invalid_entries"}  # 값 파싱 실패·제외 건수(0=제외 없음)
+  - redis_script_values{key="commandlog_large_reply_max_bytes"}
+  - redis_script_values{key="commandlog_large_reply_sum_bytes"}
+  - redis_script_values{key="commandlog_large_reply_distinct_cmds"}
+  - redis_script_values{key="commandlog_large_reply_distinct_clients"}
+  - redis_script_values{key=~"commandlog_large_reply_cmd_entries_.*"}     # 상위 3개 명령만
+  - redis_script_values{key="cap_commandlog"}   # 0 = 버전 미달(valkey_version<8.1 또는 없음) 또는 ADMIN 제한
+
+# ---------------------------------------------------------------------------
+# 옵트인 D (기본 미배포): custom-metrics/redis/optional-external-diagnostics/
+#   NOSCRIPT 명령(LATENCY HISTORY / CLIENT LIST / ACL LOG / CONFIG GET)은 Lua 로 수집 불가하므로
+#   외부 읽기전용 수집기 스크립트로 작성되어 있으나 기본 배포 구성에서 제외되어 있다.
+#   활성/비활성·부하·주기·타임아웃은 OPTIONAL-D-README.md 참조.
+# ---------------------------------------------------------------------------

@@ -1,0 +1,270 @@
+﻿# =============================================================================
+# AMP Recording Rules — DynamoDB 메트릭 집계 + 중복 제거 + 알림
+# =============================================================================
+#
+# ADOT Collector replicas:2에서 수집된 DynamoDB 메트릭을 
+# max without(pod)로 중복 제거하고, pre-aggregation으로 비용 절감합니다.
+#
+# 📌 적용 방법:
+# aws amp create-rule-groups-namespace \
+#   --workspace-id $AMP_WORKSPACE_ID \
+#   --name "dynamodb-monitoring-rules" \
+#   --data fileb://amp-recording-rules-dynamodb.yaml
+#
+# 💡 Grafana 대시보드에서는 이 Recording Rule 메트릭(db: 접두사)만 사용합니다.
+# =============================================================================
+
+groups:
+  # ─────────────────────────────────────────────────────────────────────────
+  # DynamoDB 용량 메트릭 집계
+  # ─────────────────────────────────────────────────────────────────────────
+  - name: dynamodb_capacity
+    interval: 60s
+    rules:
+      # 읽기 용량 소비 (RCU)
+      - record: db:dynamodb_consumed_rcu:by_table
+        # [G03-refix] Consumed Average 는 '요청당' 평균(초당 아님). 초당 소비 = Sum / 실제 period 초.
+        #   __CW_PERIOD_SECONDS__ 는 deploy-all.sh 가 CLOUDWATCH_SCRAPE_INTERVAL 로 치환.
+        expr: max without(pod) (aws_dynamodb_consumed_read_capacity_units_sum / __CW_PERIOD_SECONDS__)
+        labels:
+          db_engine: dynamodb
+
+      # 쓰기 용량 소비 (WCU)
+      - record: db:dynamodb_consumed_wcu:by_table
+        # [G03-refix] Sum / 실제 period 초 = 초당 소비. __CW_PERIOD_SECONDS__ = deploy 치환.
+        expr: max without(pod) (aws_dynamodb_consumed_write_capacity_units_sum / __CW_PERIOD_SECONDS__)
+        labels:
+          db_engine: dynamodb
+
+      # 프로비저닝된 읽기 용량
+      - record: db:dynamodb_provisioned_rcu:by_table
+        expr: max without(pod) (aws_dynamodb_provisioned_read_capacity_units_average)
+        labels:
+          db_engine: dynamodb
+
+      # 프로비저닝된 쓰기 용량
+      - record: db:dynamodb_provisioned_wcu:by_table
+        expr: max without(pod) (aws_dynamodb_provisioned_write_capacity_units_average)
+        labels:
+          db_engine: dynamodb
+
+      # RCU 사용률 (%)
+      - record: db:dynamodb_rcu_utilization:by_table
+        expr: |
+          # [G03-refix] consumed_rcu = Sum/period(초당), provisioned_rcu = Average(초당) → 비율 정확
+          ((db:dynamodb_consumed_rcu:by_table) / (db:dynamodb_provisioned_rcu:by_table > 0)) * 100
+        labels:
+          db_engine: dynamodb
+
+      # WCU 사용률 (%)
+      - record: db:dynamodb_wcu_utilization:by_table
+        expr: |
+          ((db:dynamodb_consumed_wcu:by_table) / (db:dynamodb_provisioned_wcu:by_table > 0)) * 100
+        labels:
+          db_engine: dynamodb
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # DynamoDB 스로틀링 메트릭
+  # ─────────────────────────────────────────────────────────────────────────
+  - name: dynamodb_throttle
+    interval: 60s
+    rules:
+      # 읽기 스로틀 이벤트
+      - record: db:dynamodb_read_throttle_events:by_table
+        expr: max without(pod) (aws_dynamodb_read_throttle_events_sum)
+        labels:
+          db_engine: dynamodb
+
+      # 쓰기 스로틀 이벤트
+      - record: db:dynamodb_write_throttle_events:by_table
+        expr: max without(pod) (aws_dynamodb_write_throttle_events_sum)
+        labels:
+          db_engine: dynamodb
+
+      # 총 스로틀 요청
+      - record: db:dynamodb_throttled_requests:by_table
+        expr: max without(pod) (aws_dynamodb_throttled_requests_sum)
+        labels:
+          db_engine: dynamodb
+
+      # 스로틀 비율 (읽기)
+      - record: db:dynamodb_read_throttle_rate:by_table
+        # [G03-refix] *_sum 은 CloudWatch period(60/300/600s) 구간 Sum → '수집 구간당 건수'(초당/단정 금지).
+        expr: |
+          max without(pod) (aws_dynamodb_read_throttle_events_sum)
+        labels:
+          db_engine: dynamodb
+
+      # 스로틀 비율 (쓰기)
+      - record: db:dynamodb_write_throttle_rate:by_table
+        expr: |
+          max without(pod) (aws_dynamodb_write_throttle_events_sum)   # [G03-refix] 수집 구간당 건수
+        labels:
+          db_engine: dynamodb
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # DynamoDB 지연시간 메트릭
+  # ─────────────────────────────────────────────────────────────────────────
+  - name: dynamodb_latency
+    interval: 60s
+    rules:
+      # 평균 요청 지연시간 (ms)
+      - record: db:dynamodb_latency_avg:by_table
+        expr: max without(pod) (aws_dynamodb_successful_request_latency_average)
+        labels:
+          db_engine: dynamodb
+
+      # (WS-CRITICAL-2 제거) p50 은 CloudWatch exporter가 percentile 통계를 명시 수집하도록
+      #   설정된 경우에만 존재. 기본 수집 통계(Average/Sum)에는 없어 no data → recording rule 삭제.
+
+      # P99 요청 지연시간
+      # 주의(WS-CRITICAL-2): 이 지표는 CloudWatch exporter가 SuccessfulRequestLatency 를
+      #   p99 통계로 수집하도록 설정된 경우에만 값이 존재한다(예: YACE metrics statistics 에 p99 포함).
+      #   기본 Average/Sum 만 수집하는 환경에서는 no data 이므로, latency alert 사용 시 수집 통계를 맞출 것.
+      - record: db:dynamodb_latency_p99:by_table
+        expr: max without(pod) (aws_dynamodb_successful_request_latency_p99)
+        labels:
+          db_engine: dynamodb
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # DynamoDB 에러 메트릭
+  # ─────────────────────────────────────────────────────────────────────────
+  - name: dynamodb_errors
+    interval: 60s
+    rules:
+      # 시스템 에러
+      - record: db:dynamodb_system_errors:by_table
+        expr: max without(pod) (aws_dynamodb_system_errors_sum)
+        labels:
+          db_engine: dynamodb
+
+      # 사용자 에러
+      - record: db:dynamodb_user_errors:by_table
+        expr: max without(pod) (aws_dynamodb_user_errors_sum)
+        labels:
+          db_engine: dynamodb
+
+      # 조건부 체크 실패
+      - record: db:dynamodb_conditional_check_failed:by_table
+        expr: max without(pod) (aws_dynamodb_conditional_check_failed_requests_sum)
+        labels:
+          db_engine: dynamodb
+
+      # 트랜잭션 충돌
+      - record: db:dynamodb_transaction_conflict:by_table
+        expr: max without(pod) (aws_dynamodb_transaction_conflict_sum)
+        labels:
+          db_engine: dynamodb
+
+      # 시스템 에러 비율
+      - record: db:dynamodb_system_error_rate:by_table
+        expr: |
+          max without(pod) (aws_dynamodb_system_errors_sum)   # [G03-fix] 구간 건수(period 의존 /60 제거)
+        labels:
+          db_engine: dynamodb
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # DynamoDB 아이템/데이터 메트릭
+  # ─────────────────────────────────────────────────────────────────────────
+  - name: dynamodb_items
+    interval: 60s
+    rules:
+      # 반환된 아이템 수
+      - record: db:dynamodb_returned_item_count:by_table
+        expr: max without(pod) (aws_dynamodb_returned_item_count_sum)
+        labels:
+          db_engine: dynamodb
+
+      # (WS-CRITICAL-2 제거) ReturnedBytes 는 DynamoDB CloudWatch 메트릭에 존재하지 않음.
+      #   ReturnedItemCount 만 존재하므로 returned_bytes recording rule 삭제.
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # DynamoDB 계정 레벨 메트릭
+  # ─────────────────────────────────────────────────────────────────────────
+  - name: dynamodb_account
+    interval: 300s
+    rules:
+      # 계정 최대 읽기 용량
+      - record: db:dynamodb_account_max_reads
+        expr: max(aws_dynamodb_account_max_reads_maximum)
+        labels:
+          db_engine: dynamodb
+
+      # 계정 최대 쓰기 용량
+      - record: db:dynamodb_account_max_writes
+        expr: max(aws_dynamodb_account_max_writes_maximum)
+        labels:
+          db_engine: dynamodb
+
+      # 계정 프로비저닝 읽기 사용률
+      - record: db:dynamodb_account_read_utilization
+        expr: max(aws_dynamodb_account_provisioned_read_capacity_utilization_maximum)
+        labels:
+          db_engine: dynamodb
+
+      # 계정 프로비저닝 쓰기 사용률
+      - record: db:dynamodb_account_write_utilization
+        expr: max(aws_dynamodb_account_provisioned_write_capacity_utilization_maximum)
+        labels:
+          db_engine: dynamodb
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # DynamoDB 알림 규칙
+  # ─────────────────────────────────────────────────────────────────────────
+  - name: dynamodb_alerts
+    rules:
+      # 읽기 스로틀 발생 (1분간 5회 이상)
+      - alert: DynamoDBReadThrottleHigh
+        expr: db:dynamodb_read_throttle_rate:by_table > 5
+        for: 2m
+        labels:
+          severity: warning
+          db_engine: dynamodb
+        annotations:
+          summary: "DynamoDB 읽기 스로틀 발생: {{ $labels.table_name }}"
+          description: "테이블 {{ $labels.table_name }}에서 읽기 스로틀이 수집 구간당 {{ $value }}회 발생 중입니다(구간 Sum). 용량 증가 또는 요청 패턴 최적화를 검토하세요."
+
+      # 쓰기 스로틀 발생
+      - alert: DynamoDBWriteThrottleHigh
+        expr: db:dynamodb_write_throttle_rate:by_table > 5
+        for: 2m
+        labels:
+          severity: warning
+          db_engine: dynamodb
+        annotations:
+          summary: "DynamoDB 쓰기 스로틀 발생: {{ $labels.table_name }}"
+          description: "테이블 {{ $labels.table_name }}에서 쓰기 스로틀이 수집 구간당 {{ $value }}회 발생 중입니다(구간 Sum)."
+
+      # 지연시간 높음 (P99 > 50ms)
+      # RCU 사용률 높음 (> 80%)
+      - alert: DynamoDBRCUUtilizationHigh
+        expr: db:dynamodb_rcu_utilization:by_table > 80
+        for: 5m
+        labels:
+          severity: warning
+          db_engine: dynamodb
+        annotations:
+          summary: "DynamoDB RCU 사용률 높음: {{ $labels.table_name }}"
+          description: "테이블 {{ $labels.table_name }}의 RCU 사용률이 {{ $value }}%입니다. Auto Scaling 설정을 확인하세요."
+
+      # WCU 사용률 높음 (> 80%)
+      - alert: DynamoDBWCUUtilizationHigh
+        expr: db:dynamodb_wcu_utilization:by_table > 80
+        for: 5m
+        labels:
+          severity: warning
+          db_engine: dynamodb
+        annotations:
+          summary: "DynamoDB WCU 사용률 높음: {{ $labels.table_name }}"
+          description: "테이블 {{ $labels.table_name }}의 WCU 사용률이 {{ $value }}%입니다."
+
+      # 계정 용량 한도 접근 (> 75%)
+      - alert: DynamoDBAccountCapacityHigh
+        expr: db:dynamodb_account_read_utilization > 75 or db:dynamodb_account_write_utilization > 75
+        for: 10m
+        labels:
+          severity: critical
+          db_engine: dynamodb
+        annotations:
+          summary: "DynamoDB 계정 용량 한도 접근"
+          description: "DynamoDB 계정 용량 사용률이 {{ $value }}%에 도달했습니다. 서비스 한도 증가를 요청하세요."

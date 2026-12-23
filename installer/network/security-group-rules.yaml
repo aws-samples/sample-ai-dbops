@@ -1,0 +1,106 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: |
+  DB 보안 그룹에 EKS 노드로부터의 인바운드 규칙을 추가합니다.
+  모니터링 Exporter가 각 데이터베이스 엔진에 접근할 수 있도록 최소 포트만 허용합니다.
+
+Parameters:
+  EksNodeSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: EKS 워커 노드의 보안 그룹 ID
+
+  MySQLSecurityGroupId:
+    Type: String
+    Default: ''
+    Description: MySQL/Aurora MySQL DB 보안 그룹 ID (미사용 시 빈 문자열)
+
+  PostgreSQLSecurityGroupId:
+    Type: String
+    Default: ''
+    Description: PostgreSQL/Aurora PostgreSQL DB 보안 그룹 ID (미사용 시 빈 문자열)
+
+  SQLServerSecurityGroupId:
+    Type: String
+    Default: ''
+    Description: SQL Server DB 보안 그룹 ID (미사용 시 빈 문자열)
+
+  RedisSecurityGroupId:
+    Type: String
+    Default: ''
+    Description: ElastiCache Redis 보안 그룹 ID (미사용 시 빈 문자열)
+
+Conditions:
+  HasMySQL: !Not [!Equals [!Ref MySQLSecurityGroupId, '']]
+  HasPostgreSQL: !Not [!Equals [!Ref PostgreSQLSecurityGroupId, '']]
+  HasSQLServer: !Not [!Equals [!Ref SQLServerSecurityGroupId, '']]
+  HasRedis: !Not [!Equals [!Ref RedisSecurityGroupId, '']]
+
+Resources:
+  # =============================================================================
+  # MySQL / Aurora MySQL - Port 3306
+  # =============================================================================
+  MySQLIngressFromEks:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: HasMySQL
+    Properties:
+      GroupId: !Ref MySQLSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 3306
+      ToPort: 3306
+      SourceSecurityGroupId: !Ref EksNodeSecurityGroupId
+      Description: 'Allow MySQL access from EKS monitoring nodes (mysqld_exporter)'
+
+  # =============================================================================
+  # PostgreSQL / Aurora PostgreSQL - Port 5432
+  # =============================================================================
+  PostgreSQLIngressFromEks:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: HasPostgreSQL
+    Properties:
+      GroupId: !Ref PostgreSQLSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      SourceSecurityGroupId: !Ref EksNodeSecurityGroupId
+      Description: 'Allow PostgreSQL access from EKS monitoring nodes (postgres_exporter)'
+
+  # =============================================================================
+  # SQL Server - Port 1433
+  # =============================================================================
+  SQLServerIngressFromEks:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: HasSQLServer
+    Properties:
+      GroupId: !Ref SQLServerSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 1433
+      ToPort: 1433
+      SourceSecurityGroupId: !Ref EksNodeSecurityGroupId
+      Description: 'Allow SQL Server access from EKS monitoring nodes (mssql_exporter)'
+
+  # =============================================================================
+  # Redis (ElastiCache) - Port 6379
+  # =============================================================================
+  RedisIngressFromEks:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: HasRedis
+    Properties:
+      GroupId: !Ref RedisSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 6379
+      ToPort: 6379
+      SourceSecurityGroupId: !Ref EksNodeSecurityGroupId
+      Description: 'Allow Redis access from EKS monitoring nodes (redis_exporter)'
+
+Outputs:
+  ConfiguredEngines:
+    Description: 보안 그룹 규칙이 생성된 엔진 목록
+    Value: !Sub
+      - '${MySQL}${PostgreSQL}${SQLServer}${Redis}'
+      - MySQL: !If [HasMySQL, 'MySQL ', '']
+        PostgreSQL: !If [HasPostgreSQL, 'PostgreSQL ', '']
+        SQLServer: !If [HasSQLServer, 'SQLServer ', '']
+        Redis: !If [HasRedis, 'Redis ', '']
+
+  EksNodeSecurityGroup:
+    Description: 참조된 EKS 노드 보안 그룹
+    Value: !Ref EksNodeSecurityGroupId

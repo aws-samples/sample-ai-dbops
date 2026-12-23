@@ -1,0 +1,152 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: |
+  EKS VPC와 DB VPC 간 VPC Peering을 생성하고 양방향 라우팅을 설정합니다.
+  EKS와 데이터베이스가 서로 다른 VPC에 있을 때 사용합니다.
+
+Parameters:
+  EksVpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: EKS 클러스터가 위치한 VPC ID
+
+  EksVpcCidr:
+    Type: String
+    Description: "EKS VPC의 CIDR 블록 (예: 10.0.0.0/16)"
+    AllowedPattern: '^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$'
+
+  EksRouteTableIds:
+    Type: CommaDelimitedList
+    Description: EKS VPC의 라우트 테이블 ID 목록 (쉼표 구분)
+
+  DbVpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: 데이터베이스가 위치한 VPC ID
+
+  DbVpcCidr:
+    Type: String
+    Description: "DB VPC의 CIDR 블록 (예: 10.1.0.0/16)"
+    AllowedPattern: '^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$'
+
+  DbRouteTableIds:
+    Type: CommaDelimitedList
+    Description: DB VPC의 라우트 테이블 ID 목록 (쉼표 구분)
+
+  PeeringName:
+    Type: String
+    Default: eks-to-db-monitoring
+    Description: VPC Peering 연결에 붙일 이름 태그
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: EKS VPC 설정
+        Parameters:
+          - EksVpcId
+          - EksVpcCidr
+          - EksRouteTableIds
+      - Label:
+          default: DB VPC 설정
+        Parameters:
+          - DbVpcId
+          - DbVpcCidr
+          - DbRouteTableIds
+      - Label:
+          default: 기타
+        Parameters:
+          - PeeringName
+
+Resources:
+  # =============================================================================
+  # VPC Peering Connection
+  # 동일 계정, 동일 리전 내에서 두 VPC를 연결합니다.
+  # =============================================================================
+  VpcPeeringConnection:
+    Type: AWS::EC2::VPCPeeringConnection
+    Properties:
+      VpcId: !Ref EksVpcId
+      PeerVpcId: !Ref DbVpcId
+      Tags:
+        - Key: Name
+          Value: !Ref PeeringName
+        - Key: Purpose
+          Value: database-monitoring
+        - Key: ManagedBy
+          Value: cloudformation
+
+  # =============================================================================
+  # EKS VPC → DB VPC 라우트 (최대 3개 라우트 테이블 지원)
+  # EKS 노드가 DB VPC의 IP로 트래픽을 보낼 수 있도록 합니다.
+  # =============================================================================
+  EksRouteToDb0:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Select [0, !Ref EksRouteTableIds]
+      DestinationCidrBlock: !Ref DbVpcCidr
+      VpcPeeringConnectionId: !Ref VpcPeeringConnection
+
+  EksRouteToDb1:
+    Type: AWS::EC2::Route
+    Condition: HasEksRouteTable1
+    Properties:
+      RouteTableId: !Select [1, !Ref EksRouteTableIds]
+      DestinationCidrBlock: !Ref DbVpcCidr
+      VpcPeeringConnectionId: !Ref VpcPeeringConnection
+
+  EksRouteToDb2:
+    Type: AWS::EC2::Route
+    Condition: HasEksRouteTable2
+    Properties:
+      RouteTableId: !Select [2, !Ref EksRouteTableIds]
+      DestinationCidrBlock: !Ref DbVpcCidr
+      VpcPeeringConnectionId: !Ref VpcPeeringConnection
+
+  # =============================================================================
+  # DB VPC → EKS VPC 라우트 (응답 트래픽용)
+  # DB에서 EKS 노드로의 응답 패킷이 올바르게 라우팅되도록 합니다.
+  # =============================================================================
+  DbRouteToEks0:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Select [0, !Ref DbRouteTableIds]
+      DestinationCidrBlock: !Ref EksVpcCidr
+      VpcPeeringConnectionId: !Ref VpcPeeringConnection
+
+  DbRouteToEks1:
+    Type: AWS::EC2::Route
+    Condition: HasDbRouteTable1
+    Properties:
+      RouteTableId: !Select [1, !Ref DbRouteTableIds]
+      DestinationCidrBlock: !Ref EksVpcCidr
+      VpcPeeringConnectionId: !Ref VpcPeeringConnection
+
+  DbRouteToEks2:
+    Type: AWS::EC2::Route
+    Condition: HasDbRouteTable2
+    Properties:
+      RouteTableId: !Select [2, !Ref DbRouteTableIds]
+      DestinationCidrBlock: !Ref EksVpcCidr
+      VpcPeeringConnectionId: !Ref VpcPeeringConnection
+
+Conditions:
+  # 라우트 테이블이 2개 이상 입력되었는지 확인
+  HasEksRouteTable1: !Not [!Equals [!Select [1, !Split [',', !Join [',', !Ref EksRouteTableIds]]], '']]
+  HasEksRouteTable2: !Not [!Equals [!Select [2, !Split [',', !Join [',', !Ref EksRouteTableIds]]], '']]
+  HasDbRouteTable1: !Not [!Equals [!Select [1, !Split [',', !Join [',', !Ref DbRouteTableIds]]], '']]
+  HasDbRouteTable2: !Not [!Equals [!Select [2, !Split [',', !Join [',', !Ref DbRouteTableIds]]], '']]
+
+Outputs:
+  PeeringConnectionId:
+    Description: 생성된 VPC Peering Connection ID
+    Value: !Ref VpcPeeringConnection
+
+  PeeringStatus:
+    Description: Peering 상태 (active이면 정상)
+    Value: !GetAtt VpcPeeringConnection.Id
+
+  EksToDbRoute:
+    Description: EKS에서 DB VPC로의 라우트 대상 CIDR
+    Value: !Ref DbVpcCidr
+
+  DbToEksRoute:
+    Description: DB에서 EKS VPC로의 라우트 대상 CIDR
+    Value: !Ref EksVpcCidr

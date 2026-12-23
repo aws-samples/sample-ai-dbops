@@ -1,0 +1,228 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: |
+  모니터링 플랫폼에 필요한 IAM 역할을 생성합니다.
+  IRSA(IAM Roles for Service Accounts)를 사용하여 Pod 수준 권한을 제어합니다.
+
+Parameters:
+  EksClusterName:
+    Type: String
+    Description: EKS 클러스터 이름
+
+  EksOidcProviderArn:
+    Type: String
+    Description: |
+      EKS OIDC Provider ARN.
+      확인 명령: aws eks describe-cluster --name <cluster> --query "cluster.identity.oidc.issuer"
+    AllowedPattern: '^arn:aws:iam::\d{12}:oidc-provider/oidc\.eks\..+\.amazonaws\.com/id/[A-Z0-9]+$'
+
+  EksOidcProviderUrl:
+    Type: String
+    Description: |
+      EKS OIDC Provider URL (https:// 제외).
+      예: oidc.eks.ap-northeast-2.amazonaws.com/id/ABCDEF1234567890
+    AllowedPattern: '^oidc\.eks\..+\.amazonaws\.com/id/[A-Z0-9]+$'
+
+  Namespace:
+    Type: String
+    Default: db-monitoring
+    Description: Prometheus가 배포될 Kubernetes 네임스페이스 (deploy.sh와 일치)
+
+  PrometheusServiceAccount:
+    Type: String
+    Default: prometheus-server
+    Description: Prometheus Pod의 ServiceAccount 이름 (deploy.sh Helm SA와 일치)
+
+  AMPWorkspaceArn:
+    Type: String
+    Description: AMP 워크스페이스 ARN (amp-workspace.yaml 출력값)
+    AllowedPattern: '^arn:aws:aps:.+:\d{12}:workspace/ws-[a-z0-9-]+$'
+
+Conditions:
+  # OIDC Provider가 설정되었는지 확인
+  HasOidcProvider: !Not [!Equals [!Ref EksOidcProviderArn, '']]
+
+Resources:
+  # =============================================================================
+  # PrometheusRole: AMP RemoteWrite 권한
+  # Prometheus Pod이 수집한 메트릭을 AMP에 원격 쓰기할 수 있는 역할
+  # =============================================================================
+  PrometheusRole:
+    Type: AWS::IAM::Role
+    Condition: HasOidcProvider
+    Properties:
+      RoleName: !Sub '${EksClusterName}-prometheus-amp-role'
+      Description: |
+        Prometheus Pod이 AMP에 메트릭을 RemoteWrite하기 위한 IRSA 역할.
+        EKS ServiceAccount와 연결됩니다.
+
+      # IRSA Trust Policy: 특정 ServiceAccount만 이 역할을 Assume할 수 있도록 제한
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref EksOidcProviderArn
+            Action: 'sts:AssumeRoleWithWebIdentity'
+            Condition:
+              StringEquals:
+                # 특정 네임스페이스의 특정 ServiceAccount만 허용
+                !Sub '${EksOidcProviderUrl}:sub': !Sub 'system:serviceaccount:${Namespace}:${PrometheusServiceAccount}'
+                # 올바른 STS audience 확인
+                !Sub '${EksOidcProviderUrl}:aud': 'sts.amazonaws.com'
+
+      # AMP RemoteWrite 정책
+      Policies:
+        - PolicyName: AMPRemoteWritePolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # AMP에 메트릭 데이터를 쓰기 위한 권한
+              - Effect: Allow
+                Action:
+                  - 'aps:RemoteWrite'
+                Resource: !Ref AMPWorkspaceArn
+
+              # STS GetCallerIdentity (디버깅용)
+              - Effect: Allow
+                Action:
+                  - 'sts:GetCallerIdentity'
+                Resource: '*'
+
+      Tags:
+        - Key: project
+          Value: db-monitoring
+        - Key: component
+          Value: prometheus
+        - Key: managed-by
+          Value: cloudformation
+
+  # =============================================================================
+  # ExternalSecretsRole: Secrets Manager 읽기 권한
+  # DB 인증 정보를 Kubernetes Secret으로 동기화하기 위한 역할
+  # =============================================================================
+  ExternalSecretsRole:
+    Type: AWS::IAM::Role
+    Condition: HasOidcProvider
+    Properties:
+      RoleName: !Sub '${EksClusterName}-external-secrets-role'
+      Description: |
+        External Secrets Operator가 AWS Secrets Manager에서
+        DB 인증 정보를 읽어오기 위한 IRSA 역할.
+
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref EksOidcProviderArn
+            Action: 'sts:AssumeRoleWithWebIdentity'
+            Condition:
+              StringEquals:
+                !Sub '${EksOidcProviderUrl}:sub': !Sub 'system:serviceaccount:${Namespace}:external-secrets'
+                !Sub '${EksOidcProviderUrl}:aud': 'sts.amazonaws.com'
+
+      Policies:
+        - PolicyName: SecretsManagerReadPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # DB 모니터링 관련 시크릿만 읽기 허용
+              - Effect: Allow
+                Action:
+                  - 'secretsmanager:GetSecretValue'
+                  - 'secretsmanager:DescribeSecret'
+                  - 'secretsmanager:ListSecretVersionIds'
+                Resource:
+                  - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:db-monitoring/*'
+
+              # 시크릿 목록 조회 (태그 기반 필터링)
+              - Effect: Allow
+                Action:
+                  - 'secretsmanager:ListSecrets'
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    'secretsmanager:ResourceTag/project': 'db-monitoring'
+
+      Tags:
+        - Key: project
+          Value: db-monitoring
+        - Key: component
+          Value: external-secrets
+        - Key: managed-by
+          Value: cloudformation
+
+  # =============================================================================
+  # GrafanaRole: AMP Query 권한 (자체 Grafana 사용 시)
+  # AMG(Amazon Managed Grafana) 사용 시 이 역할은 불필요합니다.
+  # =============================================================================
+  GrafanaRole:
+    Type: AWS::IAM::Role
+    Condition: HasOidcProvider
+    Properties:
+      RoleName: !Sub '${EksClusterName}-grafana-amp-role'
+      Description: |
+        Grafana Pod이 AMP에서 메트릭을 쿼리하기 위한 IRSA 역할.
+        AMG 사용 시 이 역할 대신 AMG 워크스페이스 역할을 사용하세요.
+
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref EksOidcProviderArn
+            Action: 'sts:AssumeRoleWithWebIdentity'
+            Condition:
+              StringEquals:
+                !Sub '${EksOidcProviderUrl}:sub': !Sub 'system:serviceaccount:${Namespace}:grafana'
+                !Sub '${EksOidcProviderUrl}:aud': 'sts.amazonaws.com'
+
+      Policies:
+        - PolicyName: AMPQueryPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - 'aps:QueryMetrics'
+                  - 'aps:GetSeries'
+                  - 'aps:GetLabels'
+                  - 'aps:GetMetricMetadata'
+                Resource: !Ref AMPWorkspaceArn
+
+      Tags:
+        - Key: project
+          Value: db-monitoring
+        - Key: component
+          Value: grafana
+        - Key: managed-by
+          Value: cloudformation
+
+Outputs:
+  PrometheusRoleArn:
+    Description: |
+      Prometheus ServiceAccount에 설정할 IAM Role ARN.
+      annotations:
+        eks.amazonaws.com/role-arn: <이 값>
+    Value: !If [HasOidcProvider, !GetAtt PrometheusRole.Arn, 'N/A']
+    Export:
+      Name: !Sub '${AWS::StackName}-PrometheusRoleArn'
+
+  ExternalSecretsRoleArn:
+    Description: External Secrets Operator ServiceAccount에 설정할 IAM Role ARN
+    Value: !If [HasOidcProvider, !GetAtt ExternalSecretsRole.Arn, 'N/A']
+    Export:
+      Name: !Sub '${AWS::StackName}-ExternalSecretsRoleArn'
+
+  GrafanaRoleArn:
+    Description: Grafana ServiceAccount에 설정할 IAM Role ARN
+    Value: !If [HasOidcProvider, !GetAtt GrafanaRole.Arn, 'N/A']
+    Export:
+      Name: !Sub '${AWS::StackName}-GrafanaRoleArn'
+
+  ServiceAccountAnnotation:
+    Description: ServiceAccount에 추가할 어노테이션 예시
+    Value: !If
+      - HasOidcProvider
+      - !Sub 'eks.amazonaws.com/role-arn: ${PrometheusRole.Arn}'
+      - 'OIDC Provider가 설정되지 않음'

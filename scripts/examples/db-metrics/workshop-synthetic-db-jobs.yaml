@@ -1,0 +1,295 @@
+- job_name: mysql
+  kubernetes_sd_configs:
+  - role: pod
+    namespaces:
+      names:
+      - observability
+  relabel_configs:
+  - source_labels:
+    - __meta_kubernetes_pod_label_app_kubernetes_io_instance
+    - __meta_kubernetes_pod_label_app
+    action: keep
+    regex: mysql-exporter;.*|.*;mysql-exporter
+  - source_labels:
+    - __meta_kubernetes_pod_container_port_number
+    action: keep
+    regex: '9104'
+  - source_labels:
+    - __meta_kubernetes_pod_ready
+    action: keep
+    regex: 'true'
+  - target_label: db_instance
+    replacement: fixture-mysql
+  - target_label: instance
+    replacement: fixture-mysql
+  - source_labels:
+    - __meta_kubernetes_pod_label_db_instance
+    regex: (.+)
+    target_label: db_instance
+  - source_labels:
+    - __meta_kubernetes_pod_label_db_instance
+    regex: (.+)
+    target_label: instance
+  - target_label: db_engine
+    replacement: aurora_mysql
+  - source_labels:
+    - __meta_kubernetes_pod_name
+    target_label: pod
+  - source_labels:
+    - __meta_kubernetes_namespace
+    target_label: namespace
+  - target_label: account_id
+    replacement: '111122223333'
+  - target_label: region
+    replacement: ap-northeast-2
+  - target_label: cluster
+    replacement: fixture-cluster
+  scrape_interval: 30s
+  scrape_timeout: 25s
+- job_name: postgresql
+  kubernetes_sd_configs:
+  - role: pod
+    namespaces:
+      names:
+      - observability
+  relabel_configs:
+  - source_labels:
+    - __meta_kubernetes_pod_label_app_kubernetes_io_instance
+    - __meta_kubernetes_pod_label_app
+    - __meta_kubernetes_pod_label_release
+    action: keep
+    regex: postgres(ql)?-exporter;.*;.*|.*;postgres(ql)?-exporter;.*|.*;.*;postgres(ql)?-exporter
+  - source_labels:
+    - __meta_kubernetes_pod_container_port_number
+    action: keep
+    regex: '9187'
+  - source_labels:
+    - __meta_kubernetes_pod_ready
+    action: keep
+    regex: 'true'
+  - target_label: db_instance
+    replacement: fixture-pg
+  - target_label: instance
+    replacement: fixture-pg
+  - source_labels:
+    - __meta_kubernetes_pod_label_db_instance
+    regex: (.+)
+    target_label: db_instance
+  - source_labels:
+    - __meta_kubernetes_pod_label_db_instance
+    regex: (.+)
+    target_label: instance
+  - target_label: db_engine
+    replacement: aurora_postgresql
+  - source_labels:
+    - __meta_kubernetes_pod_name
+    target_label: pod
+  - source_labels:
+    - __meta_kubernetes_namespace
+    target_label: namespace
+  - target_label: account_id
+    replacement: '111122223333'
+  - target_label: region
+    replacement: ap-northeast-2
+  - target_label: cluster
+    replacement: fixture-cluster
+  scrape_interval: 30s
+  scrape_timeout: 25s
+- job_name: mssql
+  kubernetes_sd_configs:
+  - role: pod
+    namespaces:
+      names:
+      - observability
+  relabel_configs:
+  - source_labels:
+    - __meta_kubernetes_pod_label_app_kubernetes_io_instance
+    - __meta_kubernetes_pod_label_app
+    action: keep
+    regex: mssql-exporter;.*|.*;mssql-exporter
+  - source_labels:
+    - __meta_kubernetes_pod_container_port_number
+    action: keep
+    regex: '4000'
+  - source_labels:
+    - __meta_kubernetes_pod_ready
+    action: keep
+    regex: 'true'
+  - target_label: db_instance
+    replacement: fixture-mssql
+  - target_label: instance
+    replacement: fixture-mssql
+  - source_labels:
+    - __meta_kubernetes_pod_label_db_instance
+    regex: (.+)
+    target_label: db_instance
+  - source_labels:
+    - __meta_kubernetes_pod_label_db_instance
+    regex: (.+)
+    target_label: instance
+  - target_label: db_engine
+    replacement: rds_sqlserver
+  - source_labels:
+    - __meta_kubernetes_pod_name
+    target_label: pod
+  - source_labels:
+    - __meta_kubernetes_namespace
+    target_label: namespace
+  - target_label: account_id
+    replacement: '111122223333'
+  - target_label: region
+    replacement: ap-northeast-2
+  - target_label: cluster
+    replacement: fixture-cluster
+  scrape_interval: 30s
+  scrape_timeout: 25s
+- job_name: redis
+  kubernetes_sd_configs:
+  - role: pod
+    namespaces:
+      names:
+      - observability
+  relabel_configs:
+  - source_labels:
+    - __meta_kubernetes_pod_label_app_kubernetes_io_instance
+    - __meta_kubernetes_pod_label_app
+    action: keep
+    regex: redis-exporter;.*|.*;redis-exporter
+  - source_labels:
+    - __meta_kubernetes_pod_container_port_number
+    action: keep
+    regex: '9121'
+  - source_labels:
+    - __meta_kubernetes_pod_ready
+    action: keep
+    regex: 'true'
+  - source_labels:
+    - __meta_kubernetes_pod_label_db_instance
+    regex: (.+)
+    target_label: db_instance
+  - source_labels:
+    - __meta_kubernetes_pod_label_db_instance
+    regex: (.+)
+    target_label: instance
+  - source_labels:
+    - __meta_kubernetes_pod_label_cache_cluster
+    regex: (.+)
+    target_label: cache_cluster
+  - source_labels:
+    - __meta_kubernetes_pod_label_cache_shard
+    regex: (.+)
+    target_label: cache_shard
+  - target_label: db_engine
+    replacement: elasticache_redis
+  - source_labels:
+    - __meta_kubernetes_pod_name
+    target_label: pod
+  - source_labels:
+    - __meta_kubernetes_namespace
+    target_label: namespace
+  - target_label: account_id
+    replacement: '111122223333'
+  - target_label: region
+    replacement: ap-northeast-2
+  - target_label: cluster
+    replacement: fixture-cluster
+  scrape_interval: 30s
+  scrape_timeout: 25s
+- job_name: mssql-sqlexporter
+  kubernetes_sd_configs:
+  - role: endpoints
+    namespaces:
+      names:
+      - observability
+  relabel_configs:
+  - source_labels:
+    - __meta_kubernetes_service_label_component
+    regex: sql-exporter-sidecar
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_endpoint_port_name
+    regex: sqlexp
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_endpoint_ready
+    regex: 'true'
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    regex: (.+)
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_service_label_app
+    regex: mssql-exporter
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    target_label: db_instance
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    target_label: instance
+  - target_label: db_engine
+    replacement: rds_sqlserver
+  - source_labels:
+    - __meta_kubernetes_pod_name
+    target_label: pod
+  - source_labels:
+    - __meta_kubernetes_namespace
+    target_label: namespace
+  - target_label: account_id
+    replacement: '111122223333'
+  - target_label: region
+    replacement: ap-northeast-2
+  - target_label: cluster
+    replacement: fixture-cluster
+  scrape_interval: 30s
+  scrape_timeout: 25s
+- job_name: mysql-sqlexporter
+  scrape_interval: 30s
+  scrape_timeout: 25s
+  kubernetes_sd_configs:
+  - role: endpoints
+    namespaces:
+      names:
+      - observability
+  relabel_configs:
+  - source_labels:
+    - __meta_kubernetes_service_label_component
+    regex: sql-exporter-sidecar
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_service_label_app
+    regex: mysql-exporter
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_endpoint_port_name
+    regex: sqlexp
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_endpoint_ready
+    regex: 'true'
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    regex: (.+)
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    target_label: db_instance
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    target_label: instance
+  - target_label: db_engine
+    replacement: aurora_mysql
+  - source_labels:
+    - __meta_kubernetes_pod_name
+    target_label: pod
+  - source_labels:
+    - __meta_kubernetes_namespace
+    target_label: namespace
+  - target_label: account_id
+    replacement: '111122223333'
+  - target_label: region
+    replacement: ap-northeast-2
+  - target_label: cluster
+    replacement: fixture-cluster

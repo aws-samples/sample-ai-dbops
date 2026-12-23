@@ -1,0 +1,26 @@
+{
+  "Description": "RDS SQL Server CloudWatch Alarm (aiops-mssql- prefix) → Lambda → AgentCore Harness",
+  "EventPattern": {
+    "source": ["aws.cloudwatch"],
+    "detail-type": ["CloudWatch Alarm State Change"],
+    "detail": {
+      "alarmName": [{"prefix": "aiops-mssql-"}],
+      "state": {"value": ["ALARM"]}
+    }
+  },
+  "Targets": [
+    {
+      "Id": "invoke-sqlserver-harness-lambda",
+      "Arn": "arn:aws:lambda:ap-northeast-2:123456789012:function:aiops-mssql-invoke-harness",
+      "DeadLetterConfig": {"Arn": "arn:aws:sqs:ap-northeast-2:123456789012:aiops-mssql-dlq"},
+      "RetryPolicy": {"MaximumEventAgeInSeconds": 300, "MaximumRetryAttempts": 2}
+    }
+  ],
+  "State": "DISABLED",
+  "Name": "aiops-mssql-alarm-to-harness",
+  "Tags": [
+    {"Key": "Project", "Value": "AIOps"},
+    {"Key": "Engine", "Value": "sqlserver"},
+    {"Key": "Purpose", "Value": "Route RDS SQL Server CloudWatch alarms to SQL Server DB Operations Agent"}
+  ]
+}

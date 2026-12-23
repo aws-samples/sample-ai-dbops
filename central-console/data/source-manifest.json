@@ -1,0 +1,222 @@
+{
+ "schema": "dbops.ui.catalog_source_manifest/v1",
+ "catalog_file": "diagnostic_action_catalog.json",
+ "catalog_sha256": "7f87d03c3fb3c021c37814b3287019b0046eaac213df538e6f31577292eaecc8",
+ "catalog_size": 6727921,
+ "counts": {
+  "baseline_actions": 283,
+  "extension_actions": 3,
+  "total_entries": 286,
+  "improvements_attached": 28,
+  "cases": 174,
+  "case_extensions": 1,
+  "by_engine": {
+   "MySQL": 63,
+   "PostgreSQL": 65,
+   "SQLServer": 63,
+   "Oracle": 56,
+   "Valkey_Redis": 20,
+   "DynamoDB": 19
+  },
+  "by_render_kind": {
+   "report_recommendation": 280,
+   "executable_candidate": 6
+  },
+  "by_historical_support": {
+   "diagnosis_recommendation": 159,
+   "external_manual_or_unsupported": 92,
+   "collection_only": 26,
+   "approval_execution": 4,
+   "policy_automatic": 2,
+   "advisory_only": 1,
+   "원인 후보 제시 + 범위 식별(진단·권고까지. 실행 지원 없음, 원인 확정 아님)": 1,
+   "diagnosis_recommendation (원인·대상 확인을 동반한 외부수동 복구 권고)": 1
+  },
+  "by_custom_classification": {
+   "support": 220,
+   "none": 50,
+   "direct": 13,
+   "advisory_external_manual": 2,
+   "new_decidable": 1
+  },
+  "by_display_class": {
+   "diagnosis_recommendation": 161,
+   "customer_manual": 93,
+   "collection_only": 26,
+   "approval_execution": 4,
+   "policy_automatic": 2
+  },
+  "entries_without_source_slides": 0
+ },
+ "ppt_coverage": {
+  "pptx": {
+   "pptx_file_name": "DBOPS_메트릭_로그_기반_트러블슈팅_Custom표시_20261025.pptx",
+   "pptx_sha256": "c7a6a6bbb17e429921d513758075eaa895d7c4413199575dd3be7a5258609758",
+   "pptx_sha256_matches_user_attachment": true,
+   "slide_count": 385,
+   "notes_count": 367
+  },
+  "pptx_action_ids": 286,
+  "pptx_case_ids": 175,
+  "catalog_action_ids": 286,
+  "missing_in_catalog": [],
+  "missing_in_pptx": [],
+  "zero_omission": true
+ },
+ "sources": [
+  {
+   "relpath": "staging/troubleshooting-final/DBOPS_메트릭_로그_기반_트러블슈팅_Custom표시_20261025.json",
+   "role": "final_merged_source",
+   "exists": true,
+   "size": 12408009,
+   "sha256": "5ebb653d937e6821f0b9656b992d3eb626cd16fbd0b3678608ba013be2eb7794"
+  },
+  {
+   "relpath": "inputs/PostgreSQL.json",
+   "role": "cross_check",
+   "exists": true,
+   "size": 804929,
+   "sha256": "28e73f267f35cfa0b736c3f8c19c2b80bdd20cd7090635db4511fbbfde78fa1c"
+  },
+  {
+   "relpath": "inputs/MySQL.json",
+   "role": "cross_check",
+   "exists": true,
+   "size": 597007,
+   "sha256": "012ef43f7eefac458c8a6d8400a7e46cfa44989c4bb2bd2edc5729401bba633f"
+  },
+  {
+   "relpath": "inputs/SQLServer.json",
+   "role": "cross_check",
+   "exists": true,
+   "size": 788655,
+   "sha256": "c17debbddbe4f25cf7e6edc194e7449352b9d96a6273b9e756765f8c37c56964"
+  },
+  {
+   "relpath": "inputs/Oracle.json",
+   "role": "cross_check",
+   "exists": true,
+   "size": 774081,
+   "sha256": "27e5c2ad146a661979ab95cb76146f1fe833d5ccf56072823ba38430b082051e"
+  },
+  {
+   "relpath": "inputs/Valkey_Redis.json",
+   "role": "cross_check",
+   "exists": true,
+   "size": 398817,
+   "sha256": "a20883062cffb618124ca834741d6906e596317cb075801c2afb601adec9afff"
+  },
+  {
+   "relpath": "inputs/DynamoDB.json",
+   "role": "cross_check",
+   "exists": true,
+   "size": 305685,
+   "sha256": "4ea2ca88f26c267b3f6690b0da4ef17617a834575206fdf6f5937d84e21f1b82"
+  },
+  {
+   "relpath": "extensions/PostgreSQL-extension.json",
+   "role": "cross_check",
+   "exists": true,
+   "size": 28998,
+   "sha256": "745bf81cac489a7d4c80f2008151f31e1073ac6bb9a095562a7c167caeff7041"
+  },
+  {
+   "relpath": "extensions/MySQL-extension.json",
+   "role": "cross_check",
+   "exists": true,
+   "size": 50497,
+   "sha256": "6ce16b678db7122eb5e2c15c884dad26474a76c9c8391ace0a4cb72102f4658f"
+  },
+  {
+   "relpath": "extensions/SQLServer-extension.json",
+   "role": "cross_check",
+   "exists": true,
+   "size": 22017,
+   "sha256": "0f26ae54fa3403536be8e140f224a7fd1104ff05b5119a533024c912433f9feb"
+  },
+  {
+   "relpath": "extensions/Oracle-extension.json",
+   "role": "cross_check",
+   "exists": true,
+   "size": 72160,
+   "sha256": "567c6c7caa90256738617fd5249ffbd0ffe79193f03ff38cb5c5aac0ec4e8c3d"
+  },
+  {
+   "relpath": "extensions/Valkey_Redis-extension.json",
+   "role": "cross_check",
+   "exists": true,
+   "size": 14489,
+   "sha256": "7ade305d74517d5d8d36893afc3109e335585e0c324723ad72a4e05f57667d29"
+  },
+  {
+   "relpath": "extensions/DynamoDB-extension.json",
+   "role": "cross_check",
+   "exists": true,
+   "size": 20272,
+   "sha256": "4d721671da6ee2712402a50d25493ebe4b3262e91ca5c678b868a3cf80c1ca5b"
+  },
+  {
+   "relpath": "reviews/action-support-PostgreSQL.json",
+   "role": "cross_check",
+   "exists": true,
+   "size": 1106828,
+   "sha256": "2f784aec1369bfbd0f92eccb933d760afd42deabe7c7e12ad961aba5a266577b"
+  },
+  {
+   "relpath": "reviews/action-support-MySQL.json",
+   "role": "cross_check",
+   "exists": true,
+   "size": 803960,
+   "sha256": "794661b09049cafe7d1d13acd24c3c68cf586e4b5450ce5357ad542291d4803f"
+  },
+  {
+   "relpath": "reviews/action-support-SQLServer.json",
+   "role": "cross_check",
+   "exists": true,
+   "size": 1283892,
+   "sha256": "29c2b325cb88c6ccc5932fee13d158fead3dc010f9ba466cbd0c97fe2f38f876"
+  },
+  {
+   "relpath": "reviews/action-support-Oracle.json",
+   "role": "cross_check",
+   "exists": true,
+   "size": 1020017,
+   "sha256": "b121c1b5e04388aa6e9aa95601e070329e4e9f5610371cf10e4c105c29b5ea7b"
+  },
+  {
+   "relpath": "reviews/action-support-Valkey_Redis.json",
+   "role": "cross_check",
+   "exists": true,
+   "size": 173730,
+   "sha256": "1f2a1ea6fdd9e50e17cc08be0e9187b3e926b499e72a098526db2f037b84518c"
+  },
+  {
+   "relpath": "reviews/action-support-DynamoDB.json",
+   "role": "cross_check",
+   "exists": true,
+   "size": 109078,
+   "sha256": "cacc330d5783310f0b4d77b9a27d15b0bcd3a682f8df0e2778e50bbdb8f5eb43"
+  },
+  {
+   "relpath": "document-inputs/DBOPS_메트릭_로그_기반_트러블슈팅_Custom표시_20261025.json",
+   "role": "cross_check",
+   "exists": true,
+   "size": 2691123,
+   "sha256": "d376d74be6f4e9e56597b7dc400f625d30310a8599e6d29ab25263d52abba2b6"
+  },
+  {
+   "relpath": "ACTION_SUPPORT_SPEC.md",
+   "role": "cross_check",
+   "exists": true,
+   "size": 1809,
+   "sha256": "17b30c5be3a58b7ac5c53369dbe91f87edf3f89f8ad1d1f3eeed6403cdd74706"
+  },
+  {
+   "relpath": "EXTENSION_LEDGER_CONTRACT.md",
+   "role": "cross_check",
+   "exists": true,
+   "size": 10826,
+   "sha256": "e4985c37e18466ad59bbbf905c542acf5b4433199c02d0896adee32e733cc0b2"
+  }
+ ]
+}

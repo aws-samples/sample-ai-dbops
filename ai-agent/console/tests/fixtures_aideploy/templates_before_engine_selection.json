@@ -1,0 +1,3451 @@
+{
+ "cases": {
+  "bootstrap: stage one (no code yet)": {
+   "parameters": {},
+   "resolved": {
+    "Outputs": {
+     "AgentDbClientSgId": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-AgentDbClientSgId"
+       }
+      },
+      "Value": {
+       "Ref": "AgentDbClientSg"
+      }
+     },
+     "ArtifactsBucket": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-ArtifactsBucket"
+       }
+      },
+      "Value": {
+       "Ref": "ArtifactsBucket"
+      }
+     },
+     "MysqlActionSecretArn": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-MysqlActionSecretArn"
+       }
+      },
+      "Value": {
+       "Ref": "MysqlActionSecret"
+      }
+     },
+     "MysqlReadonlySecretArn": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-MysqlReadonlySecretArn"
+       }
+      },
+      "Value": {
+       "Ref": "MysqlReadonlySecret"
+      }
+     },
+     "PgActionSecretArn": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-PgActionSecretArn"
+       }
+      },
+      "Value": {
+       "Ref": "PgActionSecret"
+      }
+     },
+     "PgReadonlySecretArn": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-PgReadonlySecretArn"
+       }
+      },
+      "Value": {
+       "Ref": "PgReadonlySecret"
+      }
+     },
+     "SqlServerReadonlySecretArn": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-SqlServerReadonlySecretArn"
+       }
+      },
+      "Value": {
+       "Ref": "SqlServerReadonlySecret"
+      }
+     }
+    },
+    "Resources": {
+     "AgentDbClientSg": {
+      "Properties": {
+       "GroupDescription": "AI DBOps agent Lambdas (egress to DB ports and HTTPS only)",
+       "SecurityGroupEgress": [
+        {
+         "CidrIp": {
+          "Ref": "VpcCidr"
+         },
+         "Description": "Aurora PostgreSQL",
+         "FromPort": 5432,
+         "IpProtocol": "tcp",
+         "ToPort": 5432
+        },
+        {
+         "CidrIp": {
+          "Ref": "VpcCidr"
+         },
+         "Description": "Aurora MySQL",
+         "FromPort": 3306,
+         "IpProtocol": "tcp",
+         "ToPort": 3306
+        },
+        {
+         "CidrIp": {
+          "Ref": "VpcCidr"
+         },
+         "Description": "RDS SQL Server",
+         "FromPort": 1433,
+         "IpProtocol": "tcp",
+         "ToPort": 1433
+        },
+        {
+         "CidrIp": {
+          "Ref": "VpcCidr"
+         },
+         "Description": "ElastiCache Valkey",
+         "FromPort": 6379,
+         "IpProtocol": "tcp",
+         "ToPort": 6379
+        },
+        {
+         "CidrIp": "0.0.0.0/0",
+         "Description": "AWS APIs over HTTPS",
+         "FromPort": 443,
+         "IpProtocol": "tcp",
+         "ToPort": 443
+        }
+       ],
+       "Tags": [
+        {
+         "Key": "Name",
+         "Value": {
+          "Fn::Sub": "${EnvName}-db-client"
+         }
+        }
+       ],
+       "VpcId": {
+        "Fn::ImportValue": {
+         "Fn::Sub": "${InfraPrefix}-VpcId"
+        }
+       }
+      },
+      "Type": "AWS::EC2::SecurityGroup"
+     },
+     "AgentSecretsKey": {
+      "Properties": {
+       "Description": {
+        "Fn::Sub": "${EnvName} AI DBOps agent DB account secrets"
+       },
+       "EnableKeyRotation": true,
+       "KeyPolicy": {
+        "Statement": [
+         {
+          "Action": [
+           "kms:CancelKeyDeletion",
+           "kms:CreateAlias",
+           "kms:CreateGrant",
+           "kms:Decrypt",
+           "kms:DeleteAlias",
+           "kms:DescribeKey",
+           "kms:DisableKey",
+           "kms:DisableKeyRotation",
+           "kms:EnableKey",
+           "kms:EnableKeyRotation",
+           "kms:Encrypt",
+           "kms:GenerateDataKey",
+           "kms:GenerateDataKeyWithoutPlaintext",
+           "kms:GetKeyPolicy",
+           "kms:GetKeyRotationStatus",
+           "kms:ListGrants",
+           "kms:ListKeyPolicies",
+           "kms:ListKeyRotations",
+           "kms:ListResourceTags",
+           "kms:PutKeyPolicy",
+           "kms:ReEncryptFrom",
+           "kms:ReEncryptTo",
+           "kms:RetireGrant",
+           "kms:RevokeGrant",
+           "kms:RotateKeyOnDemand",
+           "kms:ScheduleKeyDeletion",
+           "kms:TagResource",
+           "kms:UntagResource",
+           "kms:UpdateAlias",
+           "kms:UpdateKeyDescription"
+          ],
+          "Effect": "Allow",
+          "Principal": {
+           "AWS": {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+           }
+          },
+          "Resource": "*",
+          "Sid": "AccountAdministration"
+         }
+        ],
+        "Version": "2012-10-17"
+       },
+       "PendingWindowInDays": 7,
+       "Tags": [
+        {
+         "Key": "dbops:env",
+         "Value": {
+          "Ref": "EnvName"
+         }
+        }
+       ]
+      },
+      "Type": "AWS::KMS::Key"
+     },
+     "ArtifactsBucket": {
+      "DeletionPolicy": "Retain",
+      "Properties": {
+       "BucketEncryption": {
+        "ServerSideEncryptionConfiguration": [
+         {
+          "ServerSideEncryptionByDefault": {
+           "SSEAlgorithm": "AES256"
+          }
+         }
+        ]
+       },
+       "LifecycleConfiguration": {
+        "Rules": [
+         {
+          "ExpirationInDays": 30,
+          "Id": "expire-journal-records",
+          "Prefix": "journal/",
+          "Status": "Enabled"
+         },
+         {
+          "ExpirationInDays": 90,
+          "Id": "expire-access-logs",
+          "NoncurrentVersionExpiration": {
+           "NoncurrentDays": 1
+          },
+          "Prefix": "access-logs/",
+          "Status": "Enabled"
+         }
+        ]
+       },
+       "LoggingConfiguration": {
+        "LogFilePrefix": "access-logs/"
+       },
+       "OwnershipControls": {
+        "Rules": [
+         {
+          "ObjectOwnership": "BucketOwnerEnforced"
+         }
+        ]
+       },
+       "PublicAccessBlockConfiguration": {
+        "BlockPublicAcls": true,
+        "BlockPublicPolicy": true,
+        "IgnorePublicAcls": true,
+        "RestrictPublicBuckets": true
+       },
+       "VersioningConfiguration": {
+        "Status": "Enabled"
+       }
+      },
+      "Type": "AWS::S3::Bucket",
+      "UpdateReplacePolicy": "Retain"
+     },
+     "ArtifactsBucketPolicy": {
+      "Properties": {
+       "Bucket": {
+        "Ref": "ArtifactsBucket"
+       },
+       "PolicyDocument": {
+        "Statement": [
+         {
+          "Action": "s3:*",
+          "Condition": {
+           "Bool": {
+            "aws:SecureTransport": false
+           }
+          },
+          "Effect": "Deny",
+          "Principal": "*",
+          "Resource": [
+           {
+            "Fn::GetAtt": [
+             "ArtifactsBucket",
+             "Arn"
+            ]
+           },
+           {
+            "Fn::Sub": "${ArtifactsBucket.Arn}/*"
+           }
+          ],
+          "Sid": "DenyInsecureTransport"
+         },
+         {
+          "Action": "s3:PutObject",
+          "Condition": {
+           "ArnLike": {
+            "aws:SourceArn": {
+             "Fn::GetAtt": [
+              "ArtifactsBucket",
+              "Arn"
+             ]
+            }
+           },
+           "StringEquals": {
+            "aws:SourceAccount": {
+             "Ref": "AWS::AccountId"
+            }
+           }
+          },
+          "Effect": "Allow",
+          "Principal": {
+           "Service": "logging.s3.amazonaws.com"
+          },
+          "Resource": {
+           "Fn::Sub": "${ArtifactsBucket.Arn}/access-logs/*"
+          },
+          "Sid": "AllowS3ServerAccessLogs"
+         }
+        ],
+        "Version": "2012-10-17"
+       }
+      },
+      "Type": "AWS::S3::BucketPolicy"
+     },
+     "BootstrapLogGroup": {
+      "Properties": {
+       "LogGroupName": {
+        "Fn::Sub": "/aws/lambda/${EnvName}-db-bootstrap"
+       },
+       "RetentionInDays": 30
+      },
+      "Type": "AWS::Logs::LogGroup"
+     },
+     "BootstrapRole": {
+      "Properties": {
+       "AssumeRolePolicyDocument": {
+        "Statement": [
+         {
+          "Action": "sts:AssumeRole",
+          "Effect": "Allow",
+          "Principal": {
+           "Service": "lambda.amazonaws.com"
+          }
+         }
+        ],
+        "Version": "2012-10-17"
+       },
+       "ManagedPolicyArns": [
+        {
+         "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+        }
+       ],
+       "Policies": [
+        {
+         "PolicyDocument": {
+          "Statement": [
+           {
+            "Action": "secretsmanager:GetSecretValue",
+            "Effect": "Allow",
+            "Resource": [
+             {
+              "Fn::Sub": "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${MasterPasswordSecretName}-??????"
+             },
+             {
+              "Fn::Sub": "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${MasterPasswordSecretName}-??????"
+             },
+             {
+              "Fn::Sub": "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${MasterPasswordSecretName}-??????"
+             },
+             {
+              "Ref": "PgReadonlySecret"
+             },
+             {
+              "Ref": "PgActionSecret"
+             },
+             {
+              "Ref": "MysqlReadonlySecret"
+             },
+             {
+              "Ref": "MysqlActionSecret"
+             },
+             {
+              "Ref": "SqlServerReadonlySecret"
+             }
+            ],
+            "Sid": "ReadMasterAndAgentSecrets"
+           },
+           {
+            "Action": "kms:Decrypt",
+            "Condition": {
+             "StringEquals": {
+              "kms:ViaService": {
+               "Fn::Sub": "secretsmanager.${AWS::Region}.amazonaws.com"
+              }
+             }
+            },
+            "Effect": "Allow",
+            "Resource": {
+             "Fn::GetAtt": [
+              "AgentSecretsKey",
+              "Arn"
+             ]
+            },
+            "Sid": "DecryptAgentSecrets"
+           }
+          ],
+          "Version": "2012-10-17"
+         },
+         "PolicyName": "db-bootstrap-secrets"
+        }
+       ]
+      },
+      "Type": "AWS::IAM::Role"
+     },
+     "MysqlActionSecret": {
+      "Properties": {
+       "Description": "dbagent_action on Aurora MySQL (approved actions only)",
+       "GenerateSecretString": {
+        "ExcludePunctuation": true,
+        "GenerateStringKey": "password",
+        "PasswordLength": 32,
+        "RequireEachIncludedType": true,
+        "SecretStringTemplate": {
+         "Fn::Sub": [
+          "{\"username\":\"${ActionUsername}\",\"engine\":\"mysql\",\"host\":\"${Host}\",\"port\":3306,\"dbname\":\"information_schema\"}",
+          {
+           "Host": {
+            "Fn::ImportValue": {
+             "Fn::Sub": "${InfraPrefix}-mysql-cluster-endpoint"
+            }
+           }
+          }
+         ]
+        }
+       },
+       "KmsKeyId": {
+        "Ref": "AgentSecretsKey"
+       },
+       "Name": {
+        "Fn::Sub": "${EnvName}/mysql/action"
+       }
+      },
+      "Type": "AWS::SecretsManager::Secret"
+     },
+     "MysqlReadonlySecret": {
+      "Properties": {
+       "Description": "dbagent_readonly on Aurora MySQL (diagnosis)",
+       "GenerateSecretString": {
+        "ExcludePunctuation": true,
+        "GenerateStringKey": "password",
+        "PasswordLength": 32,
+        "RequireEachIncludedType": true,
+        "SecretStringTemplate": {
+         "Fn::Sub": [
+          "{\"username\":\"${ReadonlyUsername}\",\"engine\":\"mysql\",\"host\":\"${Host}\",\"port\":3306,\"dbname\":\"information_schema\"}",
+          {
+           "Host": {
+            "Fn::ImportValue": {
+             "Fn::Sub": "${InfraPrefix}-mysql-cluster-endpoint"
+            }
+           }
+          }
+         ]
+        }
+       },
+       "KmsKeyId": {
+        "Ref": "AgentSecretsKey"
+       },
+       "Name": {
+        "Fn::Sub": "${EnvName}/mysql/readonly"
+       }
+      },
+      "Type": "AWS::SecretsManager::Secret"
+     },
+     "PgActionSecret": {
+      "Properties": {
+       "Description": "dbagent_action on Aurora PostgreSQL (approved actions only)",
+       "GenerateSecretString": {
+        "ExcludePunctuation": true,
+        "GenerateStringKey": "password",
+        "PasswordLength": 32,
+        "RequireEachIncludedType": true,
+        "SecretStringTemplate": {
+         "Fn::Sub": [
+          "{\"username\":\"${ActionUsername}\",\"engine\":\"postgres\",\"host\":\"${Host}\",\"port\":5432,\"dbname\":\"postgres\"}",
+          {
+           "Host": {
+            "Fn::ImportValue": {
+             "Fn::Sub": "${InfraPrefix}-postgresql-cluster-endpoint"
+            }
+           }
+          }
+         ]
+        }
+       },
+       "KmsKeyId": {
+        "Ref": "AgentSecretsKey"
+       },
+       "Name": {
+        "Fn::Sub": "${EnvName}/postgresql/action"
+       }
+      },
+      "Type": "AWS::SecretsManager::Secret"
+     },
+     "PgReadonlySecret": {
+      "Properties": {
+       "Description": "dbagent_readonly on Aurora PostgreSQL (diagnosis)",
+       "GenerateSecretString": {
+        "ExcludePunctuation": true,
+        "GenerateStringKey": "password",
+        "PasswordLength": 32,
+        "RequireEachIncludedType": true,
+        "SecretStringTemplate": {
+         "Fn::Sub": [
+          "{\"username\":\"${ReadonlyUsername}\",\"engine\":\"postgres\",\"host\":\"${Host}\",\"port\":5432,\"dbname\":\"postgres\"}",
+          {
+           "Host": {
+            "Fn::ImportValue": {
+             "Fn::Sub": "${InfraPrefix}-postgresql-cluster-endpoint"
+            }
+           }
+          }
+         ]
+        }
+       },
+       "KmsKeyId": {
+        "Ref": "AgentSecretsKey"
+       },
+       "Name": {
+        "Fn::Sub": "${EnvName}/postgresql/readonly"
+       }
+      },
+      "Type": "AWS::SecretsManager::Secret"
+     },
+     "SqlServerReadonlySecret": {
+      "Properties": {
+       "Description": "dbagent_readonly login on RDS SQL Server (diagnosis)",
+       "GenerateSecretString": {
+        "ExcludePunctuation": true,
+        "GenerateStringKey": "password",
+        "PasswordLength": 32,
+        "RequireEachIncludedType": true,
+        "SecretStringTemplate": {
+         "Fn::Sub": [
+          "{\"username\":\"${ReadonlyUsername}\",\"engine\":\"sqlserver\",\"host\":\"${Host}\",\"port\":1433,\"dbname\":\"master\"}",
+          {
+           "Host": {
+            "Fn::ImportValue": {
+             "Fn::Sub": "${InfraPrefix}-sqlserver-endpoint"
+            }
+           }
+          }
+         ]
+        }
+       },
+       "KmsKeyId": {
+        "Ref": "AgentSecretsKey"
+       },
+       "Name": {
+        "Fn::Sub": "${EnvName}/sqlserver/readonly"
+       }
+      },
+      "Type": "AWS::SecretsManager::Secret"
+     }
+    }
+   },
+   "template": "bootstrap"
+  },
+  "bootstrap: with code, a master secret per engine": {
+   "parameters": {
+    "BootstrapCodeKey": "bootstrap/db-bootstrap-0123456789ab.zip",
+    "MySQLMasterSecretArn": "example-db/mysql/master",
+    "PostgreSQLMasterSecretArn": "example-db/postgresql/master",
+    "SQLServerMasterSecretArn": "example-db/sqlserver/master"
+   },
+   "resolved": {
+    "Outputs": {
+     "AgentDbClientSgId": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-AgentDbClientSgId"
+       }
+      },
+      "Value": {
+       "Ref": "AgentDbClientSg"
+      }
+     },
+     "ArtifactsBucket": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-ArtifactsBucket"
+       }
+      },
+      "Value": {
+       "Ref": "ArtifactsBucket"
+      }
+     },
+     "BootstrapResult": {
+      "Value": {
+       "Fn::GetAtt": [
+        "DbAccounts",
+        "Summary"
+       ]
+      }
+     },
+     "MysqlActionSecretArn": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-MysqlActionSecretArn"
+       }
+      },
+      "Value": {
+       "Ref": "MysqlActionSecret"
+      }
+     },
+     "MysqlReadonlySecretArn": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-MysqlReadonlySecretArn"
+       }
+      },
+      "Value": {
+       "Ref": "MysqlReadonlySecret"
+      }
+     },
+     "PgActionSecretArn": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-PgActionSecretArn"
+       }
+      },
+      "Value": {
+       "Ref": "PgActionSecret"
+      }
+     },
+     "PgReadonlySecretArn": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-PgReadonlySecretArn"
+       }
+      },
+      "Value": {
+       "Ref": "PgReadonlySecret"
+      }
+     },
+     "SqlServerReadonlySecretArn": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-SqlServerReadonlySecretArn"
+       }
+      },
+      "Value": {
+       "Ref": "SqlServerReadonlySecret"
+      }
+     }
+    },
+    "Resources": {
+     "AgentDbClientSg": {
+      "Properties": {
+       "GroupDescription": "AI DBOps agent Lambdas (egress to DB ports and HTTPS only)",
+       "SecurityGroupEgress": [
+        {
+         "CidrIp": {
+          "Ref": "VpcCidr"
+         },
+         "Description": "Aurora PostgreSQL",
+         "FromPort": 5432,
+         "IpProtocol": "tcp",
+         "ToPort": 5432
+        },
+        {
+         "CidrIp": {
+          "Ref": "VpcCidr"
+         },
+         "Description": "Aurora MySQL",
+         "FromPort": 3306,
+         "IpProtocol": "tcp",
+         "ToPort": 3306
+        },
+        {
+         "CidrIp": {
+          "Ref": "VpcCidr"
+         },
+         "Description": "RDS SQL Server",
+         "FromPort": 1433,
+         "IpProtocol": "tcp",
+         "ToPort": 1433
+        },
+        {
+         "CidrIp": {
+          "Ref": "VpcCidr"
+         },
+         "Description": "ElastiCache Valkey",
+         "FromPort": 6379,
+         "IpProtocol": "tcp",
+         "ToPort": 6379
+        },
+        {
+         "CidrIp": "0.0.0.0/0",
+         "Description": "AWS APIs over HTTPS",
+         "FromPort": 443,
+         "IpProtocol": "tcp",
+         "ToPort": 443
+        }
+       ],
+       "Tags": [
+        {
+         "Key": "Name",
+         "Value": {
+          "Fn::Sub": "${EnvName}-db-client"
+         }
+        }
+       ],
+       "VpcId": {
+        "Fn::ImportValue": {
+         "Fn::Sub": "${InfraPrefix}-VpcId"
+        }
+       }
+      },
+      "Type": "AWS::EC2::SecurityGroup"
+     },
+     "AgentSecretsKey": {
+      "Properties": {
+       "Description": {
+        "Fn::Sub": "${EnvName} AI DBOps agent DB account secrets"
+       },
+       "EnableKeyRotation": true,
+       "KeyPolicy": {
+        "Statement": [
+         {
+          "Action": [
+           "kms:CancelKeyDeletion",
+           "kms:CreateAlias",
+           "kms:CreateGrant",
+           "kms:Decrypt",
+           "kms:DeleteAlias",
+           "kms:DescribeKey",
+           "kms:DisableKey",
+           "kms:DisableKeyRotation",
+           "kms:EnableKey",
+           "kms:EnableKeyRotation",
+           "kms:Encrypt",
+           "kms:GenerateDataKey",
+           "kms:GenerateDataKeyWithoutPlaintext",
+           "kms:GetKeyPolicy",
+           "kms:GetKeyRotationStatus",
+           "kms:ListGrants",
+           "kms:ListKeyPolicies",
+           "kms:ListKeyRotations",
+           "kms:ListResourceTags",
+           "kms:PutKeyPolicy",
+           "kms:ReEncryptFrom",
+           "kms:ReEncryptTo",
+           "kms:RetireGrant",
+           "kms:RevokeGrant",
+           "kms:RotateKeyOnDemand",
+           "kms:ScheduleKeyDeletion",
+           "kms:TagResource",
+           "kms:UntagResource",
+           "kms:UpdateAlias",
+           "kms:UpdateKeyDescription"
+          ],
+          "Effect": "Allow",
+          "Principal": {
+           "AWS": {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+           }
+          },
+          "Resource": "*",
+          "Sid": "AccountAdministration"
+         }
+        ],
+        "Version": "2012-10-17"
+       },
+       "PendingWindowInDays": 7,
+       "Tags": [
+        {
+         "Key": "dbops:env",
+         "Value": {
+          "Ref": "EnvName"
+         }
+        }
+       ]
+      },
+      "Type": "AWS::KMS::Key"
+     },
+     "ArtifactsBucket": {
+      "DeletionPolicy": "Retain",
+      "Properties": {
+       "BucketEncryption": {
+        "ServerSideEncryptionConfiguration": [
+         {
+          "ServerSideEncryptionByDefault": {
+           "SSEAlgorithm": "AES256"
+          }
+         }
+        ]
+       },
+       "LifecycleConfiguration": {
+        "Rules": [
+         {
+          "ExpirationInDays": 30,
+          "Id": "expire-journal-records",
+          "Prefix": "journal/",
+          "Status": "Enabled"
+         },
+         {
+          "ExpirationInDays": 90,
+          "Id": "expire-access-logs",
+          "NoncurrentVersionExpiration": {
+           "NoncurrentDays": 1
+          },
+          "Prefix": "access-logs/",
+          "Status": "Enabled"
+         }
+        ]
+       },
+       "LoggingConfiguration": {
+        "LogFilePrefix": "access-logs/"
+       },
+       "OwnershipControls": {
+        "Rules": [
+         {
+          "ObjectOwnership": "BucketOwnerEnforced"
+         }
+        ]
+       },
+       "PublicAccessBlockConfiguration": {
+        "BlockPublicAcls": true,
+        "BlockPublicPolicy": true,
+        "IgnorePublicAcls": true,
+        "RestrictPublicBuckets": true
+       },
+       "VersioningConfiguration": {
+        "Status": "Enabled"
+       }
+      },
+      "Type": "AWS::S3::Bucket",
+      "UpdateReplacePolicy": "Retain"
+     },
+     "ArtifactsBucketPolicy": {
+      "Properties": {
+       "Bucket": {
+        "Ref": "ArtifactsBucket"
+       },
+       "PolicyDocument": {
+        "Statement": [
+         {
+          "Action": "s3:*",
+          "Condition": {
+           "Bool": {
+            "aws:SecureTransport": false
+           }
+          },
+          "Effect": "Deny",
+          "Principal": "*",
+          "Resource": [
+           {
+            "Fn::GetAtt": [
+             "ArtifactsBucket",
+             "Arn"
+            ]
+           },
+           {
+            "Fn::Sub": "${ArtifactsBucket.Arn}/*"
+           }
+          ],
+          "Sid": "DenyInsecureTransport"
+         },
+         {
+          "Action": "s3:PutObject",
+          "Condition": {
+           "ArnLike": {
+            "aws:SourceArn": {
+             "Fn::GetAtt": [
+              "ArtifactsBucket",
+              "Arn"
+             ]
+            }
+           },
+           "StringEquals": {
+            "aws:SourceAccount": {
+             "Ref": "AWS::AccountId"
+            }
+           }
+          },
+          "Effect": "Allow",
+          "Principal": {
+           "Service": "logging.s3.amazonaws.com"
+          },
+          "Resource": {
+           "Fn::Sub": "${ArtifactsBucket.Arn}/access-logs/*"
+          },
+          "Sid": "AllowS3ServerAccessLogs"
+         }
+        ],
+        "Version": "2012-10-17"
+       }
+      },
+      "Type": "AWS::S3::BucketPolicy"
+     },
+     "BootstrapFunction": {
+      "DependsOn": "BootstrapLogGroup",
+      "Properties": {
+       "Architectures": [
+        "arm64"
+       ],
+       "Code": {
+        "S3Bucket": {
+         "Ref": "ArtifactsBucket"
+        },
+        "S3Key": {
+         "Ref": "BootstrapCodeKey"
+        }
+       },
+       "Description": "Creates/updates AI DBOps agent DB accounts (idempotent)",
+       "Environment": {
+        "Variables": {
+         "MASTER_SECRET_ID": {
+          "Ref": "MasterPasswordSecretName"
+         },
+         "MASTER_USERNAME": {
+          "Ref": "MasterUsername"
+         },
+         "MSSQL_MASTER_SECRET_ID": {
+          "Ref": "SQLServerMasterSecretArn"
+         },
+         "MSSQL_READONLY_SECRET_ARN": {
+          "Ref": "SqlServerReadonlySecret"
+         },
+         "MYSQL_ACTION_SECRET_ARN": {
+          "Ref": "MysqlActionSecret"
+         },
+         "MYSQL_MASTER_SECRET_ID": {
+          "Ref": "MySQLMasterSecretArn"
+         },
+         "MYSQL_READONLY_SECRET_ARN": {
+          "Ref": "MysqlReadonlySecret"
+         },
+         "PG_ACTION_SECRET_ARN": {
+          "Ref": "PgActionSecret"
+         },
+         "PG_MASTER_SECRET_ID": {
+          "Ref": "PostgreSQLMasterSecretArn"
+         },
+         "PG_READONLY_SECRET_ARN": {
+          "Ref": "PgReadonlySecret"
+         }
+        }
+       },
+       "FunctionName": {
+        "Fn::Sub": "${EnvName}-db-bootstrap"
+       },
+       "Handler": "bootstrap.lambda_handler",
+       "MemorySize": 256,
+       "Role": {
+        "Fn::GetAtt": [
+         "BootstrapRole",
+         "Arn"
+        ]
+       },
+       "Runtime": "python3.12",
+       "Timeout": 300,
+       "VpcConfig": {
+        "SecurityGroupIds": [
+         {
+          "Ref": "AgentDbClientSg"
+         }
+        ],
+        "SubnetIds": {
+         "Fn::Split": [
+          ",",
+          {
+           "Fn::ImportValue": {
+            "Fn::Sub": "${InfraPrefix}-PrivateSubnets"
+           }
+          }
+         ]
+        }
+       }
+      },
+      "Type": "AWS::Lambda::Function"
+     },
+     "BootstrapLogGroup": {
+      "Properties": {
+       "LogGroupName": {
+        "Fn::Sub": "/aws/lambda/${EnvName}-db-bootstrap"
+       },
+       "RetentionInDays": 30
+      },
+      "Type": "AWS::Logs::LogGroup"
+     },
+     "BootstrapRole": {
+      "Properties": {
+       "AssumeRolePolicyDocument": {
+        "Statement": [
+         {
+          "Action": "sts:AssumeRole",
+          "Effect": "Allow",
+          "Principal": {
+           "Service": "lambda.amazonaws.com"
+          }
+         }
+        ],
+        "Version": "2012-10-17"
+       },
+       "ManagedPolicyArns": [
+        {
+         "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+        }
+       ],
+       "Policies": [
+        {
+         "PolicyDocument": {
+          "Statement": [
+           {
+            "Action": "secretsmanager:GetSecretValue",
+            "Effect": "Allow",
+            "Resource": [
+             {
+              "Ref": "PostgreSQLMasterSecretArn"
+             },
+             {
+              "Ref": "MySQLMasterSecretArn"
+             },
+             {
+              "Ref": "SQLServerMasterSecretArn"
+             },
+             {
+              "Ref": "PgReadonlySecret"
+             },
+             {
+              "Ref": "PgActionSecret"
+             },
+             {
+              "Ref": "MysqlReadonlySecret"
+             },
+             {
+              "Ref": "MysqlActionSecret"
+             },
+             {
+              "Ref": "SqlServerReadonlySecret"
+             }
+            ],
+            "Sid": "ReadMasterAndAgentSecrets"
+           },
+           {
+            "Action": "kms:Decrypt",
+            "Condition": {
+             "StringEquals": {
+              "kms:ViaService": {
+               "Fn::Sub": "secretsmanager.${AWS::Region}.amazonaws.com"
+              }
+             }
+            },
+            "Effect": "Allow",
+            "Resource": {
+             "Fn::GetAtt": [
+              "AgentSecretsKey",
+              "Arn"
+             ]
+            },
+            "Sid": "DecryptAgentSecrets"
+           }
+          ],
+          "Version": "2012-10-17"
+         },
+         "PolicyName": "db-bootstrap-secrets"
+        }
+       ]
+      },
+      "Type": "AWS::IAM::Role"
+     },
+     "DbAccounts": {
+      "Properties": {
+       "RunVersion": {
+        "Ref": "RunVersion"
+       },
+       "Secrets": [
+        {
+         "Ref": "PgReadonlySecret"
+        },
+        {
+         "Ref": "PgActionSecret"
+        },
+        {
+         "Ref": "MysqlReadonlySecret"
+        },
+        {
+         "Ref": "MysqlActionSecret"
+        },
+        {
+         "Ref": "SqlServerReadonlySecret"
+        }
+       ],
+       "ServiceToken": {
+        "Fn::GetAtt": [
+         "BootstrapFunction",
+         "Arn"
+        ]
+       }
+      },
+      "Type": "Custom::DbAgentAccounts"
+     },
+     "MysqlActionSecret": {
+      "Properties": {
+       "Description": "dbagent_action on Aurora MySQL (approved actions only)",
+       "GenerateSecretString": {
+        "ExcludePunctuation": true,
+        "GenerateStringKey": "password",
+        "PasswordLength": 32,
+        "RequireEachIncludedType": true,
+        "SecretStringTemplate": {
+         "Fn::Sub": [
+          "{\"username\":\"${ActionUsername}\",\"engine\":\"mysql\",\"host\":\"${Host}\",\"port\":3306,\"dbname\":\"information_schema\"}",
+          {
+           "Host": {
+            "Fn::ImportValue": {
+             "Fn::Sub": "${InfraPrefix}-mysql-cluster-endpoint"
+            }
+           }
+          }
+         ]
+        }
+       },
+       "KmsKeyId": {
+        "Ref": "AgentSecretsKey"
+       },
+       "Name": {
+        "Fn::Sub": "${EnvName}/mysql/action"
+       }
+      },
+      "Type": "AWS::SecretsManager::Secret"
+     },
+     "MysqlReadonlySecret": {
+      "Properties": {
+       "Description": "dbagent_readonly on Aurora MySQL (diagnosis)",
+       "GenerateSecretString": {
+        "ExcludePunctuation": true,
+        "GenerateStringKey": "password",
+        "PasswordLength": 32,
+        "RequireEachIncludedType": true,
+        "SecretStringTemplate": {
+         "Fn::Sub": [
+          "{\"username\":\"${ReadonlyUsername}\",\"engine\":\"mysql\",\"host\":\"${Host}\",\"port\":3306,\"dbname\":\"information_schema\"}",
+          {
+           "Host": {
+            "Fn::ImportValue": {
+             "Fn::Sub": "${InfraPrefix}-mysql-cluster-endpoint"
+            }
+           }
+          }
+         ]
+        }
+       },
+       "KmsKeyId": {
+        "Ref": "AgentSecretsKey"
+       },
+       "Name": {
+        "Fn::Sub": "${EnvName}/mysql/readonly"
+       }
+      },
+      "Type": "AWS::SecretsManager::Secret"
+     },
+     "PgActionSecret": {
+      "Properties": {
+       "Description": "dbagent_action on Aurora PostgreSQL (approved actions only)",
+       "GenerateSecretString": {
+        "ExcludePunctuation": true,
+        "GenerateStringKey": "password",
+        "PasswordLength": 32,
+        "RequireEachIncludedType": true,
+        "SecretStringTemplate": {
+         "Fn::Sub": [
+          "{\"username\":\"${ActionUsername}\",\"engine\":\"postgres\",\"host\":\"${Host}\",\"port\":5432,\"dbname\":\"postgres\"}",
+          {
+           "Host": {
+            "Fn::ImportValue": {
+             "Fn::Sub": "${InfraPrefix}-postgresql-cluster-endpoint"
+            }
+           }
+          }
+         ]
+        }
+       },
+       "KmsKeyId": {
+        "Ref": "AgentSecretsKey"
+       },
+       "Name": {
+        "Fn::Sub": "${EnvName}/postgresql/action"
+       }
+      },
+      "Type": "AWS::SecretsManager::Secret"
+     },
+     "PgReadonlySecret": {
+      "Properties": {
+       "Description": "dbagent_readonly on Aurora PostgreSQL (diagnosis)",
+       "GenerateSecretString": {
+        "ExcludePunctuation": true,
+        "GenerateStringKey": "password",
+        "PasswordLength": 32,
+        "RequireEachIncludedType": true,
+        "SecretStringTemplate": {
+         "Fn::Sub": [
+          "{\"username\":\"${ReadonlyUsername}\",\"engine\":\"postgres\",\"host\":\"${Host}\",\"port\":5432,\"dbname\":\"postgres\"}",
+          {
+           "Host": {
+            "Fn::ImportValue": {
+             "Fn::Sub": "${InfraPrefix}-postgresql-cluster-endpoint"
+            }
+           }
+          }
+         ]
+        }
+       },
+       "KmsKeyId": {
+        "Ref": "AgentSecretsKey"
+       },
+       "Name": {
+        "Fn::Sub": "${EnvName}/postgresql/readonly"
+       }
+      },
+      "Type": "AWS::SecretsManager::Secret"
+     },
+     "SqlServerReadonlySecret": {
+      "Properties": {
+       "Description": "dbagent_readonly login on RDS SQL Server (diagnosis)",
+       "GenerateSecretString": {
+        "ExcludePunctuation": true,
+        "GenerateStringKey": "password",
+        "PasswordLength": 32,
+        "RequireEachIncludedType": true,
+        "SecretStringTemplate": {
+         "Fn::Sub": [
+          "{\"username\":\"${ReadonlyUsername}\",\"engine\":\"sqlserver\",\"host\":\"${Host}\",\"port\":1433,\"dbname\":\"master\"}",
+          {
+           "Host": {
+            "Fn::ImportValue": {
+             "Fn::Sub": "${InfraPrefix}-sqlserver-endpoint"
+            }
+           }
+          }
+         ]
+        }
+       },
+       "KmsKeyId": {
+        "Ref": "AgentSecretsKey"
+       },
+       "Name": {
+        "Fn::Sub": "${EnvName}/sqlserver/readonly"
+       }
+      },
+      "Type": "AWS::SecretsManager::Secret"
+     }
+    }
+   },
+   "template": "bootstrap"
+  },
+  "bootstrap: with code, shared master secret": {
+   "parameters": {
+    "BootstrapCodeKey": "bootstrap/db-bootstrap-0123456789ab.zip"
+   },
+   "resolved": {
+    "Outputs": {
+     "AgentDbClientSgId": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-AgentDbClientSgId"
+       }
+      },
+      "Value": {
+       "Ref": "AgentDbClientSg"
+      }
+     },
+     "ArtifactsBucket": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-ArtifactsBucket"
+       }
+      },
+      "Value": {
+       "Ref": "ArtifactsBucket"
+      }
+     },
+     "BootstrapResult": {
+      "Value": {
+       "Fn::GetAtt": [
+        "DbAccounts",
+        "Summary"
+       ]
+      }
+     },
+     "MysqlActionSecretArn": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-MysqlActionSecretArn"
+       }
+      },
+      "Value": {
+       "Ref": "MysqlActionSecret"
+      }
+     },
+     "MysqlReadonlySecretArn": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-MysqlReadonlySecretArn"
+       }
+      },
+      "Value": {
+       "Ref": "MysqlReadonlySecret"
+      }
+     },
+     "PgActionSecretArn": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-PgActionSecretArn"
+       }
+      },
+      "Value": {
+       "Ref": "PgActionSecret"
+      }
+     },
+     "PgReadonlySecretArn": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-PgReadonlySecretArn"
+       }
+      },
+      "Value": {
+       "Ref": "PgReadonlySecret"
+      }
+     },
+     "SqlServerReadonlySecretArn": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-SqlServerReadonlySecretArn"
+       }
+      },
+      "Value": {
+       "Ref": "SqlServerReadonlySecret"
+      }
+     }
+    },
+    "Resources": {
+     "AgentDbClientSg": {
+      "Properties": {
+       "GroupDescription": "AI DBOps agent Lambdas (egress to DB ports and HTTPS only)",
+       "SecurityGroupEgress": [
+        {
+         "CidrIp": {
+          "Ref": "VpcCidr"
+         },
+         "Description": "Aurora PostgreSQL",
+         "FromPort": 5432,
+         "IpProtocol": "tcp",
+         "ToPort": 5432
+        },
+        {
+         "CidrIp": {
+          "Ref": "VpcCidr"
+         },
+         "Description": "Aurora MySQL",
+         "FromPort": 3306,
+         "IpProtocol": "tcp",
+         "ToPort": 3306
+        },
+        {
+         "CidrIp": {
+          "Ref": "VpcCidr"
+         },
+         "Description": "RDS SQL Server",
+         "FromPort": 1433,
+         "IpProtocol": "tcp",
+         "ToPort": 1433
+        },
+        {
+         "CidrIp": {
+          "Ref": "VpcCidr"
+         },
+         "Description": "ElastiCache Valkey",
+         "FromPort": 6379,
+         "IpProtocol": "tcp",
+         "ToPort": 6379
+        },
+        {
+         "CidrIp": "0.0.0.0/0",
+         "Description": "AWS APIs over HTTPS",
+         "FromPort": 443,
+         "IpProtocol": "tcp",
+         "ToPort": 443
+        }
+       ],
+       "Tags": [
+        {
+         "Key": "Name",
+         "Value": {
+          "Fn::Sub": "${EnvName}-db-client"
+         }
+        }
+       ],
+       "VpcId": {
+        "Fn::ImportValue": {
+         "Fn::Sub": "${InfraPrefix}-VpcId"
+        }
+       }
+      },
+      "Type": "AWS::EC2::SecurityGroup"
+     },
+     "AgentSecretsKey": {
+      "Properties": {
+       "Description": {
+        "Fn::Sub": "${EnvName} AI DBOps agent DB account secrets"
+       },
+       "EnableKeyRotation": true,
+       "KeyPolicy": {
+        "Statement": [
+         {
+          "Action": [
+           "kms:CancelKeyDeletion",
+           "kms:CreateAlias",
+           "kms:CreateGrant",
+           "kms:Decrypt",
+           "kms:DeleteAlias",
+           "kms:DescribeKey",
+           "kms:DisableKey",
+           "kms:DisableKeyRotation",
+           "kms:EnableKey",
+           "kms:EnableKeyRotation",
+           "kms:Encrypt",
+           "kms:GenerateDataKey",
+           "kms:GenerateDataKeyWithoutPlaintext",
+           "kms:GetKeyPolicy",
+           "kms:GetKeyRotationStatus",
+           "kms:ListGrants",
+           "kms:ListKeyPolicies",
+           "kms:ListKeyRotations",
+           "kms:ListResourceTags",
+           "kms:PutKeyPolicy",
+           "kms:ReEncryptFrom",
+           "kms:ReEncryptTo",
+           "kms:RetireGrant",
+           "kms:RevokeGrant",
+           "kms:RotateKeyOnDemand",
+           "kms:ScheduleKeyDeletion",
+           "kms:TagResource",
+           "kms:UntagResource",
+           "kms:UpdateAlias",
+           "kms:UpdateKeyDescription"
+          ],
+          "Effect": "Allow",
+          "Principal": {
+           "AWS": {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+           }
+          },
+          "Resource": "*",
+          "Sid": "AccountAdministration"
+         }
+        ],
+        "Version": "2012-10-17"
+       },
+       "PendingWindowInDays": 7,
+       "Tags": [
+        {
+         "Key": "dbops:env",
+         "Value": {
+          "Ref": "EnvName"
+         }
+        }
+       ]
+      },
+      "Type": "AWS::KMS::Key"
+     },
+     "ArtifactsBucket": {
+      "DeletionPolicy": "Retain",
+      "Properties": {
+       "BucketEncryption": {
+        "ServerSideEncryptionConfiguration": [
+         {
+          "ServerSideEncryptionByDefault": {
+           "SSEAlgorithm": "AES256"
+          }
+         }
+        ]
+       },
+       "LifecycleConfiguration": {
+        "Rules": [
+         {
+          "ExpirationInDays": 30,
+          "Id": "expire-journal-records",
+          "Prefix": "journal/",
+          "Status": "Enabled"
+         },
+         {
+          "ExpirationInDays": 90,
+          "Id": "expire-access-logs",
+          "NoncurrentVersionExpiration": {
+           "NoncurrentDays": 1
+          },
+          "Prefix": "access-logs/",
+          "Status": "Enabled"
+         }
+        ]
+       },
+       "LoggingConfiguration": {
+        "LogFilePrefix": "access-logs/"
+       },
+       "OwnershipControls": {
+        "Rules": [
+         {
+          "ObjectOwnership": "BucketOwnerEnforced"
+         }
+        ]
+       },
+       "PublicAccessBlockConfiguration": {
+        "BlockPublicAcls": true,
+        "BlockPublicPolicy": true,
+        "IgnorePublicAcls": true,
+        "RestrictPublicBuckets": true
+       },
+       "VersioningConfiguration": {
+        "Status": "Enabled"
+       }
+      },
+      "Type": "AWS::S3::Bucket",
+      "UpdateReplacePolicy": "Retain"
+     },
+     "ArtifactsBucketPolicy": {
+      "Properties": {
+       "Bucket": {
+        "Ref": "ArtifactsBucket"
+       },
+       "PolicyDocument": {
+        "Statement": [
+         {
+          "Action": "s3:*",
+          "Condition": {
+           "Bool": {
+            "aws:SecureTransport": false
+           }
+          },
+          "Effect": "Deny",
+          "Principal": "*",
+          "Resource": [
+           {
+            "Fn::GetAtt": [
+             "ArtifactsBucket",
+             "Arn"
+            ]
+           },
+           {
+            "Fn::Sub": "${ArtifactsBucket.Arn}/*"
+           }
+          ],
+          "Sid": "DenyInsecureTransport"
+         },
+         {
+          "Action": "s3:PutObject",
+          "Condition": {
+           "ArnLike": {
+            "aws:SourceArn": {
+             "Fn::GetAtt": [
+              "ArtifactsBucket",
+              "Arn"
+             ]
+            }
+           },
+           "StringEquals": {
+            "aws:SourceAccount": {
+             "Ref": "AWS::AccountId"
+            }
+           }
+          },
+          "Effect": "Allow",
+          "Principal": {
+           "Service": "logging.s3.amazonaws.com"
+          },
+          "Resource": {
+           "Fn::Sub": "${ArtifactsBucket.Arn}/access-logs/*"
+          },
+          "Sid": "AllowS3ServerAccessLogs"
+         }
+        ],
+        "Version": "2012-10-17"
+       }
+      },
+      "Type": "AWS::S3::BucketPolicy"
+     },
+     "BootstrapFunction": {
+      "DependsOn": "BootstrapLogGroup",
+      "Properties": {
+       "Architectures": [
+        "arm64"
+       ],
+       "Code": {
+        "S3Bucket": {
+         "Ref": "ArtifactsBucket"
+        },
+        "S3Key": {
+         "Ref": "BootstrapCodeKey"
+        }
+       },
+       "Description": "Creates/updates AI DBOps agent DB accounts (idempotent)",
+       "Environment": {
+        "Variables": {
+         "MASTER_SECRET_ID": {
+          "Ref": "MasterPasswordSecretName"
+         },
+         "MASTER_USERNAME": {
+          "Ref": "MasterUsername"
+         },
+         "MSSQL_MASTER_SECRET_ID": {
+          "Ref": "SQLServerMasterSecretArn"
+         },
+         "MSSQL_READONLY_SECRET_ARN": {
+          "Ref": "SqlServerReadonlySecret"
+         },
+         "MYSQL_ACTION_SECRET_ARN": {
+          "Ref": "MysqlActionSecret"
+         },
+         "MYSQL_MASTER_SECRET_ID": {
+          "Ref": "MySQLMasterSecretArn"
+         },
+         "MYSQL_READONLY_SECRET_ARN": {
+          "Ref": "MysqlReadonlySecret"
+         },
+         "PG_ACTION_SECRET_ARN": {
+          "Ref": "PgActionSecret"
+         },
+         "PG_MASTER_SECRET_ID": {
+          "Ref": "PostgreSQLMasterSecretArn"
+         },
+         "PG_READONLY_SECRET_ARN": {
+          "Ref": "PgReadonlySecret"
+         }
+        }
+       },
+       "FunctionName": {
+        "Fn::Sub": "${EnvName}-db-bootstrap"
+       },
+       "Handler": "bootstrap.lambda_handler",
+       "MemorySize": 256,
+       "Role": {
+        "Fn::GetAtt": [
+         "BootstrapRole",
+         "Arn"
+        ]
+       },
+       "Runtime": "python3.12",
+       "Timeout": 300,
+       "VpcConfig": {
+        "SecurityGroupIds": [
+         {
+          "Ref": "AgentDbClientSg"
+         }
+        ],
+        "SubnetIds": {
+         "Fn::Split": [
+          ",",
+          {
+           "Fn::ImportValue": {
+            "Fn::Sub": "${InfraPrefix}-PrivateSubnets"
+           }
+          }
+         ]
+        }
+       }
+      },
+      "Type": "AWS::Lambda::Function"
+     },
+     "BootstrapLogGroup": {
+      "Properties": {
+       "LogGroupName": {
+        "Fn::Sub": "/aws/lambda/${EnvName}-db-bootstrap"
+       },
+       "RetentionInDays": 30
+      },
+      "Type": "AWS::Logs::LogGroup"
+     },
+     "BootstrapRole": {
+      "Properties": {
+       "AssumeRolePolicyDocument": {
+        "Statement": [
+         {
+          "Action": "sts:AssumeRole",
+          "Effect": "Allow",
+          "Principal": {
+           "Service": "lambda.amazonaws.com"
+          }
+         }
+        ],
+        "Version": "2012-10-17"
+       },
+       "ManagedPolicyArns": [
+        {
+         "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+        }
+       ],
+       "Policies": [
+        {
+         "PolicyDocument": {
+          "Statement": [
+           {
+            "Action": "secretsmanager:GetSecretValue",
+            "Effect": "Allow",
+            "Resource": [
+             {
+              "Fn::Sub": "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${MasterPasswordSecretName}-??????"
+             },
+             {
+              "Fn::Sub": "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${MasterPasswordSecretName}-??????"
+             },
+             {
+              "Fn::Sub": "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${MasterPasswordSecretName}-??????"
+             },
+             {
+              "Ref": "PgReadonlySecret"
+             },
+             {
+              "Ref": "PgActionSecret"
+             },
+             {
+              "Ref": "MysqlReadonlySecret"
+             },
+             {
+              "Ref": "MysqlActionSecret"
+             },
+             {
+              "Ref": "SqlServerReadonlySecret"
+             }
+            ],
+            "Sid": "ReadMasterAndAgentSecrets"
+           },
+           {
+            "Action": "kms:Decrypt",
+            "Condition": {
+             "StringEquals": {
+              "kms:ViaService": {
+               "Fn::Sub": "secretsmanager.${AWS::Region}.amazonaws.com"
+              }
+             }
+            },
+            "Effect": "Allow",
+            "Resource": {
+             "Fn::GetAtt": [
+              "AgentSecretsKey",
+              "Arn"
+             ]
+            },
+            "Sid": "DecryptAgentSecrets"
+           }
+          ],
+          "Version": "2012-10-17"
+         },
+         "PolicyName": "db-bootstrap-secrets"
+        }
+       ]
+      },
+      "Type": "AWS::IAM::Role"
+     },
+     "DbAccounts": {
+      "Properties": {
+       "RunVersion": {
+        "Ref": "RunVersion"
+       },
+       "Secrets": [
+        {
+         "Ref": "PgReadonlySecret"
+        },
+        {
+         "Ref": "PgActionSecret"
+        },
+        {
+         "Ref": "MysqlReadonlySecret"
+        },
+        {
+         "Ref": "MysqlActionSecret"
+        },
+        {
+         "Ref": "SqlServerReadonlySecret"
+        }
+       ],
+       "ServiceToken": {
+        "Fn::GetAtt": [
+         "BootstrapFunction",
+         "Arn"
+        ]
+       }
+      },
+      "Type": "Custom::DbAgentAccounts"
+     },
+     "MysqlActionSecret": {
+      "Properties": {
+       "Description": "dbagent_action on Aurora MySQL (approved actions only)",
+       "GenerateSecretString": {
+        "ExcludePunctuation": true,
+        "GenerateStringKey": "password",
+        "PasswordLength": 32,
+        "RequireEachIncludedType": true,
+        "SecretStringTemplate": {
+         "Fn::Sub": [
+          "{\"username\":\"${ActionUsername}\",\"engine\":\"mysql\",\"host\":\"${Host}\",\"port\":3306,\"dbname\":\"information_schema\"}",
+          {
+           "Host": {
+            "Fn::ImportValue": {
+             "Fn::Sub": "${InfraPrefix}-mysql-cluster-endpoint"
+            }
+           }
+          }
+         ]
+        }
+       },
+       "KmsKeyId": {
+        "Ref": "AgentSecretsKey"
+       },
+       "Name": {
+        "Fn::Sub": "${EnvName}/mysql/action"
+       }
+      },
+      "Type": "AWS::SecretsManager::Secret"
+     },
+     "MysqlReadonlySecret": {
+      "Properties": {
+       "Description": "dbagent_readonly on Aurora MySQL (diagnosis)",
+       "GenerateSecretString": {
+        "ExcludePunctuation": true,
+        "GenerateStringKey": "password",
+        "PasswordLength": 32,
+        "RequireEachIncludedType": true,
+        "SecretStringTemplate": {
+         "Fn::Sub": [
+          "{\"username\":\"${ReadonlyUsername}\",\"engine\":\"mysql\",\"host\":\"${Host}\",\"port\":3306,\"dbname\":\"information_schema\"}",
+          {
+           "Host": {
+            "Fn::ImportValue": {
+             "Fn::Sub": "${InfraPrefix}-mysql-cluster-endpoint"
+            }
+           }
+          }
+         ]
+        }
+       },
+       "KmsKeyId": {
+        "Ref": "AgentSecretsKey"
+       },
+       "Name": {
+        "Fn::Sub": "${EnvName}/mysql/readonly"
+       }
+      },
+      "Type": "AWS::SecretsManager::Secret"
+     },
+     "PgActionSecret": {
+      "Properties": {
+       "Description": "dbagent_action on Aurora PostgreSQL (approved actions only)",
+       "GenerateSecretString": {
+        "ExcludePunctuation": true,
+        "GenerateStringKey": "password",
+        "PasswordLength": 32,
+        "RequireEachIncludedType": true,
+        "SecretStringTemplate": {
+         "Fn::Sub": [
+          "{\"username\":\"${ActionUsername}\",\"engine\":\"postgres\",\"host\":\"${Host}\",\"port\":5432,\"dbname\":\"postgres\"}",
+          {
+           "Host": {
+            "Fn::ImportValue": {
+             "Fn::Sub": "${InfraPrefix}-postgresql-cluster-endpoint"
+            }
+           }
+          }
+         ]
+        }
+       },
+       "KmsKeyId": {
+        "Ref": "AgentSecretsKey"
+       },
+       "Name": {
+        "Fn::Sub": "${EnvName}/postgresql/action"
+       }
+      },
+      "Type": "AWS::SecretsManager::Secret"
+     },
+     "PgReadonlySecret": {
+      "Properties": {
+       "Description": "dbagent_readonly on Aurora PostgreSQL (diagnosis)",
+       "GenerateSecretString": {
+        "ExcludePunctuation": true,
+        "GenerateStringKey": "password",
+        "PasswordLength": 32,
+        "RequireEachIncludedType": true,
+        "SecretStringTemplate": {
+         "Fn::Sub": [
+          "{\"username\":\"${ReadonlyUsername}\",\"engine\":\"postgres\",\"host\":\"${Host}\",\"port\":5432,\"dbname\":\"postgres\"}",
+          {
+           "Host": {
+            "Fn::ImportValue": {
+             "Fn::Sub": "${InfraPrefix}-postgresql-cluster-endpoint"
+            }
+           }
+          }
+         ]
+        }
+       },
+       "KmsKeyId": {
+        "Ref": "AgentSecretsKey"
+       },
+       "Name": {
+        "Fn::Sub": "${EnvName}/postgresql/readonly"
+       }
+      },
+      "Type": "AWS::SecretsManager::Secret"
+     },
+     "SqlServerReadonlySecret": {
+      "Properties": {
+       "Description": "dbagent_readonly login on RDS SQL Server (diagnosis)",
+       "GenerateSecretString": {
+        "ExcludePunctuation": true,
+        "GenerateStringKey": "password",
+        "PasswordLength": 32,
+        "RequireEachIncludedType": true,
+        "SecretStringTemplate": {
+         "Fn::Sub": [
+          "{\"username\":\"${ReadonlyUsername}\",\"engine\":\"sqlserver\",\"host\":\"${Host}\",\"port\":1433,\"dbname\":\"master\"}",
+          {
+           "Host": {
+            "Fn::ImportValue": {
+             "Fn::Sub": "${InfraPrefix}-sqlserver-endpoint"
+            }
+           }
+          }
+         ]
+        }
+       },
+       "KmsKeyId": {
+        "Ref": "AgentSecretsKey"
+       },
+       "Name": {
+        "Fn::Sub": "${EnvName}/sqlserver/readonly"
+       }
+      },
+      "Type": "AWS::SecretsManager::Secret"
+     }
+    }
+   },
+   "template": "bootstrap"
+  },
+  "executor: default": {
+   "parameters": {
+    "CodeKey": "executor/code/x.zip"
+   },
+   "resolved": {
+    "Outputs": {
+     "ApprovalTableArn": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-ApprovalTableArn"
+       }
+      },
+      "Value": {
+       "Fn::GetAtt": [
+        "ApprovalTable",
+        "Arn"
+       ]
+      }
+     },
+     "ApprovalTableName": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-ApprovalTable"
+       }
+      },
+      "Value": {
+       "Ref": "ApprovalTable"
+      }
+     },
+     "ExecutorFunctionArn": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-ExecutorFunctionArn"
+       }
+      },
+      "Value": {
+       "Fn::GetAtt": [
+        "ExecutorFunction",
+        "Arn"
+       ]
+      }
+     }
+    },
+    "Resources": {
+     "ApprovalTable": {
+      "Properties": {
+       "AttributeDefinitions": [
+        {
+         "AttributeName": "request_id",
+         "AttributeType": "S"
+        }
+       ],
+       "BillingMode": "PAY_PER_REQUEST",
+       "KeySchema": [
+        {
+         "AttributeName": "request_id",
+         "KeyType": "HASH"
+        }
+       ],
+       "PointInTimeRecoverySpecification": {
+        "PointInTimeRecoveryEnabled": true
+       },
+       "SSESpecification": {
+        "KMSMasterKeyId": {
+         "Ref": "ApprovalTableKey"
+        },
+        "SSEEnabled": true,
+        "SSEType": "KMS"
+       },
+       "TableName": {
+        "Fn::Sub": "${EnvName}-approvals"
+       },
+       "TimeToLiveSpecification": {
+        "AttributeName": "ttl",
+        "Enabled": true
+       }
+      },
+      "Type": "AWS::DynamoDB::Table"
+     },
+     "ApprovalTableKey": {
+      "Properties": {
+       "Description": {
+        "Fn::Sub": "${EnvName} AI DBOps approval records table"
+       },
+       "EnableKeyRotation": true,
+       "KeyPolicy": {
+        "Statement": [
+         {
+          "Action": [
+           "kms:CancelKeyDeletion",
+           "kms:CreateAlias",
+           "kms:CreateGrant",
+           "kms:Decrypt",
+           "kms:DeleteAlias",
+           "kms:DescribeKey",
+           "kms:DisableKey",
+           "kms:DisableKeyRotation",
+           "kms:EnableKey",
+           "kms:EnableKeyRotation",
+           "kms:Encrypt",
+           "kms:GenerateDataKey",
+           "kms:GenerateDataKeyWithoutPlaintext",
+           "kms:GetKeyPolicy",
+           "kms:GetKeyRotationStatus",
+           "kms:ListGrants",
+           "kms:ListKeyPolicies",
+           "kms:ListKeyRotations",
+           "kms:ListResourceTags",
+           "kms:PutKeyPolicy",
+           "kms:ReEncryptFrom",
+           "kms:ReEncryptTo",
+           "kms:RetireGrant",
+           "kms:RevokeGrant",
+           "kms:RotateKeyOnDemand",
+           "kms:ScheduleKeyDeletion",
+           "kms:TagResource",
+           "kms:UntagResource",
+           "kms:UpdateAlias",
+           "kms:UpdateKeyDescription"
+          ],
+          "Effect": "Allow",
+          "Principal": {
+           "AWS": {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+           }
+          },
+          "Resource": "*",
+          "Sid": "AccountAdministration"
+         }
+        ],
+        "Version": "2012-10-17"
+       },
+       "PendingWindowInDays": 7,
+       "Tags": [
+        {
+         "Key": "dbops:env",
+         "Value": {
+          "Ref": "EnvName"
+         }
+        }
+       ]
+      },
+      "Type": "AWS::KMS::Key"
+     },
+     "ExecutorFunction": {
+      "DependsOn": "ExecutorLogGroup",
+      "Properties": {
+       "Architectures": [
+        "arm64"
+       ],
+       "Code": {
+        "S3Bucket": {
+         "Fn::ImportValue": {
+          "Fn::Sub": "${EnvName}-ArtifactsBucket"
+         }
+        },
+        "S3Key": {
+         "Ref": "CodeKey"
+        }
+       },
+       "Description": "AI DBOps executor (approved fixed-template actions only)",
+       "Environment": {
+        "Variables": {
+         "ACTION_STATEMENT_TIMEOUT_MS": "600000",
+         "AIOPS_ACTION_COOLDOWN_SEC": "300",
+         "AIOPS_ACTION_REPORT_DIR": "/tmp/aiops-action-reports",
+         "AIOPS_APPROVAL_TABLE": {
+          "Ref": "ApprovalTable"
+         },
+         "AIOPS_TARGET_GRADE": "silver",
+         "CROSS_REVIEW_ENABLED": "true",
+         "CROSS_REVIEW_GRADES": "gold,silver,bronze",
+         "OPERATION_MODE": "auto_execute"
+        }
+       },
+       "FunctionName": {
+        "Fn::Sub": "${EnvName}-executor"
+       },
+       "Handler": "executor.lambda_handler",
+       "MemorySize": 512,
+       "ReservedConcurrentExecutions": 2,
+       "Role": {
+        "Fn::GetAtt": [
+         "ExecutorRole",
+         "Arn"
+        ]
+       },
+       "Runtime": "python3.12",
+       "Timeout": 900,
+       "VpcConfig": {
+        "SecurityGroupIds": [
+         {
+          "Fn::ImportValue": {
+           "Fn::Sub": "${EnvName}-AgentDbClientSgId"
+          }
+         }
+        ],
+        "SubnetIds": {
+         "Fn::Split": [
+          ",",
+          {
+           "Fn::ImportValue": {
+            "Fn::Sub": "${InfraPrefix}-PrivateSubnets"
+           }
+          }
+         ]
+        }
+       }
+      },
+      "Type": "AWS::Lambda::Function"
+     },
+     "ExecutorLogGroup": {
+      "Properties": {
+       "LogGroupName": {
+        "Fn::Sub": "/aws/lambda/${EnvName}-executor"
+       },
+       "RetentionInDays": 90
+      },
+      "Type": "AWS::Logs::LogGroup"
+     },
+     "ExecutorRole": {
+      "Properties": {
+       "AssumeRolePolicyDocument": {
+        "Statement": [
+         {
+          "Action": "sts:AssumeRole",
+          "Effect": "Allow",
+          "Principal": {
+           "Service": "lambda.amazonaws.com"
+          }
+         }
+        ],
+        "Version": "2012-10-17"
+       },
+       "ManagedPolicyArns": [
+        {
+         "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+        }
+       ],
+       "Policies": [
+        {
+         "PolicyDocument": {
+          "Statement": [
+           {
+            "Action": "secretsmanager:GetSecretValue",
+            "Effect": "Allow",
+            "Resource": [
+             {
+              "Fn::ImportValue": {
+               "Fn::Sub": "${EnvName}-PgActionSecretArn"
+              }
+             },
+             {
+              "Fn::ImportValue": {
+               "Fn::Sub": "${EnvName}-MysqlActionSecretArn"
+              }
+             }
+            ],
+            "Sid": "ActionDbSecrets"
+           },
+           {
+            "Action": "kms:Decrypt",
+            "Condition": {
+             "StringEquals": {
+              "kms:EncryptionContext:SecretARN": [
+               {
+                "Fn::ImportValue": {
+                 "Fn::Sub": "${EnvName}-PgActionSecretArn"
+                }
+               },
+               {
+                "Fn::ImportValue": {
+                 "Fn::Sub": "${EnvName}-MysqlActionSecretArn"
+                }
+               }
+              ],
+              "kms:ViaService": {
+               "Fn::Sub": "secretsmanager.${AWS::Region}.amazonaws.com"
+              }
+             }
+            },
+            "Effect": "Allow",
+            "Resource": {
+             "Fn::Sub": "arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*"
+            },
+            "Sid": "DecryptActionDbSecrets"
+           },
+           {
+            "Action": [
+             "dynamodb:GetItem",
+             "dynamodb:UpdateItem",
+             "dynamodb:PutItem",
+             "dynamodb:DeleteItem"
+            ],
+            "Effect": "Allow",
+            "Resource": {
+             "Fn::GetAtt": [
+              "ApprovalTable",
+              "Arn"
+             ]
+            },
+            "Sid": "ApprovalConsumeAndLock"
+           },
+           {
+            "Action": [
+             "kms:Decrypt",
+             "kms:Encrypt",
+             "kms:GenerateDataKey"
+            ],
+            "Condition": {
+             "StringEquals": {
+              "kms:ViaService": {
+               "Fn::Sub": "dynamodb.${AWS::Region}.amazonaws.com"
+              }
+             }
+            },
+            "Effect": "Allow",
+            "Resource": {
+             "Fn::GetAtt": [
+              "ApprovalTableKey",
+              "Arn"
+             ]
+            },
+            "Sid": "ApprovalTableKey"
+           }
+          ],
+          "Version": "2012-10-17"
+         },
+         "PolicyName": "dbops-executor"
+        }
+       ]
+      },
+      "Type": "AWS::IAM::Role"
+     }
+    }
+   },
+   "template": "executor"
+  },
+  "executor: policy bundled, report mirror": {
+   "parameters": {
+    "ActivityPolicyBundled": "yes",
+    "CodeKey": "executor/code/x.zip",
+    "ReportBucket": "example-reports"
+   },
+   "resolved": {
+    "Outputs": {
+     "ApprovalTableArn": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-ApprovalTableArn"
+       }
+      },
+      "Value": {
+       "Fn::GetAtt": [
+        "ApprovalTable",
+        "Arn"
+       ]
+      }
+     },
+     "ApprovalTableName": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-ApprovalTable"
+       }
+      },
+      "Value": {
+       "Ref": "ApprovalTable"
+      }
+     },
+     "ExecutorFunctionArn": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-ExecutorFunctionArn"
+       }
+      },
+      "Value": {
+       "Fn::GetAtt": [
+        "ExecutorFunction",
+        "Arn"
+       ]
+      }
+     }
+    },
+    "Resources": {
+     "ApprovalTable": {
+      "Properties": {
+       "AttributeDefinitions": [
+        {
+         "AttributeName": "request_id",
+         "AttributeType": "S"
+        }
+       ],
+       "BillingMode": "PAY_PER_REQUEST",
+       "KeySchema": [
+        {
+         "AttributeName": "request_id",
+         "KeyType": "HASH"
+        }
+       ],
+       "PointInTimeRecoverySpecification": {
+        "PointInTimeRecoveryEnabled": true
+       },
+       "SSESpecification": {
+        "KMSMasterKeyId": {
+         "Ref": "ApprovalTableKey"
+        },
+        "SSEEnabled": true,
+        "SSEType": "KMS"
+       },
+       "TableName": {
+        "Fn::Sub": "${EnvName}-approvals"
+       },
+       "TimeToLiveSpecification": {
+        "AttributeName": "ttl",
+        "Enabled": true
+       }
+      },
+      "Type": "AWS::DynamoDB::Table"
+     },
+     "ApprovalTableKey": {
+      "Properties": {
+       "Description": {
+        "Fn::Sub": "${EnvName} AI DBOps approval records table"
+       },
+       "EnableKeyRotation": true,
+       "KeyPolicy": {
+        "Statement": [
+         {
+          "Action": [
+           "kms:CancelKeyDeletion",
+           "kms:CreateAlias",
+           "kms:CreateGrant",
+           "kms:Decrypt",
+           "kms:DeleteAlias",
+           "kms:DescribeKey",
+           "kms:DisableKey",
+           "kms:DisableKeyRotation",
+           "kms:EnableKey",
+           "kms:EnableKeyRotation",
+           "kms:Encrypt",
+           "kms:GenerateDataKey",
+           "kms:GenerateDataKeyWithoutPlaintext",
+           "kms:GetKeyPolicy",
+           "kms:GetKeyRotationStatus",
+           "kms:ListGrants",
+           "kms:ListKeyPolicies",
+           "kms:ListKeyRotations",
+           "kms:ListResourceTags",
+           "kms:PutKeyPolicy",
+           "kms:ReEncryptFrom",
+           "kms:ReEncryptTo",
+           "kms:RetireGrant",
+           "kms:RevokeGrant",
+           "kms:RotateKeyOnDemand",
+           "kms:ScheduleKeyDeletion",
+           "kms:TagResource",
+           "kms:UntagResource",
+           "kms:UpdateAlias",
+           "kms:UpdateKeyDescription"
+          ],
+          "Effect": "Allow",
+          "Principal": {
+           "AWS": {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+           }
+          },
+          "Resource": "*",
+          "Sid": "AccountAdministration"
+         }
+        ],
+        "Version": "2012-10-17"
+       },
+       "PendingWindowInDays": 7,
+       "Tags": [
+        {
+         "Key": "dbops:env",
+         "Value": {
+          "Ref": "EnvName"
+         }
+        }
+       ]
+      },
+      "Type": "AWS::KMS::Key"
+     },
+     "ExecutorFunction": {
+      "DependsOn": "ExecutorLogGroup",
+      "Properties": {
+       "Architectures": [
+        "arm64"
+       ],
+       "Code": {
+        "S3Bucket": {
+         "Fn::ImportValue": {
+          "Fn::Sub": "${EnvName}-ArtifactsBucket"
+         }
+        },
+        "S3Key": {
+         "Ref": "CodeKey"
+        }
+       },
+       "Description": "AI DBOps executor (approved fixed-template actions only)",
+       "Environment": {
+        "Variables": {
+         "ACTION_STATEMENT_TIMEOUT_MS": "600000",
+         "AIOPS_ACTION_COOLDOWN_SEC": "300",
+         "AIOPS_ACTION_REPORT_DIR": "/tmp/aiops-action-reports",
+         "AIOPS_ACTION_REPORT_S3": {
+          "Fn::Sub": "s3://${ReportBucket}/${ReportPrefix}"
+         },
+         "AIOPS_ACTIVITY_POLICY_FILE": "/var/task/config/activity-policies.json",
+         "AIOPS_APPROVAL_TABLE": {
+          "Ref": "ApprovalTable"
+         },
+         "AIOPS_TARGET_GRADE": "silver",
+         "CROSS_REVIEW_ENABLED": "true",
+         "CROSS_REVIEW_GRADES": "gold,silver,bronze",
+         "OPERATION_MODE": "auto_execute"
+        }
+       },
+       "FunctionName": {
+        "Fn::Sub": "${EnvName}-executor"
+       },
+       "Handler": "executor.lambda_handler",
+       "MemorySize": 512,
+       "ReservedConcurrentExecutions": 2,
+       "Role": {
+        "Fn::GetAtt": [
+         "ExecutorRole",
+         "Arn"
+        ]
+       },
+       "Runtime": "python3.12",
+       "Timeout": 900,
+       "VpcConfig": {
+        "SecurityGroupIds": [
+         {
+          "Fn::ImportValue": {
+           "Fn::Sub": "${EnvName}-AgentDbClientSgId"
+          }
+         }
+        ],
+        "SubnetIds": {
+         "Fn::Split": [
+          ",",
+          {
+           "Fn::ImportValue": {
+            "Fn::Sub": "${InfraPrefix}-PrivateSubnets"
+           }
+          }
+         ]
+        }
+       }
+      },
+      "Type": "AWS::Lambda::Function"
+     },
+     "ExecutorLogGroup": {
+      "Properties": {
+       "LogGroupName": {
+        "Fn::Sub": "/aws/lambda/${EnvName}-executor"
+       },
+       "RetentionInDays": 90
+      },
+      "Type": "AWS::Logs::LogGroup"
+     },
+     "ExecutorRole": {
+      "Properties": {
+       "AssumeRolePolicyDocument": {
+        "Statement": [
+         {
+          "Action": "sts:AssumeRole",
+          "Effect": "Allow",
+          "Principal": {
+           "Service": "lambda.amazonaws.com"
+          }
+         }
+        ],
+        "Version": "2012-10-17"
+       },
+       "ManagedPolicyArns": [
+        {
+         "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+        }
+       ],
+       "Policies": [
+        {
+         "PolicyDocument": {
+          "Statement": [
+           {
+            "Action": "secretsmanager:GetSecretValue",
+            "Effect": "Allow",
+            "Resource": [
+             {
+              "Fn::ImportValue": {
+               "Fn::Sub": "${EnvName}-PgActionSecretArn"
+              }
+             },
+             {
+              "Fn::ImportValue": {
+               "Fn::Sub": "${EnvName}-MysqlActionSecretArn"
+              }
+             }
+            ],
+            "Sid": "ActionDbSecrets"
+           },
+           {
+            "Action": "kms:Decrypt",
+            "Condition": {
+             "StringEquals": {
+              "kms:EncryptionContext:SecretARN": [
+               {
+                "Fn::ImportValue": {
+                 "Fn::Sub": "${EnvName}-PgActionSecretArn"
+                }
+               },
+               {
+                "Fn::ImportValue": {
+                 "Fn::Sub": "${EnvName}-MysqlActionSecretArn"
+                }
+               }
+              ],
+              "kms:ViaService": {
+               "Fn::Sub": "secretsmanager.${AWS::Region}.amazonaws.com"
+              }
+             }
+            },
+            "Effect": "Allow",
+            "Resource": {
+             "Fn::Sub": "arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*"
+            },
+            "Sid": "DecryptActionDbSecrets"
+           },
+           {
+            "Action": [
+             "dynamodb:GetItem",
+             "dynamodb:UpdateItem",
+             "dynamodb:PutItem",
+             "dynamodb:DeleteItem"
+            ],
+            "Effect": "Allow",
+            "Resource": {
+             "Fn::GetAtt": [
+              "ApprovalTable",
+              "Arn"
+             ]
+            },
+            "Sid": "ApprovalConsumeAndLock"
+           },
+           {
+            "Action": [
+             "kms:Decrypt",
+             "kms:Encrypt",
+             "kms:GenerateDataKey"
+            ],
+            "Condition": {
+             "StringEquals": {
+              "kms:ViaService": {
+               "Fn::Sub": "dynamodb.${AWS::Region}.amazonaws.com"
+              }
+             }
+            },
+            "Effect": "Allow",
+            "Resource": {
+             "Fn::GetAtt": [
+              "ApprovalTableKey",
+              "Arn"
+             ]
+            },
+            "Sid": "ApprovalTableKey"
+           },
+           {
+            "Action": "s3:PutObject",
+            "Effect": "Allow",
+            "Resource": {
+             "Fn::Sub": "arn:${AWS::Partition}:s3:::${ReportBucket}/${ReportPrefix}*"
+            },
+            "Sid": "ActionReportMirror"
+           }
+          ],
+          "Version": "2012-10-17"
+         },
+         "PolicyName": "dbops-executor"
+        }
+       ]
+      },
+      "Type": "AWS::IAM::Role"
+     }
+    }
+   },
+   "template": "executor"
+  },
+  "gateway: with AMP": {
+   "parameters": {
+    "AmpWorkspaceId": "ws-0a1b2c3d-example",
+    "CodeKey": "gateway/code/x.zip",
+    "DiagSchemaKey": "gateway/schemas/x.json"
+   },
+   "resolved": {
+    "Outputs": {
+     "DiagFunctionName": {
+      "Value": {
+       "Ref": "DiagFunction"
+      }
+     },
+     "GatewayArn": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-GatewayArn"
+       }
+      },
+      "Value": {
+       "Fn::GetAtt": [
+        "Gateway",
+        "GatewayArn"
+       ]
+      }
+     },
+     "GatewayId": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-GatewayId"
+       }
+      },
+      "Value": {
+       "Fn::GetAtt": [
+        "Gateway",
+        "GatewayIdentifier"
+       ]
+      }
+     },
+     "GatewayUrl": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-GatewayUrl"
+       }
+      },
+      "Value": {
+       "Fn::GetAtt": [
+        "Gateway",
+        "GatewayUrl"
+       ]
+      }
+     }
+    },
+    "Resources": {
+     "DiagFunction": {
+      "DependsOn": "DiagLogGroup",
+      "Properties": {
+       "Architectures": [
+        "arm64"
+       ],
+       "Code": {
+        "S3Bucket": {
+         "Fn::ImportValue": {
+          "Fn::Sub": "${EnvName}-ArtifactsBucket"
+         }
+        },
+        "S3Key": {
+         "Ref": "CodeKey"
+        }
+       },
+       "Description": "AI DBOps read-only diagnostic tools (Gateway target)",
+       "Environment": {
+        "Variables": {
+         "AIOPS_TARGET_GRADE": "silver",
+         "AMP_ENDPOINT": {
+          "Fn::Sub": "https://aps-workspaces.${AWS::Region}.amazonaws.com/workspaces/${AmpWorkspaceId}"
+         },
+         "OPERATION_MODE": "report_only"
+        }
+       },
+       "FunctionName": {
+        "Fn::Sub": "${EnvName}-diag"
+       },
+       "Handler": "handler.lambda_handler",
+       "MemorySize": 1024,
+       "Role": {
+        "Fn::GetAtt": [
+         "DiagRole",
+         "Arn"
+        ]
+       },
+       "Runtime": "python3.12",
+       "Timeout": 120,
+       "VpcConfig": {
+        "SecurityGroupIds": [
+         {
+          "Fn::ImportValue": {
+           "Fn::Sub": "${EnvName}-AgentDbClientSgId"
+          }
+         }
+        ],
+        "SubnetIds": {
+         "Fn::Split": [
+          ",",
+          {
+           "Fn::ImportValue": {
+            "Fn::Sub": "${InfraPrefix}-PrivateSubnets"
+           }
+          }
+         ]
+        }
+       }
+      },
+      "Type": "AWS::Lambda::Function"
+     },
+     "DiagLogGroup": {
+      "Properties": {
+       "LogGroupName": {
+        "Fn::Sub": "/aws/lambda/${EnvName}-diag"
+       },
+       "RetentionInDays": 30
+      },
+      "Type": "AWS::Logs::LogGroup"
+     },
+     "DiagRole": {
+      "Properties": {
+       "AssumeRolePolicyDocument": {
+        "Statement": [
+         {
+          "Action": "sts:AssumeRole",
+          "Effect": "Allow",
+          "Principal": {
+           "Service": "lambda.amazonaws.com"
+          }
+         }
+        ],
+        "Version": "2012-10-17"
+       },
+       "ManagedPolicyArns": [
+        {
+         "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+        }
+       ],
+       "Policies": [
+        {
+         "PolicyDocument": {
+          "Statement": [
+           {
+            "Action": "secretsmanager:GetSecretValue",
+            "Effect": "Allow",
+            "Resource": [
+             {
+              "Fn::ImportValue": {
+               "Fn::Sub": "${EnvName}-PgReadonlySecretArn"
+              }
+             },
+             {
+              "Fn::ImportValue": {
+               "Fn::Sub": "${EnvName}-MysqlReadonlySecretArn"
+              }
+             },
+             {
+              "Fn::ImportValue": {
+               "Fn::Sub": "${EnvName}-SqlServerReadonlySecretArn"
+              }
+             }
+            ],
+            "Sid": "ReadonlyDbSecrets"
+           },
+           {
+            "Action": "kms:Decrypt",
+            "Condition": {
+             "StringEquals": {
+              "kms:EncryptionContext:SecretARN": [
+               {
+                "Fn::ImportValue": {
+                 "Fn::Sub": "${EnvName}-PgReadonlySecretArn"
+                }
+               },
+               {
+                "Fn::ImportValue": {
+                 "Fn::Sub": "${EnvName}-MysqlReadonlySecretArn"
+                }
+               },
+               {
+                "Fn::ImportValue": {
+                 "Fn::Sub": "${EnvName}-SqlServerReadonlySecretArn"
+                }
+               }
+              ],
+              "kms:ViaService": {
+               "Fn::Sub": "secretsmanager.${AWS::Region}.amazonaws.com"
+              }
+             }
+            },
+            "Effect": "Allow",
+            "Resource": {
+             "Fn::Sub": "arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*"
+            },
+            "Sid": "DecryptReadonlyDbSecrets"
+           },
+           {
+            "Action": [
+             "pi:GetResourceMetrics",
+             "pi:DescribeDimensionKeys",
+             "pi:GetDimensionKeyDetails",
+             "pi:ListAvailableResourceMetrics",
+             "pi:ListAvailableResourceDimensions"
+            ],
+            "Effect": "Allow",
+            "Resource": {
+             "Fn::Sub": "arn:${AWS::Partition}:pi:${AWS::Region}:${AWS::AccountId}:metrics/rds/*"
+            },
+            "Sid": "PerformanceInsights"
+           },
+           {
+            "Action": [
+             "cloudwatch:GetMetricStatistics",
+             "cloudwatch:GetMetricData",
+             "cloudwatch:ListMetrics"
+            ],
+            "Effect": "Allow",
+            "Resource": "*",
+            "Sid": "CloudWatchMetrics"
+           },
+           {
+            "Action": [
+             "rds:DescribeDBInstances",
+             "rds:DescribeDBClusters",
+             "rds:ListTagsForResource",
+             "elasticache:DescribeReplicationGroups",
+             "elasticache:DescribeCacheClusters",
+             "dynamodb:ListTables",
+             "dynamodb:DescribeTable",
+             "dynamodb:DescribeContributorInsights"
+            ],
+            "Effect": "Allow",
+            "Resource": "*",
+            "Sid": "DescribeDatabases"
+           },
+           {
+            "Action": [
+             "logs:StartQuery",
+             "logs:FilterLogEvents"
+            ],
+            "Effect": "Allow",
+            "Resource": [
+             {
+              "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/rds/*"
+             },
+             {
+              "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/elasticache/*"
+             }
+            ],
+            "Sid": "DbLogQuery"
+           },
+           {
+            "Action": [
+             "logs:GetQueryResults",
+             "logs:StopQuery",
+             "logs:DescribeLogGroups"
+            ],
+            "Effect": "Allow",
+            "Resource": "*",
+            "Sid": "LogQueryResults"
+           },
+           {
+            "Action": [
+             "aps:QueryMetrics",
+             "aps:GetLabels",
+             "aps:GetSeries",
+             "aps:GetMetricMetadata"
+            ],
+            "Effect": "Allow",
+            "Resource": {
+             "Fn::Sub": "arn:${AWS::Partition}:aps:${AWS::Region}:${AWS::AccountId}:workspace/${AmpWorkspaceId}"
+            },
+            "Sid": "AmpQuery"
+           }
+          ],
+          "Version": "2012-10-17"
+         },
+         "PolicyName": "dbops-diag-read-only"
+        }
+       ]
+      },
+      "Type": "AWS::IAM::Role"
+     },
+     "DiagTarget": {
+      "Properties": {
+       "CredentialProviderConfigurations": [
+        {
+         "CredentialProviderType": "GATEWAY_IAM_ROLE"
+        }
+       ],
+       "Description": "Read-only diagnostics (CloudWatch, PI, AMP, logs, PostgreSQL/MySQL catalog views)",
+       "GatewayIdentifier": {
+        "Fn::GetAtt": [
+         "Gateway",
+         "GatewayIdentifier"
+        ]
+       },
+       "Name": "diag",
+       "TargetConfiguration": {
+        "Mcp": {
+         "Lambda": {
+          "LambdaArn": {
+           "Fn::GetAtt": [
+            "DiagFunction",
+            "Arn"
+           ]
+          },
+          "ToolSchema": {
+           "S3": {
+            "Uri": {
+             "Fn::Sub": [
+              "s3://${Bucket}/${DiagSchemaKey}",
+              {
+               "Bucket": {
+                "Fn::ImportValue": {
+                 "Fn::Sub": "${EnvName}-ArtifactsBucket"
+                }
+               }
+              }
+             ]
+            }
+           }
+          }
+         }
+        }
+       }
+      },
+      "Type": "AWS::BedrockAgentCore::GatewayTarget"
+     },
+     "Gateway": {
+      "Properties": {
+       "AuthorizerType": "AWS_IAM",
+       "Description": "AI DBOps read-only diagnostic tools",
+       "Name": {
+        "Fn::Sub": "${EnvName}-gw"
+       },
+       "ProtocolType": "MCP",
+       "RoleArn": {
+        "Fn::GetAtt": [
+         "GatewayRole",
+         "Arn"
+        ]
+       }
+      },
+      "Type": "AWS::BedrockAgentCore::Gateway"
+     },
+     "GatewayRole": {
+      "Properties": {
+       "AssumeRolePolicyDocument": {
+        "Statement": [
+         {
+          "Action": "sts:AssumeRole",
+          "Condition": {
+           "StringEquals": {
+            "aws:SourceAccount": {
+             "Ref": "AWS::AccountId"
+            }
+           }
+          },
+          "Effect": "Allow",
+          "Principal": {
+           "Service": "bedrock-agentcore.amazonaws.com"
+          }
+         }
+        ],
+        "Version": "2012-10-17"
+       },
+       "Policies": [
+        {
+         "PolicyDocument": {
+          "Statement": [
+           {
+            "Action": "lambda:InvokeFunction",
+            "Effect": "Allow",
+            "Resource": {
+             "Fn::GetAtt": [
+              "DiagFunction",
+              "Arn"
+             ]
+            }
+           },
+           {
+            "Action": "s3:GetObject",
+            "Effect": "Allow",
+            "Resource": {
+             "Fn::Sub": [
+              "arn:${AWS::Partition}:s3:::${Bucket}/gateway/*",
+              {
+               "Bucket": {
+                "Fn::ImportValue": {
+                 "Fn::Sub": "${EnvName}-ArtifactsBucket"
+                }
+               }
+              }
+             ]
+            }
+           }
+          ],
+          "Version": "2012-10-17"
+         },
+         "PolicyName": "invoke-dbops-diag"
+        }
+       ]
+      },
+      "Type": "AWS::IAM::Role"
+     }
+    }
+   },
+   "template": "gateway"
+  },
+  "gateway: without AMP": {
+   "parameters": {
+    "CodeKey": "gateway/code/x.zip",
+    "DiagSchemaKey": "gateway/schemas/x.json"
+   },
+   "resolved": {
+    "Outputs": {
+     "DiagFunctionName": {
+      "Value": {
+       "Ref": "DiagFunction"
+      }
+     },
+     "GatewayArn": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-GatewayArn"
+       }
+      },
+      "Value": {
+       "Fn::GetAtt": [
+        "Gateway",
+        "GatewayArn"
+       ]
+      }
+     },
+     "GatewayId": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-GatewayId"
+       }
+      },
+      "Value": {
+       "Fn::GetAtt": [
+        "Gateway",
+        "GatewayIdentifier"
+       ]
+      }
+     },
+     "GatewayUrl": {
+      "Export": {
+       "Name": {
+        "Fn::Sub": "${EnvName}-GatewayUrl"
+       }
+      },
+      "Value": {
+       "Fn::GetAtt": [
+        "Gateway",
+        "GatewayUrl"
+       ]
+      }
+     }
+    },
+    "Resources": {
+     "DiagFunction": {
+      "DependsOn": "DiagLogGroup",
+      "Properties": {
+       "Architectures": [
+        "arm64"
+       ],
+       "Code": {
+        "S3Bucket": {
+         "Fn::ImportValue": {
+          "Fn::Sub": "${EnvName}-ArtifactsBucket"
+         }
+        },
+        "S3Key": {
+         "Ref": "CodeKey"
+        }
+       },
+       "Description": "AI DBOps read-only diagnostic tools (Gateway target)",
+       "Environment": {
+        "Variables": {
+         "AIOPS_TARGET_GRADE": "silver",
+         "AMP_ENDPOINT": "",
+         "OPERATION_MODE": "report_only"
+        }
+       },
+       "FunctionName": {
+        "Fn::Sub": "${EnvName}-diag"
+       },
+       "Handler": "handler.lambda_handler",
+       "MemorySize": 1024,
+       "Role": {
+        "Fn::GetAtt": [
+         "DiagRole",
+         "Arn"
+        ]
+       },
+       "Runtime": "python3.12",
+       "Timeout": 120,
+       "VpcConfig": {
+        "SecurityGroupIds": [
+         {
+          "Fn::ImportValue": {
+           "Fn::Sub": "${EnvName}-AgentDbClientSgId"
+          }
+         }
+        ],
+        "SubnetIds": {
+         "Fn::Split": [
+          ",",
+          {
+           "Fn::ImportValue": {
+            "Fn::Sub": "${InfraPrefix}-PrivateSubnets"
+           }
+          }
+         ]
+        }
+       }
+      },
+      "Type": "AWS::Lambda::Function"
+     },
+     "DiagLogGroup": {
+      "Properties": {
+       "LogGroupName": {
+        "Fn::Sub": "/aws/lambda/${EnvName}-diag"
+       },
+       "RetentionInDays": 30
+      },
+      "Type": "AWS::Logs::LogGroup"
+     },
+     "DiagRole": {
+      "Properties": {
+       "AssumeRolePolicyDocument": {
+        "Statement": [
+         {
+          "Action": "sts:AssumeRole",
+          "Effect": "Allow",
+          "Principal": {
+           "Service": "lambda.amazonaws.com"
+          }
+         }
+        ],
+        "Version": "2012-10-17"
+       },
+       "ManagedPolicyArns": [
+        {
+         "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+        }
+       ],
+       "Policies": [
+        {
+         "PolicyDocument": {
+          "Statement": [
+           {
+            "Action": "secretsmanager:GetSecretValue",
+            "Effect": "Allow",
+            "Resource": [
+             {
+              "Fn::ImportValue": {
+               "Fn::Sub": "${EnvName}-PgReadonlySecretArn"
+              }
+             },
+             {
+              "Fn::ImportValue": {
+               "Fn::Sub": "${EnvName}-MysqlReadonlySecretArn"
+              }
+             },
+             {
+              "Fn::ImportValue": {
+               "Fn::Sub": "${EnvName}-SqlServerReadonlySecretArn"
+              }
+             }
+            ],
+            "Sid": "ReadonlyDbSecrets"
+           },
+           {
+            "Action": "kms:Decrypt",
+            "Condition": {
+             "StringEquals": {
+              "kms:EncryptionContext:SecretARN": [
+               {
+                "Fn::ImportValue": {
+                 "Fn::Sub": "${EnvName}-PgReadonlySecretArn"
+                }
+               },
+               {
+                "Fn::ImportValue": {
+                 "Fn::Sub": "${EnvName}-MysqlReadonlySecretArn"
+                }
+               },
+               {
+                "Fn::ImportValue": {
+                 "Fn::Sub": "${EnvName}-SqlServerReadonlySecretArn"
+                }
+               }
+              ],
+              "kms:ViaService": {
+               "Fn::Sub": "secretsmanager.${AWS::Region}.amazonaws.com"
+              }
+             }
+            },
+            "Effect": "Allow",
+            "Resource": {
+             "Fn::Sub": "arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*"
+            },
+            "Sid": "DecryptReadonlyDbSecrets"
+           },
+           {
+            "Action": [
+             "pi:GetResourceMetrics",
+             "pi:DescribeDimensionKeys",
+             "pi:GetDimensionKeyDetails",
+             "pi:ListAvailableResourceMetrics",
+             "pi:ListAvailableResourceDimensions"
+            ],
+            "Effect": "Allow",
+            "Resource": {
+             "Fn::Sub": "arn:${AWS::Partition}:pi:${AWS::Region}:${AWS::AccountId}:metrics/rds/*"
+            },
+            "Sid": "PerformanceInsights"
+           },
+           {
+            "Action": [
+             "cloudwatch:GetMetricStatistics",
+             "cloudwatch:GetMetricData",
+             "cloudwatch:ListMetrics"
+            ],
+            "Effect": "Allow",
+            "Resource": "*",
+            "Sid": "CloudWatchMetrics"
+           },
+           {
+            "Action": [
+             "rds:DescribeDBInstances",
+             "rds:DescribeDBClusters",
+             "rds:ListTagsForResource",
+             "elasticache:DescribeReplicationGroups",
+             "elasticache:DescribeCacheClusters",
+             "dynamodb:ListTables",
+             "dynamodb:DescribeTable",
+             "dynamodb:DescribeContributorInsights"
+            ],
+            "Effect": "Allow",
+            "Resource": "*",
+            "Sid": "DescribeDatabases"
+           },
+           {
+            "Action": [
+             "logs:StartQuery",
+             "logs:FilterLogEvents"
+            ],
+            "Effect": "Allow",
+            "Resource": [
+             {
+              "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/rds/*"
+             },
+             {
+              "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/elasticache/*"
+             }
+            ],
+            "Sid": "DbLogQuery"
+           },
+           {
+            "Action": [
+             "logs:GetQueryResults",
+             "logs:StopQuery",
+             "logs:DescribeLogGroups"
+            ],
+            "Effect": "Allow",
+            "Resource": "*",
+            "Sid": "LogQueryResults"
+           }
+          ],
+          "Version": "2012-10-17"
+         },
+         "PolicyName": "dbops-diag-read-only"
+        }
+       ]
+      },
+      "Type": "AWS::IAM::Role"
+     },
+     "DiagTarget": {
+      "Properties": {
+       "CredentialProviderConfigurations": [
+        {
+         "CredentialProviderType": "GATEWAY_IAM_ROLE"
+        }
+       ],
+       "Description": "Read-only diagnostics (CloudWatch, PI, AMP, logs, PostgreSQL/MySQL catalog views)",
+       "GatewayIdentifier": {
+        "Fn::GetAtt": [
+         "Gateway",
+         "GatewayIdentifier"
+        ]
+       },
+       "Name": "diag",
+       "TargetConfiguration": {
+        "Mcp": {
+         "Lambda": {
+          "LambdaArn": {
+           "Fn::GetAtt": [
+            "DiagFunction",
+            "Arn"
+           ]
+          },
+          "ToolSchema": {
+           "S3": {
+            "Uri": {
+             "Fn::Sub": [
+              "s3://${Bucket}/${DiagSchemaKey}",
+              {
+               "Bucket": {
+                "Fn::ImportValue": {
+                 "Fn::Sub": "${EnvName}-ArtifactsBucket"
+                }
+               }
+              }
+             ]
+            }
+           }
+          }
+         }
+        }
+       }
+      },
+      "Type": "AWS::BedrockAgentCore::GatewayTarget"
+     },
+     "Gateway": {
+      "Properties": {
+       "AuthorizerType": "AWS_IAM",
+       "Description": "AI DBOps read-only diagnostic tools",
+       "Name": {
+        "Fn::Sub": "${EnvName}-gw"
+       },
+       "ProtocolType": "MCP",
+       "RoleArn": {
+        "Fn::GetAtt": [
+         "GatewayRole",
+         "Arn"
+        ]
+       }
+      },
+      "Type": "AWS::BedrockAgentCore::Gateway"
+     },
+     "GatewayRole": {
+      "Properties": {
+       "AssumeRolePolicyDocument": {
+        "Statement": [
+         {
+          "Action": "sts:AssumeRole",
+          "Condition": {
+           "StringEquals": {
+            "aws:SourceAccount": {
+             "Ref": "AWS::AccountId"
+            }
+           }
+          },
+          "Effect": "Allow",
+          "Principal": {
+           "Service": "bedrock-agentcore.amazonaws.com"
+          }
+         }
+        ],
+        "Version": "2012-10-17"
+       },
+       "Policies": [
+        {
+         "PolicyDocument": {
+          "Statement": [
+           {
+            "Action": "lambda:InvokeFunction",
+            "Effect": "Allow",
+            "Resource": {
+             "Fn::GetAtt": [
+              "DiagFunction",
+              "Arn"
+             ]
+            }
+           },
+           {
+            "Action": "s3:GetObject",
+            "Effect": "Allow",
+            "Resource": {
+             "Fn::Sub": [
+              "arn:${AWS::Partition}:s3:::${Bucket}/gateway/*",
+              {
+               "Bucket": {
+                "Fn::ImportValue": {
+                 "Fn::Sub": "${EnvName}-ArtifactsBucket"
+                }
+               }
+              }
+             ]
+            }
+           }
+          ],
+          "Version": "2012-10-17"
+         },
+         "PolicyName": "invoke-dbops-diag"
+        }
+       ]
+      },
+      "Type": "AWS::IAM::Role"
+     }
+    }
+   },
+   "template": "gateway"
+  }
+ },
+ "note": "Resolved Resources and Outputs of the three stack templates as they were before engines became selectable (all three engines, no Enable parameters). test_aideploy_engine_selection.py compares the current templates, resolved with every engine enabled, to these. Updated for the customer managed KMS keys, bucket access logging and the boolean aws:SecureTransport (Slingshot remediation).",
+ "source_commit": "b637c790e7b76200952b76b3e6a47cf5dd7de229"
+}

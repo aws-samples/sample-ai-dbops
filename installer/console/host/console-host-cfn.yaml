@@ -1,0 +1,135 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  DB monitoring platform installer console host. An EC2 instance in a private subnet of the customer VPC runs the
+  installer console (console/) bound to 127.0.0.1:8800. There is no inbound rule; open it through SSM port
+  forwarding (console/host/open-console.sh). / 설치 콘솔 호스트: 고객 VPC의 프라이빗 서브넷 EC2, 인바운드 없음, SSM 포트 포워딩으로 접속.
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC of the databases (the host must reach the DB ports to create monitoring users) / DB가 있는 VPC
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Private subnet with outbound internet (NAT) / 인터넷 출구(NAT)가 있는 프라이빗 서브넷
+  RepoArchiveS3Uri:
+    Type: String
+    Description: >-
+      s3://bucket/key of this repository archive (git archive --format=tar.gz HEAD). The bucket must be in this
+      account. / 저장소 압축 파일 S3 위치
+    AllowedPattern: "^s3://[a-z0-9.-]{3,63}/.+\\.(tgz|tar\\.gz)$"
+  DeployPolicyArn:
+    Type: String
+    Default: arn:aws:iam::aws:policy/AdministratorAccess
+    Description: >-
+      Managed policy for the host role. deploy.sh creates EKS, IAM roles, AMP/AMG, SNS and security group rules, so it
+      needs broad permissions. Use a scoped policy if you have one. / 배포에 필요한 권한(기본 AdministratorAccess)
+  InstanceType:
+    Type: String
+    Default: t3.large
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Resources:
+  HostRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+        - !Ref DeployPolicyArn
+      Tags:
+        - {Key: ManagedBy, Value: db-monitoring-platform}
+        - {Key: Purpose, Value: installer-console}
+
+  HostProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref HostRole]
+
+  HostSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Installer console host - egress only (no inbound; SSM port forwarding)
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - {IpProtocol: "-1", CidrIp: 0.0.0.0/0, Description: "AWS APIs, package downloads, DB ports"}
+      Tags:
+        - {Key: Name, Value: !Sub "${AWS::StackName}-console-host"}
+
+  Host:
+    Type: AWS::EC2::Instance
+    CreationPolicy:
+      ResourceSignal: {Timeout: PT20M}
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref SubnetId
+      SecurityGroupIds: [!Ref HostSecurityGroup]
+      IamInstanceProfile: !Ref HostProfile
+      MetadataOptions: {HttpTokens: required, HttpEndpoint: enabled}
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: {VolumeSize: 40, VolumeType: gp3, Encrypted: true}
+      Tags:
+        - {Key: Name, Value: !Sub "${AWS::StackName}-console-host"}
+        - {Key: ManagedBy, Value: db-monitoring-platform}
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          touch /var/log/dbmon-console-setup.log && chmod 600 /var/log/dbmon-console-setup.log
+          exec > /var/log/dbmon-console-setup.log 2>&1
+          set -x
+          ok=1
+          dnf install -y git jq gettext postgresql15 python3-pip tar gzip bzip2 unzip openssl nodejs npm redis6 aws-cfn-bootstrap || ok=0
+          pip3 install pyyaml boto3 || ok=0
+          K8S=v1.32.0
+          curl -sSLfo /usr/local/bin/kubectl "https://dl.k8s.io/release/$K8S/bin/linux/amd64/kubectl" && chmod +x /usr/local/bin/kubectl || ok=0
+          curl -sSLf "https://github.com/eksctl-io/eksctl/releases/latest/download/eksctl_Linux_amd64.tar.gz" | tar xz -C /usr/local/bin || ok=0
+          curl -sSLf https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash || ok=0
+          curl -sSLfo /usr/local/bin/yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 && chmod +x /usr/local/bin/yq || ok=0
+          curl -sSLf https://github.com/microsoft/go-sqlcmd/releases/download/v1.10.0/sqlcmd-linux-amd64.tar.bz2 | tar xj -C /usr/local/bin sqlcmd || ok=0
+          ln -sf /usr/bin/redis6-cli /usr/local/bin/redis-cli
+          mkdir -p /opt/dbmon && cd /opt/dbmon
+          aws s3 cp "${RepoArchiveS3Uri}" /tmp/repo.tgz --region ${AWS::Region} && tar xzf /tmp/repo.tgz -C /opt/dbmon || ok=0
+          # MySQL client: pinned PyMySQL wheel (hash verified, no dependencies) plus the release dbops-mysql script.
+          pip3 install --only-binary=:all: --require-hashes --no-deps -r /opt/dbmon/scripts/requirements-mysql.txt || ok=0
+          test -f /opt/dbmon/scripts/dbops-mysql.py || ok=0
+          { printf '#!/usr/bin/python3\n'; sed '1{/^#!/d}' /opt/dbmon/scripts/dbops-mysql.py; } > /usr/local/bin/dbops-mysql || ok=0
+          chmod 755 /usr/local/bin/dbops-mysql || ok=0
+          (cd /opt/dbmon/console/web && npm ci --no-audit --no-fund && npm run build) || ok=0
+          install -d -m 700 /etc/dbmon-console
+          python3 -c 'import secrets;print(secrets.token_urlsafe(24))' > /etc/dbmon-console/token
+          chmod 600 /etc/dbmon-console/token
+          cat > /etc/systemd/system/dbmon-console.service <<'UNIT'
+          [Unit]
+          Description=DB monitoring installer console (127.0.0.1:8800)
+          After=network-online.target
+          [Service]
+          Environment=HOME=/root
+          Environment=AWS_REGION=${AWS::Region}
+          Environment=PATH=/usr/local/bin:/usr/bin:/bin
+          Environment=CONSOLE_TOKEN_FILE=/etc/dbmon-console/token
+          ExecStart=/opt/dbmon/console/run.sh --port 8800
+          WorkingDirectory=/opt/dbmon
+          Restart=on-failure
+          [Install]
+          WantedBy=multi-user.target
+          UNIT
+          systemctl daemon-reload && systemctl enable --now dbmon-console || ok=0
+          set +x   # 토큰이 설치 로그에 남지 않게
+          sleep 5; curl -sf -o /dev/null -H @<(printf 'X-Console-Token: %s\n' "$(cat /etc/dbmon-console/token)") http://127.0.0.1:8800/api/jobs || ok=0
+          set -x
+          /opt/aws/bin/cfn-signal -e $((1 - ok)) --stack ${AWS::StackName} --resource Host --region ${AWS::Region}
+
+Outputs:
+  InstanceId:
+    Value: !Ref Host
+    Description: open with ./console/host/open-console.sh <InstanceId>
+  OpenCommand:
+    Value: !Sub "./console/host/open-console.sh ${Host} ${AWS::Region}"

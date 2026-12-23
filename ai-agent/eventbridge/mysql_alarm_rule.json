@@ -1,0 +1,47 @@
+{
+  "Description": "Aurora MySQL CloudWatch Alarm (aiops-mysql- prefix) → Lambda → AgentCore Harness",
+  "Comment": "aiops-mysql- prefix만 처리합니다. 일반 rds-* alarm은 제외.",
+  "EventPattern": {
+    "source": ["aws.cloudwatch"],
+    "detail-type": ["CloudWatch Alarm State Change"],
+    "detail": {
+      "alarmName": [
+        {
+          "prefix": "aiops-mysql-"
+        }
+      ],
+      "state": {
+        "value": ["ALARM"]
+      }
+    }
+  },
+  "Targets": [
+    {
+      "Id": "invoke-mysql-harness-lambda",
+      "Arn": "arn:aws:lambda:ap-northeast-2:123456789012:function:aiops-mysql-invoke-harness",
+      "DeadLetterConfig": {
+        "Arn": "arn:aws:sqs:ap-northeast-2:123456789012:aiops-mysql-dlq"
+      },
+      "RetryPolicy": {
+        "MaximumEventAgeInSeconds": 300,
+        "MaximumRetryAttempts": 2
+      }
+    }
+  ],
+  "State": "DISABLED",
+  "Name": "aiops-mysql-alarm-to-harness",
+  "Tags": [
+    {
+      "Key": "Project",
+      "Value": "AIOps"
+    },
+    {
+      "Key": "Engine",
+      "Value": "aurora-mysql"
+    },
+    {
+      "Key": "Purpose",
+      "Value": "Route Aurora MySQL CloudWatch alarms to MySQL DB Operations Agent"
+    }
+  ]
+}

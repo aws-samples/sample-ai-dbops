@@ -1,0 +1,34 @@
+{
+  "Description": "Scheduled MySQL Health Check — 매 1시간마다 Aurora MySQL 상태 점검",
+  "ScheduleExpression": "rate(1 hour)",
+  "Targets": [
+    {
+      "Id": "mysql-scheduled-health-check",
+      "Arn": "arn:aws:lambda:ap-northeast-2:123456789012:function:aiops-mysql-invoke-harness",
+      "Input": "{\"source\":\"eventbridge_schedule\",\"check_type\":\"scheduled_health_check\",\"db_identifier\":\"YOUR_DB_IDENTIFIER\",\"db_engine\":\"aurora-mysql\"}",
+      "DeadLetterConfig": {
+        "Arn": "arn:aws:sqs:ap-northeast-2:123456789012:aiops-mysql-dlq"
+      },
+      "RetryPolicy": {
+        "MaximumEventAgeInSeconds": 600,
+        "MaximumRetryAttempts": 1
+      }
+    }
+  ],
+  "State": "DISABLED",
+  "Name": "aiops-mysql-scheduled-health-check",
+  "Tags": [
+    {
+      "Key": "Project",
+      "Value": "AIOps"
+    },
+    {
+      "Key": "Engine",
+      "Value": "aurora-mysql"
+    },
+    {
+      "Key": "Purpose",
+      "Value": "Periodic Aurora MySQL health check via DB Operations Agent"
+    }
+  ]
+}

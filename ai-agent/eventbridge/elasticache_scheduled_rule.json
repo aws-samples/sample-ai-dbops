@@ -1,0 +1,16 @@
+{
+  "Description": "Scheduled ElastiCache Health Check — 매 1시간마다 상태 점검",
+  "ScheduleExpression": "rate(1 hour)",
+  "Targets": [
+    {
+      "Id": "cache-scheduled-health-check",
+      "Arn": "arn:aws:lambda:ap-northeast-2:123456789012:function:aiops-cache-invoke-harness",
+      "Input": "{\"source\":\"eventbridge_schedule\",\"check_type\":\"scheduled_health_check\",\"replication_group_id\":\"my-valkey-cluster\",\"db_engine\":\"elasticache\"}",
+      "DeadLetterConfig": {"Arn": "arn:aws:sqs:ap-northeast-2:123456789012:aiops-cache-dlq"},
+      "RetryPolicy": {"MaximumEventAgeInSeconds": 600, "MaximumRetryAttempts": 1}
+    }
+  ],
+  "State": "DISABLED",
+  "Name": "aiops-cache-scheduled-health-check",
+  "Tags": [{"Key": "Project", "Value": "aiops"}, {"Key": "Engine", "Value": "elasticache"}]
+}

@@ -1,0 +1,19 @@
+{
+  "Description": "Scheduled SQL Server Health Check — 매 1시간마다 RDS SQL Server 상태 점검",
+  "ScheduleExpression": "rate(1 hour)",
+  "Targets": [
+    {
+      "Id": "sqlserver-scheduled-health-check",
+      "Arn": "arn:aws:lambda:ap-northeast-2:123456789012:function:aiops-mssql-invoke-harness",
+      "Input": "{\"source\":\"eventbridge_schedule\",\"check_type\":\"scheduled_health_check\",\"db_identifier\":\"YOUR_DB_IDENTIFIER\",\"db_engine\":\"sqlserver\"}",
+      "DeadLetterConfig": {"Arn": "arn:aws:sqs:ap-northeast-2:123456789012:aiops-mssql-dlq"},
+      "RetryPolicy": {"MaximumEventAgeInSeconds": 600, "MaximumRetryAttempts": 1}
+    }
+  ],
+  "State": "DISABLED",
+  "Name": "aiops-mssql-scheduled-health-check",
+  "Tags": [
+    {"Key": "Project", "Value": "AIOps"},
+    {"Key": "Engine", "Value": "sqlserver"}
+  ]
+}

@@ -1,0 +1,62 @@
+# Deployment-specific invariants. This is not a general account compliance audit.
+rule private_host_and_state {
+    Resources.ConsoleInstance.Properties.MetadataOptions.HttpTokens == 'required'
+    Resources.ConsoleInstance.Properties.BlockDeviceMappings[*].Ebs.Encrypted == true
+    Resources.ConsoleInstance.Properties.BlockDeviceMappings[*].Ebs.DeleteOnTermination == false
+    Resources.ConsoleInstance.DeletionPolicy == 'Retain'
+    Resources.ConsoleInstance.UpdateReplacePolicy == 'Retain'
+    Resources.ConsoleSecurityGroup.DeletionPolicy == 'Retain'
+    Resources.NlbSecurityGroup.DeletionPolicy == 'Retain'
+    Resources.ConsoleSecurityGroup.Properties.SecurityGroupIngress.* {
+        FromPort == 8800
+        ToPort == 8800
+        SourceSecurityGroupId exists
+        CidrIp !exists
+    }
+    Resources.LoadBalancer.Properties.Scheme == 'internal'
+    Resources.*.Type != 'AWS::EC2::VPCBlockPublicAccessExclusion'
+}
+rule authenticated_uncached_streaming {
+    Resources.UserPool.Properties.MfaConfiguration exists
+    Resources.UserPool.Properties.AdminCreateUserConfig.AllowAdminCreateUserOnly == true
+    Resources.UserPoolClient.Properties.GenerateSecret == false
+    Resources.UserPoolClient.Properties.AllowedOAuthFlows == ['code']
+    Resources.Distribution.Properties.DistributionConfig.DefaultCacheBehavior.ViewerProtocolPolicy == 'redirect-to-https'
+    Resources.Distribution.Properties.DistributionConfig.DefaultCacheBehavior.CachePolicyId == '4135ea2d-6df8-44a3-9df3-4b5a84be39ad'
+    Resources.Distribution.Properties.DistributionConfig.Origins.* {
+        CustomOriginConfig.OriginProtocolPolicy == 'https-only'
+        # Origin secret for the host (nginx) and the API key API Gateway requires; nothing else.
+        OriginCustomHeaders[*].HeaderName in ['X-DBOps-Origin', 'x-api-key']
+        some OriginCustomHeaders[*].HeaderName == 'X-DBOps-Origin'
+        some OriginCustomHeaders[*].HeaderName == 'x-api-key'
+    }
+    Resources.ProxyMethod.Properties.ApiKeyRequired == true
+    Resources.RootMethod.Properties.ApiKeyRequired == true
+    Resources.OriginUsagePlan.Properties.ApiStages[*].Stage == { "Ref": "ApiStage" }
+    Resources.ProxyMethod.Properties.Integration {
+        ConnectionType == 'VPC_LINK'
+        ResponseTransferMode == 'STREAM'
+        TimeoutInMillis == 900000
+    }
+    Resources.RootMethod.Properties.Integration.ResponseTransferMode == 'STREAM'
+    Resources.RootMethod.Properties.Integration.TimeoutInMillis == 900000
+    Resources.OriginSecret.Properties.GenerateSecretString.PasswordLength == 48
+}
+rule approval_denies {
+    Resources.ConsoleRole.Properties.Policies[0].PolicyDocument.Statement[ Sid == 'DenyTaskTokenUse' ].Effect == 'Deny'
+    Resources.ConsoleRole.Properties.Policies[0].PolicyDocument.Statement[ Sid == 'DenyDirectExecutor' ].Effect == 'Deny'
+    Resources.ConsoleRole.Properties.Policies[0].PolicyDocument.Statement[ Sid == 'DenyRecordWrites' ].Effect == 'Deny'
+    Resources.ConsoleRole.Properties.Policies[0].PolicyDocument.Statement[ Sid == 'DenyAgentSecrets' ].Effect == 'Deny'
+}
+rule appsignals_role_unchanged {
+    # The Application Signals screen reads through the AdministratorAccess managed policy this
+    # host role already carries. The inline policy must not name either service: any edit of
+    # this role makes CloudFormation report MetricsAccessEntry (its PrincipalArn is this role's
+    # Arn) as a conditional replacement. The scoped statements ReadApplicationSignals and
+    # ReadTraces exist only in ai-agent/web/console-web.yaml and the operator role.
+    Resources.ConsoleRole.Properties.Policies[0].PolicyDocument.Statement[ Sid in ['ReadApplicationSignals', 'ReadTraces'] ] empty
+    # IAM action names are case-insensitive.
+    Resources.ConsoleRole.Properties.Policies[0].PolicyDocument.Statement[*].Action[*] != /(?i)^(application-signals|xray):/
+    Resources.ConsoleRole.Properties.Policies[0].PolicyDocument.Statement[*].NotAction !exists
+    some Resources.ConsoleRole.Properties.ManagedPolicyArns[*] == { "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/AdministratorAccess" }
+}

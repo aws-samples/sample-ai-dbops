@@ -1,0 +1,1379 @@
+# ─────────────────────────────────────────────────────────────────────
+# Oracle PromQL Queries — prometheus_tools._load_engine_queries 가 읽는 파일
+# ─────────────────────────────────────────────────────────────────────
+#
+# 소스: custom-metrics/oracle/official/*.yaml (oracledb_exporter custom metrics).
+#   노출 지표명 = oracledb_<context>_<metricsdesc key> 이며 이 파일의 지표명은
+#   전부 그 정의에서 그대로 가져왔다(추측한 이름 없음).
+#
+# [S23 정정] 이 파일이 없던 동안 get_engine_metrics("oracle", ...) 는
+#   UNSUPPORTED_ENGINE 만 반환했고, Oracle 의 Custom 수집(230 정의)은 Grafana/알람
+#   사람 경로에서만 소비됐다. CloudWatch Database Insights 경로가 기본인 것과
+#   별개로, 이미 수집 중인 지표를 AI 질의에서 못 읽는 것은 배선 누락이다.
+#   promql/oracle.yaml(카테고리 구조, Grafana 수동 참조용)은 로더가 읽지 않으므로
+#   그대로 남겨 두고 건드리지 않았다.
+#
+# 규약
+#   - {{instance}} 는 런타임 치환(render_query_template)되며 라벨 값은 이스케이프된다.
+#   - metricstype=counter 인 정의는 rate(...[5m]) 로 감싼다(HA 규약: rate 후 max).
+#   - 라벨 차원이 있는 정의는 단일값 계약을 깨므로, 의미가 분명한 집계
+#     (`max without(<label>)`) 또는 명시 라벨 매처가 있는 경우만 등록한다.
+#   - group: core 는 get_engine_metrics 기본 조회 집합, group: extended 는
+#     metric_group="extended"/"all" 로 명시해야 조회된다(1 회 호출 질의 수·응답 크기 보호).
+#   - threshold 는 판정 정책 소유자 파일(policy/metric-action-catalog.yaml)이 정한다.
+#     이 파일에 임계값을 새로 만들지 않는다(기존 oracle.yaml 에 있던 값만 이식).
+# ─────────────────────────────────────────────────────────────────────
+
+metrics:
+  # ─── Buffer / I-O (oracle.yaml 이식) ───────────────────────────
+  buffer_cache_hit_ratio:
+    query: |
+      (1 - rate(oracledb_rt_sysstat_counters_physical_reads{instance="{{instance}}"}[5m])
+       / clamp_min(rate(oracledb_rt_sysstat_counters_consistent_gets{instance="{{instance}}"}[5m])
+                   + rate(oracledb_rt_sysstat_counters_db_block_gets{instance="{{instance}}"}[5m]), 1)) * 100
+    description: "Buffer Cache Hit Ratio (%) — physical_reads / (consistent_gets + db_block_gets)"
+    unit: percent
+    dimension: instance
+    metric_type: derived
+    source_definition: custom-metrics/oracle/official/realtime.yaml#rt_sysstat_counters
+    threshold: 95
+    direction: lower_is_worse
+    group: core
+
+  physical_reads_per_sec:
+    query: |
+      rate(oracledb_rt_sysstat_counters_physical_reads{instance="{{instance}}"}[5m])
+    description: "초당 물리적 읽기 (disk I/O)"
+    unit: count/sec
+    dimension: instance
+    metric_type: counter
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_sysstat_counters_physical_reads
+    group: core
+
+  consistent_gets_per_sec:
+    query: |
+      rate(oracledb_rt_sysstat_counters_consistent_gets{instance="{{instance}}"}[5m])
+    description: "초당 논리적 읽기 (consistent read)"
+    unit: count/sec
+    dimension: instance
+    metric_type: counter
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_sysstat_counters_consistent_gets
+    group: core
+
+  # ─── Sessions (oracle.yaml 이식) ───────────────────────────────
+  active_sessions:
+    query: |
+      oracledb_rt_sessions_summary_active_sessions{instance="{{instance}}"}
+    description: "Active 세션 수"
+    unit: count
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_sessions_summary_active_sessions
+    threshold: 50
+    group: core
+
+  blocked_sessions:
+    query: |
+      oracledb_rt_blocking_sessions_blocked_count{instance="{{instance}}"}
+    description: "Blocked 세션 수"
+    unit: count
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_blocking_sessions_blocked_count
+    threshold: 1
+    group: core
+
+  # ─── Waits (oracle.yaml 이식) ──────────────────────────────────
+  enqueue_waits_per_sec:
+    query: |
+      rate(oracledb_rt_system_events_by_class_total_waits{wait_class="Application",instance="{{instance}}"}[5m])
+    description: "초당 enqueue(lock) 대기 — enq: TX row lock contention 은 Application 대기 클래스다"
+    unit: count/sec
+    dimension: wait_class=Application (명시 매처로 단일 시계열)
+    metric_type: counter
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_system_events_by_class_total_waits
+    threshold: 10
+    group: core
+
+  redo_log_space_requests_per_sec:
+    query: |
+      rate(oracledb_rt_redo_contention_value{stat_name="redo log space requests",instance="{{instance}}"}[5m])
+    description: "초당 redo log space 요청 횟수 — 대기 '시간'이 아니라 요청 '건수'다"
+    unit: count/sec
+    dimension: stat_name=redo log space requests (명시 매처로 단일 시계열)
+    metric_type: counter
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_redo_contention_value
+    group: core
+
+  # ─── Parse / Execute (oracle.yaml 이식) ────────────────────────
+  execute_count_per_sec:
+    query: |
+      rate(oracledb_rt_sysstat_counters_execute_count{instance="{{instance}}"}[5m])
+    description: "초당 SQL 실행 수"
+    unit: count/sec
+    dimension: instance
+    metric_type: counter
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_sysstat_counters_execute_count
+    group: core
+
+  parse_count_per_sec:
+    query: |
+      rate(oracledb_rt_sysstat_counters_parse_count_total{instance="{{instance}}"}[5m])
+    description: "초당 parse 수 (hard + soft)"
+    unit: count/sec
+    dimension: instance
+    metric_type: counter
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_sysstat_counters_parse_count_total
+    group: core
+
+  hard_parse_per_sec:
+    query: |
+      rate(oracledb_rt_sysstat_counters_parse_count_hard{instance="{{instance}}"}[5m])
+    description: "초당 hard parse 수"
+    unit: count/sec
+    dimension: instance
+    metric_type: counter
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_sysstat_counters_parse_count_hard
+    threshold: 50
+    group: core
+
+  # ─── Tablespace (oracle.yaml 이식 + 차원 보정) ─────────────────
+  tablespace_usage_pct_max:
+    query: |
+      max without(tablespace_name) (oracledb_deep_tablespace_usage_used_pct{instance="{{instance}}"})
+    description: "테이블스페이스 사용률 최대값 (%) — 어느 테이블스페이스인지는 Grafana/범위 질의로 확인한다"
+    unit: percent
+    dimension: tablespace_name 집계(max without) 후 instance 단일값
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/deep.yaml#oracledb_deep_tablespace_usage_used_pct
+    threshold: 80
+    group: core
+
+  # ─────────────────────────────────────────────────────────────────
+  # group: extended — 118 액션 감사가 인용하지만 AI 질의 경로가 없던
+  #   라벨 없는(instance 스코프) Custom 수집 지표. 지표명·타입·설명은
+  #   custom-metrics 정의에서 가져왔고 임계값은 두지 않는다.
+  # ─────────────────────────────────────────────────────────────────
+  gapc_active_transactions_active_count:
+    query: |
+      oracledb_gapc_active_transactions_active_count{instance="{{instance}}"}
+    description: "Active transactions / 활성 트랜잭션 수"
+    unit: count
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_gapc_active_transactions_active_count
+    group: extended
+  gapc_active_transactions_long_running_count:
+    query: |
+      oracledb_gapc_active_transactions_long_running_count{instance="{{instance}}"}
+    description: "Transactions open longer than 300s / 300초 넘게 열린 트랜잭션 수"
+    unit: count
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_gapc_active_transactions_long_running_count
+    group: extended
+  gapc_active_transactions_max_used_ublk:
+    query: |
+      oracledb_gapc_active_transactions_max_used_ublk{instance="{{instance}}"}
+    description: "Max undo blocks used by a single transaction / 단일 트랜잭션 최대 사용 Undo 블록 수"
+    unit: blocks
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_gapc_active_transactions_max_used_ublk
+    group: extended
+  gapc_archive_log_generation_log_count:
+    query: |
+      oracledb_gapc_archive_log_generation_log_count{instance="{{instance}}"}
+    description: "Archived logs generated in the last hour / 최근 1시간 생성된 아카이브 로그 수 — 삭제되지 않고 남은 dest 1 아카이브 메타 행 기준이다. 삭제가 관측을 낮추고 중복이 있을 수 있어 정확한 생성량이나 백업 성공의 증거가 아니다"
+    unit: count
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/optional-gap-completion-20261015.yaml#oracledb_gapc_archive_log_generation_log_count
+    group: extended
+  gapc_archive_log_generation_total_bytes:
+    query: |
+      oracledb_gapc_archive_log_generation_total_bytes{instance="{{instance}}"}
+    description: "Total bytes archived in the last hour / 최근 1시간 아카이브 총 바이트 — 보존된 메타 행 합계이며 삭제/중복 영향을 받는다. 백업 성공 증거가 아니다"
+    unit: bytes
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/optional-gap-completion-20261015.yaml#oracledb_gapc_archive_log_generation_total_bytes
+    group: extended
+  rt_blocking_sessions_blocked_count:
+    query: |
+      oracledb_rt_blocking_sessions_blocked_count{instance="{{instance}}"}
+    description: "Number of blocked sessions / 차단된 세션 수"
+    unit: count
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_blocking_sessions_blocked_count
+    group: extended
+  rt_blocking_sessions_blocking_count:
+    query: |
+      oracledb_rt_blocking_sessions_blocking_count{instance="{{instance}}"}
+    description: "Number of blocking sessions / 차단 유발 세션 수"
+    unit: count
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_blocking_sessions_blocking_count
+    group: extended
+  rt_blocking_sessions_max_wait_seconds:
+    query: |
+      oracledb_rt_blocking_sessions_max_wait_seconds{instance="{{instance}}"}
+    description: "Longest blocked wait time (seconds) / 최장 차단 대기 시간(초)"
+    unit: seconds
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_blocking_sessions_max_wait_seconds
+    group: extended
+  rt_sessions_summary_active_sessions:
+    query: |
+      oracledb_rt_sessions_summary_active_sessions{instance="{{instance}}"}
+    description: "Active user sessions / 활성 사용자 세션 수"
+    unit: count
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_sessions_summary_active_sessions
+    group: extended
+  rt_sessions_summary_inactive_sessions:
+    query: |
+      oracledb_rt_sessions_summary_inactive_sessions{instance="{{instance}}"}
+    description: "Inactive user sessions / 비활성 사용자 세션 수"
+    unit: count
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_sessions_summary_inactive_sessions
+    group: extended
+  rt_sessions_summary_max_session_duration_seconds:
+    query: |
+      oracledb_rt_sessions_summary_max_session_duration_seconds{instance="{{instance}}"}
+    description: "Longest active session duration (seconds) / 최장 활성 세션 시간(초)"
+    unit: seconds
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_sessions_summary_max_session_duration_seconds
+    group: extended
+  rt_sessions_summary_total_sessions:
+    query: |
+      oracledb_rt_sessions_summary_total_sessions{instance="{{instance}}"}
+    description: "Total user sessions / 전체 사용자 세션 수"
+    unit: count
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_sessions_summary_total_sessions
+    group: extended
+  rt_sysstat_counters_consistent_gets:
+    query: |
+      rate(oracledb_rt_sysstat_counters_consistent_gets{instance="{{instance}}"}[5m])
+    description: "Consistent gets / 일관성 읽기 수"
+    unit: count/sec
+    dimension: instance
+    metric_type: counter
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_sysstat_counters_consistent_gets
+    group: extended
+  rt_sysstat_counters_db_block_gets:
+    query: |
+      rate(oracledb_rt_sysstat_counters_db_block_gets{instance="{{instance}}"}[5m])
+    description: "DB block gets / DB 블록 가져오기 수"
+    unit: count/sec
+    dimension: instance
+    metric_type: counter
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_sysstat_counters_db_block_gets
+    group: extended
+  rt_sysstat_counters_execute_count:
+    query: |
+      rate(oracledb_rt_sysstat_counters_execute_count{instance="{{instance}}"}[5m])
+    description: "Execute count / 실행 횟수"
+    unit: count/sec
+    dimension: instance
+    metric_type: counter
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_sysstat_counters_execute_count
+    group: extended
+  rt_sysstat_counters_parse_count_hard:
+    query: |
+      rate(oracledb_rt_sysstat_counters_parse_count_hard{instance="{{instance}}"}[5m])
+    description: "Hard parse count / 하드 파싱 횟수"
+    unit: count/sec
+    dimension: instance
+    metric_type: counter
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_sysstat_counters_parse_count_hard
+    group: extended
+  rt_sysstat_counters_parse_count_total:
+    query: |
+      rate(oracledb_rt_sysstat_counters_parse_count_total{instance="{{instance}}"}[5m])
+    description: "Total parse count / 전체 파싱 횟수"
+    unit: count/sec
+    dimension: instance
+    metric_type: counter
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_sysstat_counters_parse_count_total
+    group: extended
+  rt_sysstat_counters_physical_reads:
+    query: |
+      rate(oracledb_rt_sysstat_counters_physical_reads{instance="{{instance}}"}[5m])
+    description: "Physical reads / 물리적 읽기 수"
+    unit: count/sec
+    dimension: instance
+    metric_type: counter
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_sysstat_counters_physical_reads
+    group: extended
+  rt_sysstat_counters_physical_writes:
+    query: |
+      rate(oracledb_rt_sysstat_counters_physical_writes{instance="{{instance}}"}[5m])
+    description: "Physical writes / 물리적 쓰기 수"
+    unit: count/sec
+    dimension: instance
+    metric_type: counter
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_sysstat_counters_physical_writes
+    group: extended
+  rt_sysstat_counters_redo_size:
+    query: |
+      rate(oracledb_rt_sysstat_counters_redo_size{instance="{{instance}}"}[5m])
+    description: "Redo size (bytes) / Redo 크기(바이트)"
+    unit: bytes/sec
+    dimension: instance
+    metric_type: counter
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_sysstat_counters_redo_size
+    group: extended
+  rt_sysstat_counters_user_commits:
+    query: |
+      rate(oracledb_rt_sysstat_counters_user_commits{instance="{{instance}}"}[5m])
+    description: "User commits / 사용자 커밋 수"
+    unit: count/sec
+    dimension: instance
+    metric_type: counter
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_sysstat_counters_user_commits
+    group: extended
+  rt_sysstat_counters_user_rollbacks:
+    query: |
+      rate(oracledb_rt_sysstat_counters_user_rollbacks{instance="{{instance}}"}[5m])
+    description: "User rollbacks / 사용자 롤백 수"
+    unit: count/sec
+    dimension: instance
+    metric_type: counter
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_sysstat_counters_user_rollbacks
+    group: extended
+  std_pga_stats_pga_allocated_bytes:
+    query: |
+      oracledb_std_pga_stats_pga_allocated_bytes{instance="{{instance}}"}
+    description: "PGA allocated (bytes) / PGA 할당 크기(바이트)"
+    unit: bytes
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_std_pga_stats_pga_allocated_bytes
+    group: extended
+  std_pga_stats_pga_freeable_bytes:
+    query: |
+      oracledb_std_pga_stats_pga_freeable_bytes{instance="{{instance}}"}
+    description: "PGA freeable (bytes) / PGA 해제 가능(바이트)"
+    unit: bytes
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_std_pga_stats_pga_freeable_bytes
+    group: extended
+  std_pga_stats_pga_target_bytes:
+    query: |
+      oracledb_std_pga_stats_pga_target_bytes{instance="{{instance}}"}
+    description: "PGA target size (bytes) / PGA 목표 크기(바이트)"
+    unit: bytes
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_std_pga_stats_pga_target_bytes
+    group: extended
+  std_pga_stats_pga_used_bytes:
+    query: |
+      oracledb_std_pga_stats_pga_used_bytes{instance="{{instance}}"}
+    description: "PGA used (bytes) / PGA 사용 크기(바이트)"
+    unit: bytes
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_std_pga_stats_pga_used_bytes
+    group: extended
+  std_redo_log_switches_switches_last_10min:
+    query: |
+      oracledb_std_redo_log_switches_switches_last_10min{instance="{{instance}}"}
+    description: "Log switches in the last 10 minutes / 최근 10분 로그 스위치 횟수"
+    unit: count
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_std_redo_log_switches_switches_last_10min
+    group: extended
+  std_redo_log_switches_switches_last_hour:
+    query: |
+      oracledb_std_redo_log_switches_switches_last_hour{instance="{{instance}}"}
+    description: "Log switches in the last hour / 최근 1시간 로그 스위치 횟수"
+    unit: count
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_std_redo_log_switches_switches_last_hour
+    group: extended
+  sup_blocking_chain_inactive_root_blocker_count:
+    query: |
+      oracledb_sup_blocking_chain_inactive_root_blocker_count{instance="{{instance}}"}
+    description: "Root blockers in INACTIVE state / INACTIVE 상태 루트 블로커 수 — 로컬 관측 한정. 원격/미관측 부모는 루트가 아니다"
+    unit: count
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_sup_blocking_chain_inactive_root_blocker_count
+    group: extended
+  sup_blocking_chain_max_chain_depth:
+    query: |
+      oracledb_sup_blocking_chain_max_chain_depth{instance="{{instance}}"}
+    description: "Deepest blocking chain length / 최장 블로킹 체인 깊이 — 관측된 체인만의 깊이이며 끊긴 구간이 있으면 과소평가된다"
+    unit: count
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_sup_blocking_chain_max_chain_depth
+    group: extended
+  sup_blocking_chain_root_blocker_count:
+    query: |
+      oracledb_sup_blocking_chain_root_blocker_count{instance="{{instance}}"}
+    description: "Distinct root blocker sessions / 루트 블로커 세션 수 — 로컬에서 관측된 루트만 센다. 미해결 종단/순환은 '블로커 없음' 을 증명하지 않는다"
+    unit: count
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_sup_blocking_chain_root_blocker_count
+    group: extended
+  sup_blocking_chain_root_max_idle_seconds:
+    query: |
+      oracledb_sup_blocking_chain_root_max_idle_seconds{instance="{{instance}}"}
+    description: "Max idle time of a root blocker (seconds) / 루트 블로커 최대 유휴 시간(초) — 실제 조치 대상은 같은 스냅샷에서 다시 확인해야 한다"
+    unit: seconds
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_sup_blocking_chain_root_max_idle_seconds
+    group: extended
+  sup_redo_group_state_groups_active:
+    query: |
+      oracledb_sup_redo_group_state_groups_active{instance="{{instance}}"}
+    description: "Groups in ACTIVE state (checkpoint incomplete) / ACTIVE 상태 그룹 수"
+    unit: count
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_sup_redo_group_state_groups_active
+    group: extended
+  sup_redo_group_state_groups_current:
+    query: |
+      oracledb_sup_redo_group_state_groups_current{instance="{{instance}}"}
+    description: "Groups in CURRENT state / CURRENT 상태 그룹 수"
+    unit: count
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_sup_redo_group_state_groups_current
+    group: extended
+  sup_redo_group_state_groups_total:
+    query: |
+      oracledb_sup_redo_group_state_groups_total{instance="{{instance}}"}
+    description: "Online redo log groups / 온라인 redo 로그 그룹 수"
+    unit: count
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_sup_redo_group_state_groups_total
+    group: extended
+  sup_redo_group_state_groups_unarchived:
+    query: |
+      oracledb_sup_redo_group_state_groups_unarchived{instance="{{instance}}"}
+    description: "Groups not yet archived / 아카이브되지 않은 그룹 수"
+    unit: count
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_sup_redo_group_state_groups_unarchived
+    group: extended
+  sup_redo_group_state_max_group_bytes:
+    query: |
+      oracledb_sup_redo_group_state_max_group_bytes{instance="{{instance}}"}
+    description: "Largest redo group size (bytes) / 최대 redo 그룹 크기(바이트)"
+    unit: bytes
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_sup_redo_group_state_max_group_bytes
+    group: extended
+  sup_undo_risk_max_query_seconds:
+    query: |
+      oracledb_sup_undo_risk_max_query_seconds{instance="{{instance}}"}
+    description: "Longest query length in the bucket (seconds) / 버킷 내 최장 쿼리 길이(초)"
+    unit: seconds
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_sup_undo_risk_max_query_seconds
+    group: extended
+  sup_undo_risk_no_space_errors:
+    query: |
+      oracledb_sup_undo_risk_no_space_errors{instance="{{instance}}"}
+    description: "Undo out-of-space occurrences in the bucket / 버킷 내 UNDO 공간부족 발생 건수"
+    unit: count
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_sup_undo_risk_no_space_errors
+    group: extended
+  sup_undo_risk_retention_margin_seconds:
+    query: |
+      oracledb_sup_undo_risk_retention_margin_seconds{instance="{{instance}}"}
+    description: "tuned_retention - max_query (seconds, negative = ORA-01555 risk) / 보유시간 여유(초, 음수면 위험)"
+    unit: seconds
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_sup_undo_risk_retention_margin_seconds
+    group: extended
+  sup_undo_risk_snapshot_too_old_errors:
+    query: |
+      oracledb_sup_undo_risk_snapshot_too_old_errors{instance="{{instance}}"}
+    description: "ORA-01555 occurrences in the bucket / 버킷 내 ORA-01555 발생 건수"
+    unit: count
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_sup_undo_risk_snapshot_too_old_errors
+    group: extended
+  sup_undo_risk_tuned_retention_seconds:
+    query: |
+      oracledb_sup_undo_risk_tuned_retention_seconds{instance="{{instance}}"}
+    description: "Tuned undo retention (seconds) / 조정된 UNDO 보유 시간(초)"
+    unit: seconds
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_sup_undo_risk_tuned_retention_seconds
+    group: extended
+  sup_undo_risk_undo_blocks_used:
+    query: |
+      oracledb_sup_undo_risk_undo_blocks_used{instance="{{instance}}"}
+    description: "Undo blocks consumed in the bucket / 버킷 내 소비된 UNDO 블록 수"
+    unit: blocks
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_sup_undo_risk_undo_blocks_used
+    group: extended
+
+# >>> generated by work/promql_labels.py — 차원 보존 소비 배선 >>>
+# ─────────────────────────────────────────────────────────────────────
+# label_metrics — 라벨 보존 bounded top-N 소비 경로(get_engine_label_metrics)
+# ─────────────────────────────────────────────────────────────────────
+#
+#   단일값 계약(metrics:)으로는 표현할 수 없는 **라벨 차원** 지표를 AI 가 읽는
+#   유일한 경로다. 허용목록 전용이며 호출자는 질의를 쓰지 못한다(키만 고른다).
+#   core/extended(metrics:) 집합과 기본 동작은 바뀌지 않는다.
+#
+#   계약
+#     - query 는 이 파일에만 있다. 자유 PromQL·사용자 입력 식 금지.
+#     - 반환 라벨은 아래 preserve_labels + HA 신원 라벨로 제한한다(그 외 폐기).
+#     - top_n 은 1..max_top_n, 미지정 시 default_top_n. 하드 상한은 코드 상수.
+#     - HA 레플리카 중복은 to_canonical 로 먼저 접고(max), 그 뒤 topk 한다.
+#     - NaN/Inf 는 값으로 쓰지 않는다(0 으로 채우지 않음).
+#     - 신선도는 원본 소스 시각으로 보고 max_age_seconds(주기×3) 를 넘으면 STALE.
+#     - 반환 계열 수가 상한에 닿으면 truncated=true 로 알린다(조용히 자르지 않음).
+#   이름/라벨/타입/주기는 custom-metrics 정의 대조로 생성했다(work/promql_labels.py).
+# ─────────────────────────────────────────────────────────────────────
+
+# >>> begin generated (OR-METRIC-SEMANTICS-WIRE-R4, common owner) >>>
+# 라벨 없는 항목만 스칼라로 소비한다. 판정 임계값은 이 파일이 정하지 않는다.
+  sup_blocking_chain_unresolved_terminal_count:
+    query: |
+      oracledb_sup_blocking_chain_unresolved_terminal_count{instance="{{instance}}"}
+    description: "Distinct unresolved local terminal sessions or cycle markers; remote/missing/unknown parents are not roots"
+    unit: count
+    dimension: instance
+    metric_type: gauge
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_sup_blocking_chain_unresolved_terminal_count
+    group: extended
+# <<< end generated (OR-METRIC-SEMANTICS-WIRE-R4) <<<
+
+label_metrics:
+  active_sessions_by_wait_class:
+    query: oracledb_rt_active_sessions_by_wait_session_count{instance="{{instance}}"}
+    description: "wait_class 별 활성 세션 순간 카운트 — AAS 상승의 대기 클래스 분해"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [wait_class]
+    direction: top
+    default_top_n: 5
+    max_top_n: 15
+    scrape_interval_seconds: 10
+    max_age_seconds: 90
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_active_sessions_by_wait_session_count
+
+  wait_time_by_wait_class:
+    query: rate(oracledb_rt_system_events_by_class_time_waited_seconds{instance="{{instance}}"}[5m])
+    description: "wait_class 별 누적 대기 시간 증가율 — 클래스별 대기 비중 비교"
+    unit: seconds/sec
+    metric_type: counter_rate
+    preserve_labels: [wait_class]
+    direction: top
+    default_top_n: 5
+    max_top_n: 15
+    scrape_interval_seconds: 10
+    max_age_seconds: 90
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_system_events_by_class_time_waited_seconds
+
+  wait_time_by_focus_event:
+    query: rate(oracledb_sup_wait_events_focus_time_waited_seconds{instance="{{instance}}"}[5m])
+    description: "주요 대기 이벤트별 대기 시간 증가율 상위 — 이벤트 단위 원인 좁히기"
+    unit: seconds/sec
+    metric_type: counter_rate
+    preserve_labels: [event_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 10
+    max_age_seconds: 90
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_sup_wait_events_focus_time_waited_seconds
+
+  top_sql_by_avg_elapsed:
+    query: oracledb_std_top_sql_by_time_avg_elapsed_ms{instance="{{instance}}"}
+    description: "실행당 평균 경과 시간 상위 sql_id — 문장 식별자 보존(전문 아님)"
+    unit: ms
+    metric_type: gauge
+    preserve_labels: [sql_id, parsing_schema_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_std_top_sql_by_time_avg_elapsed_ms
+
+  top_sql_by_total_elapsed:
+    query: oracledb_std_top_sql_by_time_elapsed_time_seconds{instance="{{instance}}"}
+    description: "총 경과 시간 상위 sql_id — 전체 부하 점유 기준 상위 문장"
+    unit: seconds
+    metric_type: gauge
+    preserve_labels: [sql_id, parsing_schema_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_std_top_sql_by_time_elapsed_time_seconds
+
+  sql_plan_changes_by_sql_id:
+    query: oracledb_deep_sql_plan_changes_plan_count{instance="{{instance}}"}
+    description: "sql_id 별 고유 실행계획 수 상위 — 계획 흔들림 후보 식별(deep)"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [sql_id, parsing_schema_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/oracle/official/deep.yaml#oracledb_deep_sql_plan_changes_plan_count
+
+  tablespace_used_pct:
+    query: oracledb_deep_tablespace_usage_used_pct{instance="{{instance}}"}
+    description: "테이블스페이스별 사용률 상위 — 어느 TS 가 차는지 식별(deep)"
+    unit: percent
+    metric_type: gauge
+    preserve_labels: [tablespace_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/oracle/official/deep.yaml#oracledb_deep_tablespace_usage_used_pct
+
+  datafile_autoextend_used_pct_of_max:
+    query: oracledb_deep_datafile_autoextend_used_pct_of_max{instance="{{instance}}"}
+    description: "확장 한도 대비 할당률 상위 — autoextend 상한 소진 임박 TS 식별(deep)"
+    unit: percent
+    metric_type: gauge
+    preserve_labels: [tablespace_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/oracle/official/deep.yaml#oracledb_deep_datafile_autoextend_used_pct_of_max
+
+  large_segments_by_size:
+    query: oracledb_deep_large_segments_size_bytes{instance="{{instance}}"}
+    description: "대형 세그먼트 크기 상위 — TS 소진의 기여 객체 식별(deep)"
+    unit: bytes
+    metric_type: gauge
+    preserve_labels: [owner, segment_name, segment_type, tablespace_name, partition_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/oracle/official/deep.yaml#oracledb_deep_large_segments_size_bytes
+
+  asm_diskgroup_used_pct:
+    query: oracledb_deep_asm_diskgroup_used_pct{instance="{{instance}}"}
+    description: "ASM 디스크그룹별 사용률 상위 — 스토리지 계층 소진 위치 식별(deep)"
+    unit: percent
+    metric_type: gauge
+    preserve_labels: [name, type, state]
+    direction: top
+    default_top_n: 5
+    max_top_n: 15
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/oracle/official/deep.yaml#oracledb_deep_asm_diskgroup_used_pct
+
+  dataguard_lag_seconds:
+    query: oracledb_deep_dataguard_lag_value_seconds{instance="{{instance}}"}
+    description: "Data Guard 지연 항목별 초 — apply/transport 중 어느 지연인지 분별(deep)"
+    unit: seconds
+    metric_type: gauge
+    preserve_labels: [name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 10
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/oracle/official/deep.yaml#oracledb_deep_dataguard_lag_value_seconds
+
+  redo_contention_by_stat:
+    query: rate(oracledb_rt_redo_contention_value{instance="{{instance}}"}[5m])
+    description: "redo 경합 통계별 증가율 상위 — 어느 redo 통계가 올랐는지 분별"
+    unit: count/sec
+    metric_type: counter_rate
+    preserve_labels: [stat_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 15
+    scrape_interval_seconds: 10
+    max_age_seconds: 90
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_redo_contention_value
+
+  stale_stats_tables_by_owner:
+    query: oracledb_deep_stale_stats_stale_tables{instance="{{instance}}"}
+    description: "스키마별 통계 노후 테이블 수 상위 — 통계 수집 대상 스키마 식별(deep)"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [owner]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/oracle/official/deep.yaml#oracledb_deep_stale_stats_stale_tables
+# <<< end generated (work/promql_labels.py) <<<
+
+# >>> generated by followup-20261025/work/followup_label_consumers.py >>>
+  # ─────────────────────────────────────────────────────────────────
+  # [FOLLOWUP 20261025] 수집 중이지만 소비 질의가 없던 라벨 차원 지표.
+  #   선별 기준: 조치로 이어지는 상태(차단/자원/대기/캐시/redo/IO/temp/트랜잭션/질의
+  #   증거)만. 단위·타입이 수집 SQL 로 확인되지 않은 후보는 넣지 않았다
+  #   (제외 목록과 사유: followup-20261025/verification/label-consumers.md).
+  #   기본 수집량·주기·수집기 기본값은 바뀌지 않는다 — 읽기 경로만 늘어난다.
+  # ─────────────────────────────────────────────────────────────────
+  blocked_sessions_by_object:
+    query: oracledb_comp_blocked_object_focus_blocked_session_count{instance="{{instance}}"}
+    description: "오브젝트별 차단 대기 세션 수(v$session.blocking_session 유효 + type='USER') — 어느 테이블에서 막혔는지. 수집 SQL(official/standard.yaml)은 state='WAITING' + TX 행 락 경합 event + CON_ID<>1 일 때만 all_objects 로 이름을 붙이고, 그 밖(대기 종료 후 직전 row_wait_obj# 잔존, CDB$ROOT 접속, 조회 계정 권한 밖 오브젝트, row_wait_obj#=-1)은 조인이 끊겨 UNKNOWN 그룹으로 모인다. 따라서 UNKNOWN 은 '차단 없음' 이 아니라 '이름을 붙일 수 없었다' 이고, 이름이 붙은 그룹만 오브젝트 단위 근거로 쓴다. 상위 10 행 제한은 스크랩 1 회당 계열 수 상한이고 시간 전체 고유 계열 상한이 아니다. 스냅샷이라 계열 부재는 표본 없음이다"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [object_owner, object_name, object_type]
+    direction: top
+    default_top_n: 5
+    max_top_n: 10
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_comp_blocked_object_focus_blocked_session_count
+
+  blocked_max_wait_seconds_by_object:
+    query: oracledb_comp_blocked_object_focus_max_wait_seconds{instance="{{instance}}"}
+    description: "같은 오브젝트 그룹의 MAX(seconds_in_wait) 초 — 세션 수가 적어도 대기가 길면 먼저 본다. 이름이 붙은 그룹은 현재 TX 행 락 대기 세션 기준이지만, UNKNOWN 그룹에는 지금 대기 중이 아닌 세션의 seconds_in_wait 잔재가 섞일 수 있어 '항상 유효한 현재 대기' 로 단정하지 않는다. 차단 세션이 없으면 그룹 자체가 없다"
+    unit: seconds
+    metric_type: gauge
+    preserve_labels: [object_owner, object_name, object_type]
+    direction: top
+    default_top_n: 5
+    max_top_n: 10
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_comp_blocked_object_focus_max_wait_seconds
+
+  lock_count_by_mode:
+    query: oracledb_comp_lock_mode_detail_lock_count{instance="{{instance}}"}
+    description: "락 종류·보유모드·요청모드 조합별 락 수 — TX/TM 중 어느 모드 충돌인지 구분한다. v$lock 스냅샷"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [lock_type, held_mode, requested_mode]
+    direction: top
+    default_top_n: 5
+    max_top_n: 15
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_comp_lock_mode_detail_lock_count
+
+  lock_max_hold_seconds_by_mode:
+    query: oracledb_comp_lock_mode_detail_max_hold_seconds{instance="{{instance}}"}
+    description: "같은 조합에서 v$lock.ctime 최대값(초) — '현재 모드를 유지한 시간' 이며 트랜잭션 전체 수명이나 요청자의 대기 시간이 아니다. 요청 대기는 blocked 지표·세션 대기로 보고 여기서는 한 모드가 오래 잡혀 있는지만 읽는다"
+    unit: seconds
+    metric_type: gauge
+    preserve_labels: [lock_type, held_mode, requested_mode]
+    direction: top
+    default_top_n: 5
+    max_top_n: 15
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_comp_lock_mode_detail_max_hold_seconds
+
+  blocked_lock_requests_by_type:
+    query: oracledb_std_lock_distribution_blocked_count{instance="{{instance}}"}
+    description: "락 종류별로 '락을 요청해 대기 중인' 세션 수 — 수집 SQL 이 v$lock.request>0 을 세므로 요청자(waiter) 쪽이다. 남을 막고 있는 보유자(v$lock.block>0)가 아니다. 상세 모드 지표가 꺼진 환경에서도 종류 수준 분해는 기본 수집으로 얻는다"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [lock_type]
+    direction: top
+    default_top_n: 5
+    max_top_n: 10
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_std_lock_distribution_blocked_count
+
+  temp_used_bytes_by_tablespace:
+    query: oracledb_comp_temp_usage_used_bytes{instance="{{instance}}"}
+    description: "임시 테이블스페이스별 사용 바이트 — 정렬/해시 spill 이 어디로 가는지. 사용률 판단은 같은 수집의 한도 지표와 함께 봐야 한다"
+    unit: bytes
+    metric_type: gauge
+    preserve_labels: [tablespace_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 10
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_comp_temp_usage_used_bytes
+
+  temp_current_users_by_tablespace:
+    query: oracledb_comp_temp_usage_current_users{instance="{{instance}}"}
+    description: "해당 임시 테이블스페이스를 지금 쓰는 세션 수 — 사용량이 한 세션 탓인지 다수 탓인지 구분"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [tablespace_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 10
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_comp_temp_usage_current_users
+
+  workarea_spill_rate_by_stat:
+    query: rate(oracledb_comp_workarea_spill_value{instance="{{instance}}"}[5m])
+    description: "workarea onepass/multipass 실행 수의 초당 증가율 — PGA 부족으로 디스크로 내려간 정렬·해시 빈도. v$sysstat 누적값이라 rate() 가 유효하다"
+    unit: count/sec
+    metric_type: counter_rate
+    preserve_labels: [stat_name]
+    direction: top
+    default_top_n: 3
+    max_top_n: 10
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_comp_workarea_spill_value
+
+  wait_time_rate_by_standard_event:
+    query: rate(oracledb_std_system_events_time_waited_seconds{instance="{{instance}}"}[5m])
+    description: "이벤트별 누적 대기시간의 초당 증가(초/초) — 값 1 은 '평균 1 세션이 그 이벤트에서 계속 대기' 를 뜻한다. v$system_event 누적이라 rate() 가 유효하다"
+    unit: seconds/sec
+    metric_type: counter_rate
+    preserve_labels: [wait_class, event]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_std_system_events_time_waited_seconds
+
+  avg_wait_ms_by_standard_event:
+    query: oracledb_std_system_events_avg_wait_ms{instance="{{instance}}"}
+    description: "이벤트 1 회당 평균 대기(ms) — 인스턴스 기동 이후 누적 평균이므로 최근 변화에 둔하다. 최근 악화 여부는 위 rate 지표로 보고, 이 값은 건당 비용 비교용이다"
+    unit: ms
+    metric_type: gauge
+    preserve_labels: [wait_class, event]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_std_system_events_avg_wait_ms
+
+  latch_sleep_rate_by_latch:
+    query: rate(oracledb_sup_latch_contention_sleeps{instance="{{instance}}"}[5m])
+    description: "주요 latch 6 종의 초당 sleep 수 — cache buffers chains(핫블록), shared pool/library cache(파싱), redo allocation(커밋 경로) 중 어디가 경합인지 가른다. 계열은 수집 SQL 의 IN 목록 6 개로 고정되어 시간 축에서도 늘지 않는다"
+    unit: count/sec
+    metric_type: counter_rate
+    preserve_labels: [latch_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 6
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_sup_latch_contention_sleeps
+
+  sga_component_size_by_component:
+    query: oracledb_std_sga_components_current_size_bytes{instance="{{instance}}"}
+    description: "SGA 구성요소별 현재 크기(바이트) — 자동 관리에서 buffer cache 와 shared pool 중 무엇이 깎였는지. 크기 변화 횟수(oper_count)는 누적/증분 구분이 확인되지 않아 제외했다"
+    unit: bytes
+    metric_type: gauge
+    preserve_labels: [component]
+    direction: top
+    default_top_n: 5
+    max_top_n: 15
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_std_sga_components_current_size_bytes
+
+  session_open_cursors_by_sid:
+    query: oracledb_std_session_cursor_usage_cursor_count{instance="{{instance}}"}
+    description: "세션(sid)별 열린 커서 수 — open_cursors 한도 초과(ORA-01000) 직전 범인 식별. sid 는 재사용되는 숫자라 시계열 연속성은 보장되지 않는다 — ORA-01000 임박/범인/누수는 이 값만으로 단정하지 않는다. open_cursors 구성값과 안정된 세션 신원이 함께 있어야 한다"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [sid]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_std_session_cursor_usage_cursor_count
+
+  datafile_headroom_bytes_by_tablespace:
+    query: oracledb_deep_datafile_autoextend_headroom_bytes{instance="{{instance}}"} >= 0
+    description: "테이블스페이스별 설정상 확장 여유(바이트) 최소값 — maxbytes-현재 bytes 이며 디스크 여유가 아니다. autoextend 가 아닌 파일은 여유 0 으로 집계되는 정의 그대로 쓴다"
+    unit: bytes
+    metric_type: gauge
+    preserve_labels: [tablespace_name]
+    direction: bottom
+    default_top_n: 5
+    max_top_n: 10
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/oracle/official/deep.yaml#oracledb_deep_datafile_autoextend_headroom_bytes
+
+  consistent_read_rate_by_stat:
+    query: rate(oracledb_rt_consistent_read_value{instance="{{instance}}"}[5m])
+    description: "CR 관련 카운터(consistent changes / CR blocks created / undo records applied)의 초당 증가 — undo 재구성 비용이 커지는 장기 질의·핫 로우 갱신 패턴을 본다"
+    unit: count/sec
+    metric_type: counter_rate
+    preserve_labels: [stat_name]
+    direction: top
+    default_top_n: 3
+    max_top_n: 10
+    scrape_interval_seconds: 10
+    max_age_seconds: 90
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_rt_consistent_read_value
+
+  shared_pool_free_bytes_by_pool:
+    query: oracledb_comp_shared_pool_free_free_bytes{instance="{{instance}}"}
+    description: "v$sgastat 풀별 free memory(바이트) 최소값 — ORA-04031 전조. free 총량이 남아도 연속 chunk 를 보장하지 않으므로 '여유 있음' 의 근거로는 쓰지 않는다"
+    unit: bytes
+    metric_type: gauge
+    preserve_labels: [pool]
+    direction: bottom
+    default_top_n: 3
+    max_top_n: 6
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_comp_shared_pool_free_free_bytes
+
+  rollback_segment_wait_rate_by_segment:
+    query: rate(oracledb_gapc_rollback_segment_stats_waits{instance="{{instance}}"}[5m])
+    description: "롤백 세그먼트별 헤더 대기의 초당 증가 — undo 세그먼트 경합(짧은 트랜잭션 폭주) 여부. v$rollstat 누적값"
+    unit: count/sec
+    metric_type: counter_rate
+    preserve_labels: [segment_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 15
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_gapc_rollback_segment_stats_waits
+
+  top_sql_cpu_seconds_by_sql_id:
+    query: oracledb_std_top_sql_by_time_cpu_time_seconds{instance="{{instance}}"}
+    description: "상위 SQL 의 누적 CPU 시간(초, v$sqlarea 기준) — 공유 커서가 flush 되면 값이 되돌아가므로 증가율이 아니라 현재 상위 순위 증거로만 쓴다. 수집 SQL 의 행 제한은 스크랩 1 회당 계열 수 상한이고, sql_id 가 바뀌면 시간 축의 고유 계열은 늘어난다"
+    unit: seconds
+    metric_type: gauge
+    preserve_labels: [sql_id, parsing_schema_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 15
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_std_top_sql_by_time_cpu_time_seconds
+
+  top_sql_gets_per_exec_by_sql_id:
+    query: oracledb_std_top_sql_by_gets_gets_per_exec{instance="{{instance}}"}
+    description: "실행 1 회당 buffer gets — 총량이 아니라 단위 비효율이라 인덱스 누락 후보를 바로 집어낸다. 실행 수가 1~2 회인 SQL 도 올라올 수 있어 실행 횟수와 함께 확인해야 한다"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [sql_id, parsing_schema_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 15
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_std_top_sql_by_gets_gets_per_exec
+
+  session_max_idle_seconds_by_user_program:
+    query: oracledb_comp_session_connection_mix_max_idle_seconds{instance="{{instance}}"}
+    description: "사용자·프로그램 그룹별 MAX(last_call_et) 초 — 마지막 상태 변경 이후 경과이며 ACTIVE 세션도 포함한다. 그래서 '유휴' 나 '트랜잭션 보유' 의 증거가 아니다(장시간 실행 중인 세션일 수 있다). 유휴·보유 판단은 세션 상태 지표와 함께 해야 한다. program 은 수집 SQL 이 괄호 뒤와 숫자를 지워 정규화한 값이고 호스트/로그인명은 노출하지 않는다"
+    unit: seconds
+    metric_type: gauge
+    preserve_labels: [db_user, program]
+    direction: top
+    default_top_n: 5
+    max_top_n: 15
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_comp_session_connection_mix_max_idle_seconds
+
+  unusable_indexes_by_owner:
+    query: oracledb_comp_index_health_unusable_count{instance="{{instance}}"}
+    description: "스키마별 UNUSABLE 인덱스 수 — 파티션 작업/직접경로 적재 후 방치 탐지. deep 수집(1 시간 주기)이라 조치 직후 반영이 늦다"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [owner]
+    direction: top
+    default_top_n: 5
+    max_top_n: 10
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/oracle/official/deep.yaml#oracledb_comp_index_health_unusable_count
+
+  block_cleanout_rate_by_stat:
+    query: rate(oracledb_std_block_cleanout_value{instance="{{instance}}"}[5m])
+    description: "지연 블록 cleanout 관련 카운터의 초당 증가 — 대량 DML 직후 조회가 느려지는 원인 증거. v$sysstat 누적값"
+    unit: count/sec
+    metric_type: counter_rate
+    preserve_labels: [stat_name]
+    direction: top
+    default_top_n: 3
+    max_top_n: 10
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_std_block_cleanout_value
+
+  buffer_cache_pressure_rate_by_stat:
+    query: rate(oracledb_std_buffer_cache_pressure_value{instance="{{instance}}"}[5m])
+    description: "free buffer 부족·dirty 재사용 류 카운터의 초당 증가 — 버퍼 캐시 부족과 DBWR 쓰기 지연을 구분하는 입력. v$sysstat 누적값"
+    unit: count/sec
+    metric_type: counter_rate
+    preserve_labels: [stat_name]
+    direction: top
+    default_top_n: 3
+    max_top_n: 10
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_std_buffer_cache_pressure_value
+
+  parallel_downgrade_rate_by_stat:
+    query: rate(oracledb_sup_parallel_downgrade_value{instance="{{instance}}"}[5m])
+    description: "병렬 실행 강등(downgraded to serial 등) 카운터의 초당 증가 — 야간 배치가 갑자기 느려진 원인이 PX 자원 부족인지 확인한다. v$sysstat 누적값"
+    unit: count/sec
+    metric_type: counter_rate
+    preserve_labels: [stat_name]
+    direction: top
+    default_top_n: 3
+    max_top_n: 10
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_sup_parallel_downgrade_value
+
+  sysstat_session_activity_rate_by_stat:
+    query: rate(oracledb_gapc_sysstat_extended_value{instance="{{instance}}"}[5m])
+    description: "v$sysstat 확장 카운터(user calls, logons cumulative, enqueue deadlocks 등)의 초당 증가 — 접속 폭주/데드락 발생을 같은 축에서 본다. 계열은 수집 SQL 의 IN 목록으로 유계"
+    unit: count/sec
+    metric_type: counter_rate
+    preserve_labels: [stat_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 15
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/official/standard.yaml#oracledb_gapc_sysstat_extended_value
+
+  focus_wait_count_rate_by_event:
+    query: rate(oracledb_sup_wait_events_focus_total_waits{instance="{{instance}}"}[5m])
+    description: "집중 감시 13 개 이벤트의 초당 대기 발생 횟수 — 대기 '시간' 이 아니라 '빈도' 라 짧고 잦은 경합(log file sync, latch)을 드러낸다. 10 초 주기 수집"
+    unit: count/sec
+    metric_type: counter_rate
+    preserve_labels: [event_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 13
+    scrape_interval_seconds: 10
+    max_age_seconds: 90
+    source_definition: custom-metrics/oracle/official/realtime.yaml#oracledb_sup_wait_events_focus_total_waits
+
+  resource_limit_utilization_by_resource:
+    query: oracledb_comp_resource_limit_current_utilization{instance="{{instance}}"} >= 0
+    description: "processes/sessions/transactions 등 자원별 현재 사용 개수 — 한도 대비 비율은 limit_value 가 UNLIMITED 일 때 수집 SQL 이 -1 을 주므로 여기서 계산하지 않는다. 질의는 -1 센티넬을 제외하고 개수만 본다"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [resource_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 10
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/optional-expansion-20261025.yaml#oracledb_comp_resource_limit_current_utilization
+    collector_default_enabled: false
+    prerequisite: "기본 OFF 수집기 custom-metrics/oracle/optional-expansion-20261025.yaml 를 명시 활성화해야 한다. 켜지 않으면 NO_DATA 가 정상이다"
+
+  fra_space_used_bytes_by_dest:
+    query: oracledb_comp_recovery_file_dest_space_used{instance="{{instance}}"} >= 0
+    description: "FRA 목적지별 사용 바이트 — FRA 가 차면 아카이브가 멈추고 DB 가 정지한다. 한도 미설정 시 수집 SQL 이 -1 을 주므로 질의에서 제외하며, 사용률은 한도 지표와 함께 판단한다"
+    unit: bytes
+    metric_type: gauge
+    preserve_labels: [fra_name]
+    direction: top
+    default_top_n: 3
+    max_top_n: 10
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/optional-expansion-20261025.yaml#oracledb_comp_recovery_file_dest_space_used
+    collector_default_enabled: false
+    prerequisite: "기본 OFF 수집기 custom-metrics/oracle/optional-expansion-20261025.yaml 를 명시 활성화해야 한다. 켜지 않으면 NO_DATA 가 정상이다"
+
+  archive_dest_error_flag_by_dest:
+    query: oracledb_comp_archive_dest_status_is_error{instance="{{instance}}"}
+    description: "아카이브 목적지 오류 플래그(1=오류) — err_code 라벨에 ORA 번호가 들어와 원인까지 같이 읽힌다. INACTIVE 목적지는 수집에서 제외되어 계열이 없다"
+    unit: flag
+    metric_type: gauge
+    preserve_labels: [dest_name, target, dest_status, err_code]
+    direction: top
+    default_top_n: 3
+    max_top_n: 10
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/optional-expansion-20261025.yaml#oracledb_comp_archive_dest_status_is_error
+    collector_default_enabled: false
+    prerequisite: "기본 OFF 수집기 custom-metrics/oracle/optional-expansion-20261025.yaml 를 명시 활성화해야 한다. 켜지 않으면 NO_DATA 가 정상이다"
+
+  ash_active_sessions_by_wait_class:
+    query: oracledb_optpack_ash_aas_by_event_avg_active_sessions{instance="{{instance}}"}
+    description: "대기 클래스별 평균 활성 세션(AAS) — 부하의 '구성' 을 한 번에 보여주는 표준 축이다 — 고정 300초 요청 창으로 나눈 관측 표본 기반이며 보존 유실이 과소계상을 만들 수 있다. 같은 wait_class+instance 의 관측 메타(표본 수/구간/최신 표본 경과)와 묶어 읽고, 표본 수·구간은 커버리지 증명이 아니다. 스크레이프 신선도는 ASH 표본 신선도가 아니다"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [wait_class]
+    direction: top
+    default_top_n: 5
+    max_top_n: 10
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/optional-diagnostics-pack.yaml#oracledb_optpack_ash_aas_by_event_avg_active_sessions
+    collector_default_enabled: false
+    prerequisite: "source_definition 에 명시된 opt-in 수집기를 명시 활성화해야 하고(기본 OFF), Oracle Diagnostics Pack 라이선스가 있어야 한다(v$active_session_history). 라이선스 없이 켜면 과금/계약 위반이므로 기본 OFF 다"
+# <<< end generated (followup_label_consumers.py) <<<
+
+# >>> begin generated (OR-METRIC-SEMANTICS-WIRE-R4, common owner) >>>
+# availability/age/unknown 계열은 '가용성' 과 '신선도' 를 분리해 읽기 위한 동반 증거다.
+# 동반 행이 없으면 unknown 으로 남기고 0 으로 채우지 않는다. 같은 대상(owner/table_name/
+# tablespace_name/wait_class)으로만 짝지으며 top-N 위치가 같다고 짝으로 보지 않는다.
+  table_sizes_row_stats_available:
+    query: oracledb_deep_table_sizes_row_stats_available{instance="{{instance}}"}
+    description: "1 if row statistic is known; not freshness assurance"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [owner, table_name, tablespace_name]
+    direction: bottom
+    default_top_n: 5
+    max_top_n: 25
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/oracle/official/deep.yaml#oracledb_deep_table_sizes_row_stats_available
+
+  table_sizes_chain_stats_available:
+    query: oracledb_deep_table_sizes_chain_stats_available{instance="{{instance}}"}
+    description: "1 if chain statistic is known; DBMS_STATS may not populate it"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [owner, table_name, tablespace_name]
+    direction: bottom
+    default_top_n: 5
+    max_top_n: 25
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/oracle/official/deep.yaml#oracledb_deep_table_sizes_chain_stats_available
+
+  table_sizes_last_analyzed_age_seconds:
+    query: oracledb_deep_table_sizes_last_analyzed_age_seconds{instance="{{instance}}"}
+    description: "Seconds since last analyzed; NULL never or unknown; not proof of representative stats"
+    unit: seconds
+    metric_type: gauge
+    preserve_labels: [owner, table_name, tablespace_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 25
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/oracle/official/deep.yaml#oracledb_deep_table_sizes_last_analyzed_age_seconds
+
+  segment_hwm_gap_estimate_available:
+    query: oracledb_comp_segment_hwm_gap_estimate_available{instance="{{instance}}"}
+    description: "1 if num_rows and avg_row_len both present; not actual HWM or freshness proof"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [owner, table_name]
+    direction: bottom
+    default_top_n: 5
+    max_top_n: 15
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/oracle/official/deep.yaml#oracledb_comp_segment_hwm_gap_estimate_available
+
+  segment_hwm_gap_last_analyzed_age_seconds:
+    query: oracledb_comp_segment_hwm_gap_last_analyzed_age_seconds{instance="{{instance}}"}
+    description: "Same object statistics age seconds; a different topN context is not used for freshness"
+    unit: seconds
+    metric_type: gauge
+    preserve_labels: [owner, table_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 15
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/oracle/official/deep.yaml#oracledb_comp_segment_hwm_gap_last_analyzed_age_seconds
+
+  chained_rows_observed_chain_stat_count:
+    query: oracledb_comp_chained_rows_observed_chain_stat_count{instance="{{instance}}"}
+    description: "Tables with a nonnull historical chain_cnt, not freshness guarantee"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [owner]
+    direction: top
+    default_top_n: 5
+    max_top_n: 25
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/oracle/official/deep.yaml#oracledb_comp_chained_rows_observed_chain_stat_count
+
+  chained_rows_unknown_chain_stat_count:
+    query: oracledb_comp_chained_rows_unknown_chain_stat_count{instance="{{instance}}"}
+    description: "Tables with unknown chain_cnt despite last_analyzed"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [owner]
+    direction: top
+    default_top_n: 5
+    max_top_n: 25
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/oracle/official/deep.yaml#oracledb_comp_chained_rows_unknown_chain_stat_count
+
+  chained_rows_chain_ratio_observed_count:
+    query: oracledb_comp_chained_rows_chain_ratio_observed_count{instance="{{instance}}"}
+    description: "Tables with chain_cnt known and positive num_rows; ratio denominator coverage"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [owner]
+    direction: top
+    default_top_n: 5
+    max_top_n: 25
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/oracle/official/deep.yaml#oracledb_comp_chained_rows_chain_ratio_observed_count
+
+  asm_diskgroup_required_mirror_free_mb:
+    query: oracledb_deep_asm_diskgroup_required_mirror_free_mb{instance="{{instance}}"}
+    description: "Redundancy restore reserve MB, not universally reclaimable"
+    unit: megabytes
+    metric_type: gauge
+    preserve_labels: [name, type, state]
+    direction: top
+    default_top_n: 5
+    max_top_n: 10
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/oracle/official/deep.yaml#oracledb_deep_asm_diskgroup_required_mirror_free_mb
+
+  asm_diskgroup_offline_disks:
+    query: oracledb_deep_asm_diskgroup_offline_disks{instance="{{instance}}"}
+    description: "Offline ASM disks count; platform applicability must be independently known"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [name, type, state]
+    direction: top
+    default_top_n: 5
+    max_top_n: 10
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/oracle/official/deep.yaml#oracledb_deep_asm_diskgroup_offline_disks
+
+  partition_stats_partitions_rows_unknown:
+    query: oracledb_comp_partition_stats_partitions_rows_unknown{instance="{{instance}}"}
+    description: "Partitions with unknown num_rows; distinct from never-analyzed count"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [owner, table_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 15
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/oracle/optional-completeness-20261025.yaml#oracledb_comp_partition_stats_partitions_rows_unknown
+    collector_default_enabled: false
+    prerequisite: "Explicit optional collector enable required. 켜지 않으면 계열이 없고 NO_DATA 가 정상이며 0 으로 읽지 않는다"
+
+  ash_aas_observed_sample_count:
+    query: oracledb_optpack_ash_aas_by_event_observed_sample_count{instance="{{instance}}"}
+    description: "Distinct observed sample IDs for this class, not wall-clock sampling coverage"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [wait_class]
+    direction: top
+    default_top_n: 5
+    max_top_n: 10
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/optional-diagnostics-pack.yaml#oracledb_optpack_ash_aas_by_event_observed_sample_count
+    collector_default_enabled: false
+    prerequisite: "Oracle Diagnostics Pack entitlement AND explicit opt-in required. 켜지 않으면 계열이 없고 NO_DATA 가 정상이며 0 으로 읽지 않는다"
+
+  ash_aas_observed_sample_span_seconds:
+    query: oracledb_optpack_ash_aas_by_event_observed_sample_span_seconds{instance="{{instance}}"}
+    description: "First-to-last observed sample span for this class; idle gaps and dropped history are indistinguishable"
+    unit: seconds
+    metric_type: gauge
+    preserve_labels: [wait_class]
+    direction: bottom
+    default_top_n: 5
+    max_top_n: 10
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/optional-diagnostics-pack.yaml#oracledb_optpack_ash_aas_by_event_observed_sample_span_seconds
+    collector_default_enabled: false
+    prerequisite: "Oracle Diagnostics Pack entitlement AND explicit opt-in required. 켜지 않으면 계열이 없고 NO_DATA 가 정상이며 0 으로 읽지 않는다"
+
+  ash_aas_newest_sample_age_seconds:
+    query: oracledb_optpack_ash_aas_by_event_newest_sample_age_seconds{instance="{{instance}}"}
+    description: "Age of newest observed sample for this class; absence is not zero load"
+    unit: seconds
+    metric_type: gauge
+    preserve_labels: [wait_class]
+    direction: top
+    default_top_n: 5
+    max_top_n: 10
+    scrape_interval_seconds: 60
+    max_age_seconds: 180
+    source_definition: custom-metrics/oracle/optional-diagnostics-pack.yaml#oracledb_optpack_ash_aas_by_event_newest_sample_age_seconds
+    collector_default_enabled: false
+    prerequisite: "Oracle Diagnostics Pack entitlement AND explicit opt-in required. 켜지 않으면 계열이 없고 NO_DATA 가 정상이며 0 으로 읽지 않는다"
+
+  tablespace_extent_risk_free_space_observation_available:
+    query: oracledb_comp_tablespace_extent_risk_free_space_observation_available{instance="{{instance}}"}
+    description: "1 for ONLINE permanent space with visible AVAILABLE online datafiles; DBA-view privilege/container coverage is prerequisite"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [tablespace_name]
+    direction: bottom
+    default_top_n: 5
+    max_top_n: 25
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/oracle/optional-completeness-20261025.yaml#oracledb_comp_tablespace_extent_risk_free_space_observation_available
+    collector_default_enabled: false
+    prerequisite: "Connected-container DBA-view visibility; optional collector enable for extent context. 켜지 않으면 계열이 없고 NO_DATA 가 정상이며 0 으로 읽지 않는다"
+
+  tablespace_extent_risk_visible_datafile_count:
+    query: oracledb_comp_tablespace_extent_risk_visible_datafile_count{instance="{{instance}}"}
+    description: "Visible DBA_DATA_FILES entries for this permanent tablespace; not global CDB coverage"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [tablespace_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 25
+    scrape_interval_seconds: 3600
+    max_age_seconds: 10800
+    source_definition: custom-metrics/oracle/optional-completeness-20261025.yaml#oracledb_comp_tablespace_extent_risk_visible_datafile_count
+    collector_default_enabled: false
+    prerequisite: "Connected-container DBA-view visibility; optional collector enable for extent context. 켜지 않으면 계열이 없고 NO_DATA 가 정상이며 0 으로 읽지 않는다"
+# <<< end generated (OR-METRIC-SEMANTICS-WIRE-R4) <<<

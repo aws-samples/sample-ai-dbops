@@ -1,0 +1,385 @@
+# =============================================================================
+# NOTE (2026-09-03): For self-managed PostgreSQL on EC2, you can now use CloudWatch Database Insights
+# instead of these custom queries. Install the CloudWatch Agent to get DB Load (AAS), Top SQL, Wait Events,
+# and Host Metrics natively. See: https://aws.amazon.com/blogs/database/monitor-self-managed-databases-with-amazon-cloudwatch-database-insights/
+# Other engines (MySQL, SQL Server, Oracle) are not yet supported — these custom queries remain necessary.
+# 참고 (2026-09-03): EC2 자체 관리형 PostgreSQL은 CloudWatch Agent 설치 시 Database Insights를 통해
+# DB Load(AAS), Top SQL, Wait Events, Host Metrics를 네이티브로 수집할 수 있습니다.
+# 이 경우 아래 커스텀 쿼리 대신 Database Insights 사용을 권장합니다.
+# 다른 엔진(MySQL, SQL Server, Oracle)은 아직 미지원 — 커스텀 쿼리가 여전히 필요합니다.
+
+# PostgreSQL Tier A — Realtime (초 단위, 1~60초 조절 가능)
+# PostgreSQL 티어 A — 실시간 (초 단위, 1~60초 조절 가능)
+# =============================================================================
+# Lightweight counters with negligible DB load.
+# DB 부하가 거의 없는 경량 카운터들.
+#
+# Sources: pg_stat_activity (memory), pg_stat_database (cumulative),
+#          pg_stat_bgwriter/checkpointer (cumulative)
+#
+# Format: postgres_exporter custom query YAML
+# =============================================================================
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Active Sessions by Wait Event / Wait Event별 활성 세션
+# AAS approximation via 10s snapshots — matches PI db.load.avg
+# 10초 스냅샷으로 AAS 근사 — PI db.load.avg 대응
+# ─────────────────────────────────────────────────────────────────────────────
+pg_rt_active_sessions_by_wait:
+  query: |
+    SELECT
+      COALESCE(wait_event_type, 'CPU') AS wait_event_type,
+      COALESCE(wait_event, 'CPU') AS wait_event,
+      COUNT(*) AS session_count
+    FROM pg_stat_activity
+    WHERE backend_type = 'client backend'
+      AND state = 'active'
+    GROUP BY wait_event_type, wait_event
+  master: true
+  metrics:
+    - wait_event_type:
+        usage: "LABEL"
+        description: "Wait event type (CPU, IO, Lock, LWLock, etc.) / 대기 이벤트 타입"
+    - wait_event:
+        usage: "LABEL"
+        description: "Individual wait event / 개별 대기 이벤트"
+    - session_count:
+        usage: "GAUGE"
+        description: "Active sessions in this wait state / 해당 대기 상태의 활성 세션 수"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Session Summary / 세션 요약
+# Active, idle-in-transaction, total sessions + max durations
+# 활성, 트랜잭션 중 유휴, 총 세션 + 최대 지속 시간
+# ─────────────────────────────────────────────────────────────────────────────
+pg_rt_sessions_summary:
+  query: |
+    SELECT
+      COUNT(*) FILTER (WHERE state = 'active') AS active_sessions,
+      COUNT(*) FILTER (WHERE state = 'idle in transaction') AS idle_in_transaction,
+      COUNT(*) FILTER (WHERE state = 'idle in transaction (aborted)') AS idle_in_transaction_aborted,
+      COUNT(*) FILTER (WHERE state = 'idle') AS idle_sessions,
+      COUNT(*) AS total_sessions,
+      COALESCE(MAX(EXTRACT(EPOCH FROM (now() - xact_start))) FILTER (WHERE state != 'idle'), 0) AS max_xact_duration_seconds,
+      COALESCE(MAX(EXTRACT(EPOCH FROM (now() - query_start))) FILTER (WHERE state = 'active'), 0) AS max_query_duration_seconds
+    FROM pg_stat_activity
+    WHERE backend_type = 'client backend'
+  master: true
+  metrics:
+    - active_sessions:
+        usage: "GAUGE"
+        description: "Currently active sessions / 현재 활성 세션 수"
+    - idle_in_transaction:
+        usage: "GAUGE"
+        description: "Idle in transaction sessions (lock hazard) / 트랜잭션 중 유휴 세션 (락 위험)"
+    - idle_in_transaction_aborted:
+        usage: "GAUGE"
+        description: "Idle in transaction (aborted) sessions / 트랜잭션 중 유휴(중단) 세션"
+    - idle_sessions:
+        usage: "GAUGE"
+        description: "Idle sessions / 유휴 세션 수"
+    - total_sessions:
+        usage: "GAUGE"
+        description: "Total client sessions / 전체 클라이언트 세션 수"
+    - max_xact_duration_seconds:
+        usage: "GAUGE"
+        description: "Longest transaction duration (seconds) / 최장 트랜잭션 시간(초)"
+    - max_query_duration_seconds:
+        usage: "GAUGE"
+        description: "Longest active query duration (seconds) / 최장 쿼리 실행 시간(초)"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Database-Level Counters / 데이터베이스 수준 카운터
+# Core pg_stat_database counters — cumulative, safe at any frequency
+# 핵심 pg_stat_database 카운터 — 누적, 임의 주기 안전
+# ─────────────────────────────────────────────────────────────────────────────
+pg_rt_database_counters:
+  query: |
+    SELECT
+      datname AS database,
+      xact_commit AS commits,
+      xact_rollback AS rollbacks,
+      blks_read,
+      blks_hit,
+      tup_returned,
+      tup_fetched,
+      tup_inserted,
+      tup_updated,
+      tup_deleted,
+      deadlocks,
+      CASE WHEN (blks_hit + blks_read) > 0
+        THEN round(blks_hit::numeric / (blks_hit + blks_read), 4)
+        ELSE 1.0 END AS cache_hit_ratio,
+      -- 아래는 버전/설정에 따라 없을 수 있는 컬럼이므로 to_jsonb(d) 로만 접근한다.
+      -- 없으면 SQL NULL 이고, postgres_exporter v0.16 은 NULL 을 NaN 으로 변환해 노출한다
+      -- (cmd/postgres_exporter/util.go dbToFloat64: case nil → math.NaN(), true) — scrape 오류는 없고
+      -- 시계열은 나가되 값이 NaN 이므로, 아래 *_available 플래그로 미지원/미설정을 판별한다.
+      -- active_time 은 기본 익스포터가 pg_stat_database_active_time_seconds_total 로 이미 수집하므로 제외(중복 방지).
+      -- blk_read_time/blk_write_time/temp_files/temp_bytes/conflicts 도 기본 익스포터 수집분이라 제외.
+      (to_jsonb(d)->>'session_time')::numeric / 1000.0 AS session_time_seconds,
+      (to_jsonb(d)->>'idle_in_transaction_time')::numeric / 1000.0 AS idle_in_transaction_time_seconds,
+      (to_jsonb(d)->>'sessions')::bigint AS sessions,
+      (to_jsonb(d)->>'sessions_abandoned')::bigint AS sessions_abandoned,
+      (to_jsonb(d)->>'sessions_fatal')::bigint AS sessions_fatal,
+      (to_jsonb(d)->>'sessions_killed')::bigint AS sessions_killed,
+      (to_jsonb(d)->>'parallel_workers_to_launch')::bigint AS parallel_workers_to_launch,
+      (to_jsonb(d)->>'parallel_workers_launched')::bigint AS parallel_workers_launched,
+      -- checksum_failures 는 data checksums 비활성이면 NULL(공식 문서) → 선택 수집
+      (to_jsonb(d)->>'checksum_failures')::bigint AS checksum_failures,
+      -- checksum_last_failure (PG12+, timestamp with time zone): "Time at which the last data page
+      -- checksum failure was detected in this database (or on a shared object), or NULL if data
+      -- checksums are not enabled" (공식 28.2 pg_stat_database). epoch 초 GAUGE 로 노출하고
+      -- 값이 없으면 NULL → 익스포터가 NaN 으로 내보낸다(0 수렴 금지: 1970-01-01 실패로 오독된다).
+      -- 반드시 checksum_stats_available 과 함께 해석한다.
+      --   available=1 + NaN → 체크섬 활성이나 아직 실패 기록 없음(정상)
+      --   available=0 + NaN → 체크섬 비활성/미지원(판정 불가)
+      extract(epoch FROM (to_jsonb(d)->>'checksum_last_failure')::timestamptz) AS checksum_last_failure_timestamp_seconds,
+      -- 가용성 플래그: 미지원(버전/설정)과 값 0 을 구분한다
+      CASE WHEN (to_jsonb(d)->>'sessions') IS NULL THEN 0 ELSE 1 END AS session_stats_available,
+      CASE WHEN (to_jsonb(d)->>'parallel_workers_to_launch') IS NULL THEN 0 ELSE 1 END AS parallel_worker_stats_available,
+      CASE WHEN (to_jsonb(d)->>'checksum_failures') IS NULL THEN 0 ELSE 1 END AS checksum_stats_available
+    FROM pg_stat_database d
+    WHERE datname NOT LIKE 'template%'
+      AND datname != 'rdsadmin'
+  master: true
+  metrics:
+    - database:
+        usage: "LABEL"
+        description: "Database name / 데이터베이스 이름"
+    - commits:
+        usage: "COUNTER"
+        description: "Transaction commits / 커밋 수"
+    - rollbacks:
+        usage: "COUNTER"
+        description: "Transaction rollbacks / 롤백 수"
+    - blks_read:
+        usage: "COUNTER"
+        description: "Disk blocks read / 디스크 블록 읽기 수"
+    - blks_hit:
+        usage: "COUNTER"
+        description: "Buffer cache hits / 버퍼 캐시 히트 수"
+    - tup_returned:
+        usage: "COUNTER"
+        description: "Tuples returned / 반환된 튜플 수"
+    - tup_fetched:
+        usage: "COUNTER"
+        description: "Tuples fetched / 페치된 튜플 수"
+    - tup_inserted:
+        usage: "COUNTER"
+        description: "Tuples inserted / 삽입된 튜플 수"
+    - tup_updated:
+        usage: "COUNTER"
+        description: "Tuples updated / 갱신된 튜플 수"
+    - tup_deleted:
+        usage: "COUNTER"
+        description: "Tuples deleted / 삭제된 튜플 수"
+    - deadlocks:
+        usage: "COUNTER"
+        description: "Deadlocks detected / 감지된 데드락 수"
+    - cache_hit_ratio:
+        usage: "GAUGE"
+        description: "Buffer cache hit ratio (0~1) / 버퍼 캐시 히트율"
+    - session_time_seconds:
+        usage: "COUNTER"
+        description: "Time spent by sessions (seconds, PG14+) / 세션 총 체류 시간(초, 원본 ms)"
+    - idle_in_transaction_time_seconds:
+        usage: "COUNTER"
+        description: "Time idling in transaction (seconds, PG14+) / 트랜잭션 중 유휴 누적 시간(초, 원본 ms)"
+    - sessions:
+        usage: "COUNTER"
+        description: "Sessions established (PG14+) / 수립된 세션 수"
+    - sessions_abandoned:
+        usage: "COUNTER"
+        description: "Sessions lost client connection (PG14+) / 클라이언트 연결 유실로 종료된 세션 수"
+    - sessions_fatal:
+        usage: "COUNTER"
+        description: "Sessions terminated by fatal errors (PG14+) / 치명적 오류로 종료된 세션 수"
+    - sessions_killed:
+        usage: "COUNTER"
+        description: "Sessions terminated by operator (PG14+) / 운영자 개입으로 종료된 세션 수"
+    - parallel_workers_to_launch:
+        usage: "COUNTER"
+        description: "Parallel workers planned (PG18+, NaN below) / 계획된 병렬 워커 수 (PG18+, 이전 버전은 NaN)"
+    - parallel_workers_launched:
+        usage: "COUNTER"
+        description: "Parallel workers launched (PG18+, NaN below) / 실제 기동된 병렬 워커 수 (PG18+, 이전 버전은 NaN)"
+    - checksum_failures:
+        usage: "COUNTER"
+        description: "Data page checksum failures (NaN if checksums disabled) / 체크섬 실패 수 (체크섬 비활성 시 NaN)"
+    - checksum_last_failure_timestamp_seconds:
+        usage: "GAUGE"
+        description: "Last data page checksum failure as Unix timestamp (NaN if never failed or checksums disabled; interpret with checksum_stats_available) / 마지막 체크섬 실패 시각(epoch 초, 실패 없음/체크섬 비활성 시 NaN — checksum_stats_available 과 함께 해석)"
+    - session_stats_available:
+        usage: "GAUGE"
+        description: "1 = session counters exist (PG14+) / 세션 카운터 지원 여부"
+    - parallel_worker_stats_available:
+        usage: "GAUGE"
+        description: "1 = parallel worker counters exist (PG18+) / 병렬 워커 카운터 지원 여부"
+    - checksum_stats_available:
+        usage: "GAUGE"
+        description: "1 = checksum_failures is not NULL (data checksums enabled) / 체크섬 통계 사용 가능 여부"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Checkpointer Stats / 체크포인터 통계
+# pg_stat_checkpointer (PG17+) or pg_stat_bgwriter
+# ─────────────────────────────────────────────────────────────────────────────
+pg_rt_checkpointer_stats:
+  query: |
+    WITH ckpt AS (
+      -- pg_stat_checkpointer(PG17+) 는 뷰 자체가 없을 수 있어 server_version_num 게이트 + to_regclass 확인
+      -- 후 query_to_xml 로 간접 실행한다(저장소 공통 계약: 이 뷰 참조는 버전 게이트와 동적 실행 둘 다 필요).
+      -- PG18 신설 컬럼(num_done / slru_written)은 PG17 에 없으므로 동적 SQL 안에서 to_jsonb(c) 로 접근해
+      -- 파싱 단계 "column does not exist" 를 피한다(없으면 NULL → 익스포터가 NaN 으로 노출).
+      SELECT CASE WHEN current_setting('server_version_num')::int >= 170000
+                   AND to_regclass('pg_catalog.pg_stat_checkpointer') IS NOT NULL
+                  THEN query_to_xml(
+                    'SELECT num_timed AS ct, num_requested AS cr, buffers_written AS bw,'
+                    || ' write_time AS wt, sync_time AS st,'
+                    || ' restartpoints_timed AS rt, restartpoints_req AS rr,'
+                    || ' restartpoints_done AS rd,'
+                    || ' (to_jsonb(c)->>''num_done'')::bigint AS cd,'
+                    || ' (to_jsonb(c)->>''slru_written'')::bigint AS sw'
+                    || ' FROM pg_stat_checkpointer c', false, true, '')
+             END AS x
+    ), bg AS (
+      -- pg_stat_bgwriter 는 모든 지원 버전에 존재하나 컬럼 구성이 PG17 에서 바뀌므로 to_jsonb 로만 읽는다.
+      SELECT to_jsonb(b) AS j FROM pg_stat_bgwriter b
+    )
+    SELECT
+      -- 체크포인트: PG17+ 는 pg_stat_checkpointer, PG16- 는 pg_stat_bgwriter (기존 키 유지)
+      COALESCE((xpath('/row/ct/text()', x))[1]::text::bigint,
+               (SELECT (j->>'checkpoints_timed')::bigint FROM bg)) AS checkpoints_timed,
+      COALESCE((xpath('/row/cr/text()', x))[1]::text::bigint,
+               (SELECT (j->>'checkpoints_req')::bigint FROM bg)) AS checkpoints_req,
+      COALESCE((xpath('/row/bw/text()', x))[1]::text::bigint,
+               (SELECT (j->>'buffers_checkpoint')::bigint FROM bg)) AS buffers_checkpoint,
+      -- buffers_clean / maxwritten_clean / buffers_alloc 는 PG17/PG18 에서도 pg_stat_bgwriter 에 존재
+      (SELECT (j->>'buffers_clean')::bigint FROM bg) AS buffers_clean,
+      (SELECT (j->>'maxwritten_clean')::bigint FROM bg) AS maxwritten_clean,
+      (SELECT (j->>'buffers_alloc')::bigint FROM bg) AS buffers_alloc,
+      -- 체크포인트 write/sync 시간: 공식 문서상 ms 누적. Prometheus 관례(초)로 환산해 노출한다.
+      -- PG17+ pg_stat_checkpointer.write_time/sync_time, PG16- pg_stat_bgwriter.checkpoint_write_time/sync_time.
+      COALESCE((xpath('/row/wt/text()', x))[1]::text::numeric,
+               (SELECT (j->>'checkpoint_write_time')::numeric FROM bg)) / 1000.0 AS checkpoint_write_time_seconds,
+      COALESCE((xpath('/row/st/text()', x))[1]::text::numeric,
+               (SELECT (j->>'checkpoint_sync_time')::numeric FROM bg)) / 1000.0 AS checkpoint_sync_time_seconds,
+      -- restartpoint(스탠바이 복구 체크포인트) 는 PG17 신설 → PG16- 에서는 NULL(지표값 NaN)
+      (xpath('/row/rt/text()', x))[1]::text::bigint AS restartpoints_timed,
+      (xpath('/row/rr/text()', x))[1]::text::bigint AS restartpoints_req,
+      (xpath('/row/rd/text()', x))[1]::text::bigint AS restartpoints_done,
+      -- PG18 신설: 실제 완료된 체크포인트 수 / 체크포인트 중 기록된 SLRU 버퍼 수 → PG17- 는 NULL
+      (xpath('/row/cd/text()', x))[1]::text::bigint AS checkpoints_done,
+      (xpath('/row/sw/text()', x))[1]::text::bigint AS slru_buffers_written,
+      -- 가용성 플래그: "미지원"과 "값 0" 을 구분한다. NULL 은 postgres_exporter v0.16 에서 NaN 으로
+      -- 노출되므로(util.go dbToFloat64: case nil → math.NaN(), true) 시계열 자체는 존재한다 —
+      -- 쿼리/알림에서 NaN 과 실제 0 을 섞지 않으려면 이 플래그가 필요하다.
+      CASE WHEN x IS NULL THEN 0 ELSE 1 END AS checkpointer_stats_available,
+      CASE WHEN (xpath('/row/cd/text()', x))[1] IS NULL THEN 0 ELSE 1 END AS checkpointer_extended_stats_available
+    FROM ckpt
+  master: true
+  metrics:
+    - checkpoints_timed:
+        usage: "COUNTER"
+        description: "Scheduled checkpoints / 예정된 체크포인트 수 (PG17: pg_stat_checkpointer.num_timed)"
+    - checkpoints_req:
+        usage: "COUNTER"
+        description: "Requested checkpoints / 요청된 체크포인트 수 (PG17: num_requested)"
+    - buffers_checkpoint:
+        usage: "COUNTER"
+        description: "Buffers written during checkpoints / 체크포인트 중 기록된 버퍼 수 (PG17: buffers_written)"
+    - buffers_clean:
+        usage: "COUNTER"
+        description: "Buffers cleaned by background writer / 백그라운드 라이터가 정리한 버퍼 수"
+    - maxwritten_clean:
+        usage: "COUNTER"
+        description: "Background writer stops due to max writes / 최대 쓰기 도달 중단 횟수"
+    - buffers_alloc:
+        usage: "COUNTER"
+        description: "Buffers allocated / 할당된 버퍼 수"
+    - checkpoint_write_time_seconds:
+        usage: "COUNTER"
+        description: "Time writing checkpoint/restartpoint files (seconds) / 체크포인트 파일 쓰기 누적 시간(초, 원본 ms)"
+    - checkpoint_sync_time_seconds:
+        usage: "COUNTER"
+        description: "Time syncing checkpoint/restartpoint files (seconds) / 체크포인트 파일 sync 누적 시간(초, 원본 ms)"
+    - restartpoints_timed:
+        usage: "COUNTER"
+        description: "Scheduled restartpoints (PG17+, NaN below) / 예정된 restartpoint 수 (PG17+, 이전 버전은 NaN)"
+    - restartpoints_req:
+        usage: "COUNTER"
+        description: "Requested restartpoints (PG17+, NaN below) / 요청된 restartpoint 수 (PG17+, 이전 버전은 NaN)"
+    - restartpoints_done:
+        usage: "COUNTER"
+        description: "Completed restartpoints (PG17+, NaN below) / 완료된 restartpoint 수 (PG17+, 이전 버전은 NaN)"
+    - checkpoints_done:
+        usage: "COUNTER"
+        description: "Completed checkpoints (PG18+ num_done, NaN below) / 실제 완료된 체크포인트 수 (PG18+, 이전 버전은 NaN)"
+    - slru_buffers_written:
+        usage: "COUNTER"
+        description: "SLRU buffers written during checkpoints (PG18+ slru_written, NaN below) / 체크포인트 중 기록된 SLRU 버퍼 수 (PG18+, 이전 버전은 NaN)"
+    - checkpointer_stats_available:
+        usage: "GAUGE"
+        description: "1 = pg_stat_checkpointer exists (PG17+) / pg_stat_checkpointer 뷰 존재 여부"
+    - checkpointer_extended_stats_available:
+        usage: "GAUGE"
+        description: "1 = num_done/slru_written exist (PG18+) / PG18 신설 컬럼 존재 여부"
+  # 참고: buffers_backend / buffers_backend_fsync 는 PG17에서 pg_stat_io로 이동되어
+  #       단순 카운터로 재현이 어렵고 의미가 달라져 realtime tier에서는 제외함.
+  #       필요 시 deep tier에서 pg_stat_io 기반으로 별도 수집 권장.
+
+pg_rt_blocking_sessions:
+  query: |
+    WITH blocked AS (
+      SELECT pid, query_start, pg_blocking_pids(pid) AS blockers
+      FROM pg_stat_activity
+      WHERE state = 'active' AND cardinality(pg_blocking_pids(pid)) > 0
+    )
+    SELECT
+      COUNT(*) AS blocked_sessions,
+      COALESCE((SELECT COUNT(DISTINCT b) FROM blocked, unnest(blockers) AS b), 0) AS blocking_sources,
+      COALESCE(MAX(EXTRACT(EPOCH FROM (now() - query_start))), 0) AS max_blocked_duration_seconds
+    FROM blocked
+  master: true
+  metrics:
+    - blocked_sessions:
+        usage: "GAUGE"
+        description: "Currently blocked sessions / 현재 차단된 세션 수"
+    - blocking_sources:
+        usage: "GAUGE"
+        description: "Distinct blocking sessions / 차단 유발 고유 세션 수"
+    - max_blocked_duration_seconds:
+        usage: "GAUGE"
+        description: "Longest blocked duration (seconds) / 최장 차단 시간(초)"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Wait Event Type Summary / 대기 이벤트 타입 요약
+# High-level histogram for PI "Top Waits" dashboard panel
+# PI "Top Waits" 대시보드 패널용 상위 히스토그램
+# ─────────────────────────────────────────────────────────────────────────────
+pg_rt_wait_event_type_summary:
+  query: |
+    SELECT
+      COALESCE(wait_event_type, 'CPU') AS wait_event_type,
+      COUNT(*) AS session_count
+    FROM pg_stat_activity
+    WHERE backend_type = 'client backend'
+      AND (state = 'active' OR wait_event IS NOT NULL)
+      AND state != 'idle'
+    GROUP BY wait_event_type
+  master: true
+  metrics:
+    - wait_event_type:
+        usage: "LABEL"
+        description: "Wait event type / 대기 이벤트 타입"
+    - session_count:
+        usage: "GAUGE"
+        description: "Sessions in this wait type / 해당 타입의 세션 수"
+
+# 세션 단위 상세(PID / SQL 원문 / 블로킹 체인 / idle in transaction)는 이 tier에 넣지 않는다.
+#  - PID와 SQL 원문을 라벨로 쓰면 시계열이 세션 수만큼 늘어난다. 이 저장소는 SQL을 queryid로만 라벨링한다.
+#  - 발생 탐지는 기존 집계로 한다: pg_rt_active_sessions_by_wait, pg_rt_wait_event_type_summary,
+#    pg_rt_sessions_summary, pg_rt_blocking_sessions.
+# 원인 세션 특정은 수동 조회로 분리했다(수집 대상 아님):
+#   ondemand-sql/active-sessions-detail.sql
+#   ondemand-sql/blocking-chain-detail.sql
+#   ondemand-sql/idle-in-transaction-detail.sql

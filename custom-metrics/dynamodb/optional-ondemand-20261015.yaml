@@ -1,0 +1,170 @@
+# =============================================================================
+# DynamoDB 온디맨드/opt-in 진단 항목 레지스트리 (2026-10-15)
+# 분류: Custom D — 스크립트/도구 작성 완료, 기본 비활성, 사용자 명시 활성화 시에만 실행
+# =============================================================================
+# 이 파일은 수집기 설정이 아니라 D 셀 계약 명세다. 상시 수집 파이프라인에 로드되지 않으며
+# deploy 기본 렌더 목록에도 포함되지 않는다(테스트가 그 보장을 고정한다).
+# DynamoDB 는 SQL Exporter 경로가 없으므로 D 항목은 AWS API 호출 스크립트/도구로 구현된다.
+#
+# 상시 수집(기본 O)은 중앙 CloudWatch 경로(YACE, scripts/complete-cloudwatch-config.py)가
+# 담당한다. 아래 항목은 YACE 가 상시 수집하지 않는 것만 다루며, 기본 수집과 중복 선언하지 않는다.
+version: 1
+engine: dynamodb
+items:
+  - id: DDB-D1
+    feature: Contributor Insights Top-N 기여자 보고서(핫 파티션 키/스로틀 키)
+    d_requirements:
+      collects_and_diagnoses: >-
+        이미 활성화된 DynamoDB 관리 Contributor Insights 규칙(PKC/PKT/SKC/SKT)에서
+        Top-N 파티션(+정렬) 키와 ApproximateAggregateValue 를 읽는다. 테이블 전체
+        ReadThrottleEvents 로는 알 수 없는 "어느 키가 핫/스로틀 원인인가"를 식별한다.
+      script_path: scripts/dynamodb-contributor-insights-report.py
+      enable: DBOPS_DDB_CI_REPORT=enabled python3 scripts/dynamodb-contributor-insights-report.py --table <table>
+      disable: 환경변수 DBOPS_DDB_CI_REPORT 삭제 또는 disabled 로 설정(기본 미설정 = 비활성, 종료코드 2)
+      default_off_reason: >-
+        GetInsightRuleReport 는 CloudWatch API 요청 과금 대상이고, 규칙이 꺼진 테이블에는
+        값이 없으며 규칙을 켜는 행위 자체가 규칙당 고정 월정액 + 처리 이벤트 과금을 만든다.
+        켜는 결정은 사람이 해야 하므로 스크립트는 읽기 전용이며 기본 비활성이다.
+      load_source: CloudWatch Contributor Insights 규칙 보고서(describe_insight_rules + get_insight_rule_report)
+      interval: 온디맨드 수동 실행 권장. 상시화 시 15분 이상 권장(규칙 수 x 호출 과금 선형 증가)
+      scope: >-
+        DescribeContributorInsights(TableName[, IndexName]) 응답의 ContributorInsightsRuleList 만.
+        규칙명 접두사 매칭을 쓰지 않으므로 tbl1/tbl10 처럼 이름이 겹치는 다른 리소스의 키를 끌어오지 않는다.
+        명명 규약(PKC/PKT/SKC/SKT)과 다른 규칙은 해석하지 않고 skipped 로 집계한다.
+      timeout_and_guards: >-
+        botocore Config(connect_timeout<=5s, read_timeout=--timeout 기본 10s, max_attempts=2);
+        MaxContributorCount <= 25(DynamoDB 규칙 상한, API 범위는 1..100 — 초과 시 즉시 거부);
+        공식 요청 파라미터는 Metrics(+OrderBy)이며 Stats 가 아니다 — Metrics=[MaxContributorValue,
+        Maximum], OrderBy=Maximum 고정(그 외 통계는 DynamoDB 규칙에서 공식 문서상 무의미);
+        응답의 MetricDatapoints 와 Contributors[].Datapoints 시계열을 보존하고 AggregateValue 만으로
+        요청 수를 단정하지 않으며 AggregationStatistic(SUM|COUNT) 확인 여부를 unit_check 로 보고;
+        키 값은 기본 마스킹(salted SHA-256 익명 식별자만, 원문 접두사·길이 비노출, salt 기본 실행마다
+        무작위, 비가역 보장 없음 경고) — 평문은 --show-keys 명시 시에만;
+        해석 생략(skipped)·규칙 수 상한 절삭(truncated)이 있으면 completeness 에 집계하고 상태를
+        partial(종료 4)로 내려 전수 성공으로 오판하지 않는다; period 60..3600 검증;
+        쓰기 API(update_contributor_insights / put_insight_rule / enable_insight_rules /
+        delete_insight_rules) 미사용 — 테스트가 호출 부재를 고정한다.
+
+  - id: DDB-D2
+    feature: Streams GetRecords 반환량/지연(Operation+StreamLabel+TableName)
+    d_requirements:
+      collects_and_diagnoses: >-
+        ReturnedBytes / ReturnedRecordsCount / SuccessfulRequestLatency 를 스트림 라벨별로
+        조회해 스트림 소비 지연·배치 크기 이상을 진단한다. TableName 단독이나
+        TableName+Operation 조합으로는 발행되지 않는 지표다.
+      script_path: ai-agent/tools/dynamodb_diagnostic_tools.py::get_dynamodb_stream_metrics
+      enable: AI 에이전트 도구 호출(온디맨드). 상시 수집은 중앙 YACE 의 StreamLabel job 에서 담당
+      disable: 도구를 호출하지 않으면 실행되지 않는다(상시 스케줄 없음)
+      default_off_reason: >-
+        스트림 라벨은 테이블마다 다르고 재생성 시 바뀌므로 상시 고정 선언이 어렵다.
+        또한 스트림 미활성 테이블에서는 조회 자체가 무의미하다.
+      load_source: CloudWatch ListMetrics(차원 조합 확인) + GetMetricData
+      interval: 온디맨드. 창 기본 30분
+      scope: 지정 테이블의 실제 발행 차원 조합만(ListMetrics 결과 최대 40조합)
+      timeout_and_guards: >-
+        ListMetrics 로 존재하는 조합만 조회(없으면 not_applicable 반환, 0 으로 단정하지 않음);
+        GetMetricData 쿼리 500개 단위 분할; 조회 실패는 error 로 구분해 0 처리 금지.
+
+  - id: DDB-D3
+    feature: 글로벌 테이블 복제 vs Kinesis CDC 위임 작업 분리 진단
+    d_requirements:
+      collects_and_diagnoses: >-
+        TableName+ReceivingRegion(ReplicationLatency/PendingReplicationCount)과
+        TableName+DelegatedOperation(AgeOfOldestUnreplicatedRecord/ThrottledPutRecordCount/
+        FailedToReplicateRecordCount/ConsumedChangeDataCaptureUnits)을 구분 조회한다.
+        AgeOfOldestUnreplicatedRecord 를 글로벌 테이블 지표로 오인하는 오진을 막는다.
+      script_path: ai-agent/tools/dynamodb_diagnostic_tools.py::get_dynamodb_replication_metrics
+      enable: AI 에이전트 도구 호출(온디맨드)
+      disable: 도구 미호출 시 실행되지 않음
+      default_off_reason: >-
+        글로벌 테이블/Kinesis CDC 미구성 계정에서는 전 지표가 결측이라 상시 조회가 낭비다.
+        상시 수집이 필요한 구성에서는 중앙 YACE 의 ReceivingRegion/DelegatedOperation job 을 쓴다.
+      load_source: CloudWatch ListMetrics + GetMetricData
+      interval: 온디맨드. 창 기본 30분
+      scope: 지정 테이블의 ReceivingRegion / DelegatedOperation 조합
+      timeout_and_guards: >-
+        조합 미존재 시 not_applicable; 조합 수 40 상한; 지표별 공식 유효 통계만 요청
+        (ThrottledPutRecordCount 는 Sum 미지원 → Maximum/SampleCount).
+
+  - id: DDB-D4
+    feature: 계정+리전 단위 지표(UserErrors/Account 한도·사용률)
+    d_requirements:
+      collects_and_diagnoses: >-
+        차원 없는 계정 단위 지표(UserErrors, AccountMaxReads/Writes,
+        AccountMaxTableLevelReads/Writes, Account/MaxProvisionedTable 사용률)를 조회한다.
+        테이블 차원으로 쪼갤 수 없는 지표임을 결과에 명시해 테이블 귀속 오진을 막는다.
+      script_path: ai-agent/tools/dynamodb_diagnostic_tools.py::get_dynamodb_account_metrics
+      enable: AI 에이전트 도구 호출(온디맨드). 상시 수집은 중앙 YACE static job(dbops-ddb-account-region)
+      disable: 도구 미호출 시 실행되지 않음
+      default_off_reason: >-
+        상시 수집은 중앙 CloudWatch helper 가 이미 담당하므로 도구는 온디맨드 재확인 용도다.
+        기본 상시화하면 동일 지표를 이중 과금한다.
+      load_source: CloudWatch GetMetricData(차원 없음)
+      interval: 온디맨드. 창 기본 30분
+      scope: 현재 계정 + AWS_REGION. 테이블 allowlist 와 무관한 계정 전체 범위
+      timeout_and_guards: >-
+        지표별 공식 유효 통계만 요청(AccountMax* 는 Maximum 전용);
+        결측은 no_data 로 구분; 결과에 scope=account+region 명시.
+  - id: DDB-D5
+    feature: "Contributor Insights 승인형 활성화/비활성화 CLI(기본 dry-run)"
+    d_requirements:
+      collects_and_diagnoses: >-
+        공식 완화 가이드(Key range throughput exceeded)가 4종 KeyRange 스로틀 모두에서 지시하는
+        "핫키 식별" 단계를 수행 가능하게 만든다. dynamodb:UpdateContributorInsights
+        (ENABLE/DISABLE, 모드 ACCESSED_AND_THROTTLED_KEYS|THROTTLED_KEYS) 호출 계획을 만들고
+        현재 상태(DescribeContributorInsights)와 비용 모델·키 노출 위험·필요 권한·롤백 절차를 함께 출력한다.
+        수집 자체가 아니라 "수집을 켜는 결정"을 안전하게 집행하는 도구다.
+      script_path: "scripts/dynamodb-contributor-insights-enable.py"
+      enable: >-
+        기본은 계획만 출력하는 dry-run. 실제 호출은 DBOPS_DDB_CI_ENABLE=approved 환경변수와
+        --apply 플래그를 **둘 다** 지정할 때만 수행한다.
+        예) DBOPS_DDB_CI_ENABLE=approved python3 scripts/dynamodb-contributor-insights-enable.py
+            --table <t> --action enable --mode THROTTLED_KEYS --apply
+      disable: >-
+        롤백은 --action disable(동일 승인 절차). 비활성화하면 DynamoDB 가 만든 규칙이 자동 삭제되고
+        규칙 월정액·이벤트 과금이 멈춘다. 승인 환경변수를 지우면 어떤 변경도 일어나지 않는다.
+      default_off_reason: >-
+        활성화는 규칙당 고정 월정액 + 처리 이벤트 과금을 즉시 발생시키고, 파티션/정렬 키가 평문으로
+        CloudWatch 에 노출된다(FGAC 보호 키도 CloudWatch 권한만으로 열람 가능). 키 데이터를 KMS 로
+        통제해야 하는 요구가 있으면 공식 문서가 "켜지 말라"고 명시한다. 따라서 사람의 명시 승인 없이는
+        계획 출력만 한다.
+      load_source: >-
+        DynamoDB 컨트롤플레인 DescribeContributorInsights(상태/모드/규칙목록) + 승인 시
+        UpdateContributorInsights 1회. 데이터플레인 Scan/Query 는 호출하지 않는다.
+      interval: "온디맨드 수동 실행 전용. 스케줄 실행 대상이 아니다."
+      scope: >-
+        --table 필수, --index 선택(공식 패턴 [a-zA-Z0-9_.-]{3,255}). 접두사 매칭을 쓰지 않으므로
+        다른 테이블/인덱스를 건드리지 않는다. 한 번 실행에 대상 1개.
+      timeout_and_guards: >-
+        botocore Config(connect<=5s, read=--timeout 1..60s 기본 10s, max_attempts=1 → 총 2회);
+        enable 에는 --mode 필수(API 기본값에 맡기지 않음), disable 에는 --mode 금지;
+        현재 상태와 동일하면 no_op 로 호출 생략; 모드 전환 시 accessed 규칙 삭제 경고;
+        Describe 실패 시 변경 API 미호출(종료 3); 상태값이 공식 집합(ENABLING/ENABLED/DISABLING/
+        DISABLED/FAILED)이 아니거나 없음(None)이면 fail-closed — DISABLE 을 no_op 성공으로 처리하지
+        않고 ENABLE 도 중단(state_unknown, 종료 3); ENABLED 인데 모드 미확인이면 모드 변경 중단;
+        전이 중(ENABLING/DISABLING)에는 --apply 거부(in_transition, 종료 3);
+        승인 미충족 시 미호출(종료 2);
+        테스트가 dry-run 경로에서 update_contributor_insights 호출 부재를 고정한다.
+  - id: DDB-D6
+    feature: "계정 사용량/서비스 할당량 지표(AccountProvisionedRead/WriteCapacityUnits, TableCount)"
+    d_requirements:
+      collects_and_diagnoses: >-
+        공식 DynamoDB 지표 페이지 "Usage metrics" 절 3종을 조회해 계정 프로비저닝 총량과 활성 테이블 수를
+        서비스 할당량 대비로 본다. 단, 이 절은 네임스페이스와 차원을 명시하지 않으므로 네임스페이스를
+        하드코딩하지 않고 ServiceQuotas ListServiceQuotas 의 UsageMetric
+        (MetricNamespace/MetricName/MetricDimensions/MetricStatisticRecommendation) 또는
+        CloudWatch ListMetrics 결과에서만 해석한다. 어디서도 확인되지 않으면 not_applicable 로 반환한다.
+      script_path: "ai-agent/tools/dynamodb_diagnostic_tools.py::get_dynamodb_usage_quota_metrics"
+      enable: "DBOPS_DDB_USAGE_METRICS=enabled 설정 후 AI 에이전트 도구 호출(온디맨드)"
+      disable: "환경변수를 지우면 도구가 disabled 상태를 반환하고 어떤 API 도 호출하지 않는다"
+      default_off_reason: >-
+        네임스페이스가 공식 문서로 확정되지 않아 상시 배선(YACE static job) 대상이 아니다. 또한
+        ListServiceQuotas + ListMetrics 추가 호출이 발생해 상시 실행 시 API 과금이 늘어난다.
+        추측 네임스페이스로 static 배선하면 영구 결측 쿼리를 상시 과금으로 남긴다.
+      load_source: "ServiceQuotas ListServiceQuotas(dynamodb) + CloudWatch ListMetrics + GetMetricData"
+      interval: "온디맨드. 창 기본 30분"
+      scope: "현재 계정 + AWS_REGION. 테이블 allowlist 와 무관한 계정 전체 범위"
+      timeout_and_guards: >-
+        환경변수 미설정 시 즉시 disabled 반환(API 호출 0회); ServiceQuotas 실패는 error 문자열로 보존하고
+        결측으로 숨기지 않음; ListMetrics 조합 상한 40; 통계는 ServiceQuotas 권장값 또는 공식 유효 통계만;
+        해석 실패 시 not_applicable(0 으로 단정 금지).

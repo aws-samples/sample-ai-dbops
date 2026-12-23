@@ -1,0 +1,43 @@
+{
+  "Description": "CloudWatch Alarm (aiops- prefix) → Lambda → AgentCore Harness",
+  "Comment": "aiops- prefix만 처리합니다. rds-*는 너무 광범위하여 제외.",
+  "EventPattern": {
+    "source": ["aws.cloudwatch"],
+    "detail-type": ["CloudWatch Alarm State Change"],
+    "detail": {
+      "alarmName": [
+        {
+          "prefix": "aiops-"
+        }
+      ],
+      "state": {
+        "value": ["ALARM"]
+      }
+    }
+  },
+  "Targets": [
+    {
+      "Id": "invoke-harness-lambda",
+      "Arn": "arn:aws:lambda:ap-northeast-2:123456789012:function:aiops-invoke-harness",
+      "DeadLetterConfig": {
+        "Arn": "arn:aws:sqs:ap-northeast-2:123456789012:aiops-dlq"
+      },
+      "RetryPolicy": {
+        "MaximumEventAgeInSeconds": 300,
+        "MaximumRetryAttempts": 2
+      }
+    }
+  ],
+  "State": "DISABLED",
+  "Name": "aiops-alarm-to-harness",
+  "Tags": [
+    {
+      "Key": "Project",
+      "Value": "AIOps"
+    },
+    {
+      "Key": "Purpose",
+      "Value": "Route CloudWatch alarms to DB Operations Agent"
+    }
+  ]
+}

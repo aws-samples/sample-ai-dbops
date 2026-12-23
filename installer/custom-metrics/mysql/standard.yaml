@@ -1,0 +1,952 @@
+# =============================================================================
+# MySQL Tier B — Standard (분 단위, 1~60분 조절 가능)
+# MySQL 티어 B — 표준 (분 단위, 1~60분 조절 가능)
+# =============================================================================
+# Moderate queries with low DB load. Includes Top SQL, per-table stats,
+# lock aggregation, replication details, and index usage.
+# 낮은 DB 부하의 중간 쿼리. Top SQL, 테이블별 통계, 락 집계,
+# 복제 상세, 인덱스 사용 통계 포함.
+#
+# Format: mysqld_exporter custom query YAML
+# AUDIT C09: information_schema.INNODB_METRICS 컬럼은 NAME / COUNT (stat_name/stat_value 아님)
+# =============================================================================
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Top SQL by Total Execution Time / 총 실행 시간 기준 Top SQL
+# events_statements_summary_by_digest — Top 20
+# ⚠️ DIGEST_TEXT excluded to prevent label cardinality explosion
+# ⚠️ label cardinality 폭발 방지를 위해 DIGEST_TEXT 제외
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_std_top_sql_by_time:
+  # 2026-10-19 확장: QUANTILE_95/99/999, LAST_SEEN 추가(별도 scan 없이 동일 쿼리 1회에 포함).
+  # 주의: SUM_TIMER_WAIT DESC로 정렬되는 Top20은 테이블 생성/마지막 TRUNCATE 이후의
+  # 누적(cumulative) 랭킹이며, "최근 N분 관찰 윈도우" 기준이 아니다. QUANTILE_95/99/999도
+  # 동일 누적 히스토그램(해당 digest가 관측된 전체 기간)에서 계산된 값이며, 스크레이프
+  # 간격이나 realtime 윈도우와 무관하다. LAST_SEEN은 이 digest가 "최근에도 실행되고 있는지"를
+  # 판단하는 보조 신호로만 사용할 것 — 누적 합계 자체를 윈도우 지표로 오독하지 말 것.
+  query: |
+    SELECT
+      DIGEST AS sql_digest,
+      SCHEMA_NAME AS schema_name,
+      COUNT_STAR AS exec_count,
+      SUM_TIMER_WAIT / 1000000000000 AS total_time_seconds,
+      AVG_TIMER_WAIT / 1000000000000 AS avg_time_seconds,
+      MAX_TIMER_WAIT / 1000000000000 AS max_time_seconds,
+      QUANTILE_95 / 1000000000000 AS p95_time_seconds,
+      QUANTILE_99 / 1000000000000 AS p99_time_seconds,
+      QUANTILE_999 / 1000000000000 AS p999_time_seconds,
+      UNIX_TIMESTAMP(LAST_SEEN) AS last_seen_unixtime,
+      SUM_ROWS_EXAMINED AS rows_examined,
+      SUM_ROWS_SENT AS rows_sent,
+      SUM_CREATED_TMP_TABLES AS tmp_tables,
+      SUM_CREATED_TMP_DISK_TABLES AS tmp_disk_tables,
+      SUM_NO_INDEX_USED AS full_scans,
+      SUM_SELECT_FULL_JOIN AS full_joins
+    FROM performance_schema.events_statements_summary_by_digest
+    WHERE SCHEMA_NAME IS NOT NULL
+      AND DIGEST IS NOT NULL
+    ORDER BY SUM_TIMER_WAIT DESC
+    LIMIT 20
+  metrics:
+    - sql_digest:
+        usage: "LABEL"
+        description: "Normalized SQL digest hash / 정규화된 SQL 다이제스트 해시"
+    - schema_name:
+        usage: "LABEL"
+        description: "Schema (database) name / 스키마(데이터베이스) 이름"
+    - exec_count:
+        usage: "COUNTER"
+        description: "Execution count / 실행 횟수"
+    - total_time_seconds:
+        usage: "COUNTER"
+        description: "Total execution time (seconds) / 총 실행 시간(초)"
+    - avg_time_seconds:
+        usage: "GAUGE"
+        description: "Average execution time (seconds) / 평균 실행 시간(초)"
+    - max_time_seconds:
+        usage: "GAUGE"
+        description: "Maximum execution time (seconds) / 최대 실행 시간(초)"
+    - p95_time_seconds:
+        usage: "GAUGE"
+        description: "95th percentile latency (sec), histogram-derived over this digest's full observed lifetime, not a scrape-window value / 전체 관측기간 누적 히스토그램 기반 95백분위 지연(초), 스크레이프 윈도우 값 아님"
+    - p99_time_seconds:
+        usage: "GAUGE"
+        description: "99th percentile latency (sec), same cumulative-histogram caveat as p95 / p95와 동일한 누적 히스토그램 주의사항 적용, 99백분위 지연(초)"
+    - p999_time_seconds:
+        usage: "GAUGE"
+        description: "99.9th percentile latency (sec), same cumulative-histogram caveat as p95 / p95와 동일한 누적 히스토그램 주의사항 적용, 99.9백분위 지연(초)"
+    - last_seen_unixtime:
+        usage: "GAUGE"
+        description: "Unix time this digest was last observed — use to judge recency only, not as a rate/window metric / 이 다이제스트가 마지막으로 관측된 Unix 시각 — 최신성 판단 보조용, rate/윈도우 지표로 오용 금지"
+    - rows_examined:
+        usage: "COUNTER"
+        description: "Total rows scanned / 스캔한 총 행 수"
+    - rows_sent:
+        usage: "COUNTER"
+        description: "Total rows returned / 반환한 총 행 수"
+    - tmp_tables:
+        usage: "COUNTER"
+        description: "Temp table creation count / 임시 테이블 생성 횟수"
+    - tmp_disk_tables:
+        usage: "COUNTER"
+        description: "Disk temp table creation count / 디스크 임시 테이블 생성 횟수"
+    - full_scans:
+        usage: "COUNTER"
+        description: "Full table scan count / 풀 테이블 스캔 횟수"
+    - full_joins:
+        usage: "COUNTER"
+        description: "Full join count / 풀 조인 횟수"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Top SQL by Rows Examined (Inefficient Query Detection)
+# 스캔 행 기준 Top SQL (비효율 쿼리 감지)
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_std_top_sql_by_rows:
+  query: |
+    SELECT
+      DIGEST AS sql_digest,
+      SCHEMA_NAME AS schema_name,
+      COUNT_STAR AS exec_count,
+      SUM_ROWS_EXAMINED AS rows_examined,
+      SUM_ROWS_SENT AS rows_sent,
+      CASE WHEN SUM_ROWS_SENT > 0
+        THEN ROUND(SUM_ROWS_EXAMINED / SUM_ROWS_SENT, 1)
+        ELSE 0 END AS examine_to_sent_ratio,
+      SUM_TIMER_WAIT / 1000000000000 AS total_time_seconds
+    FROM performance_schema.events_statements_summary_by_digest
+    WHERE SCHEMA_NAME IS NOT NULL
+      AND DIGEST IS NOT NULL
+      AND SUM_ROWS_EXAMINED > 0
+    ORDER BY SUM_ROWS_EXAMINED DESC
+    LIMIT 20
+  metrics:
+    - sql_digest:
+        usage: "LABEL"
+        description: "SQL digest hash / SQL 다이제스트"
+    - schema_name:
+        usage: "LABEL"
+        description: "Schema name / 스키마 이름"
+    - exec_count:
+        usage: "COUNTER"
+        description: "Execution count / 실행 횟수"
+    - rows_examined:
+        usage: "COUNTER"
+        description: "Total rows scanned / 스캔한 총 행 수"
+    - rows_sent:
+        usage: "COUNTER"
+        description: "Total rows returned / 반환한 총 행 수"
+    - examine_to_sent_ratio:
+        usage: "GAUGE"
+        description: "Scan/return ratio (higher = less efficient) / 스캔/반환 비율 (높을수록 비효율)"
+    - total_time_seconds:
+        usage: "COUNTER"
+        description: "Total execution time (seconds) / 총 실행 시간(초)"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Per-Table Row Operations / 테이블별 행 연산
+# InnoDB table statistics for understanding workload patterns
+# 워크로드 패턴 파악을 위한 InnoDB 테이블 통계
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_std_table_row_operations:
+  query: |
+    SELECT
+      OBJECT_SCHEMA AS schema_name,
+      OBJECT_NAME AS table_name,
+      COUNT_READ AS rows_read,
+      COUNT_WRITE AS rows_write,
+      COUNT_FETCH AS rows_fetch,
+      COUNT_INSERT AS rows_insert,
+      COUNT_UPDATE AS rows_update,
+      COUNT_DELETE AS rows_delete,
+      SUM_TIMER_WAIT / 1000000000000 AS total_wait_seconds
+    FROM performance_schema.table_io_waits_summary_by_table
+    WHERE OBJECT_SCHEMA NOT IN ('mysql', 'performance_schema', 'information_schema', 'sys')
+    ORDER BY SUM_TIMER_WAIT DESC
+    LIMIT 30
+  metrics:
+    - schema_name:
+        usage: "LABEL"
+        description: "Schema name / 스키마 이름"
+    - table_name:
+        usage: "LABEL"
+        description: "Table name / 테이블 이름"
+    - rows_read:
+        usage: "COUNTER"
+        description: "Row read operations / 행 읽기 연산 수"
+    - rows_write:
+        usage: "COUNTER"
+        description: "Row write operations / 행 쓰기 연산 수"
+    - rows_fetch:
+        usage: "COUNTER"
+        description: "Row fetch operations / 행 페치 연산 수"
+    - rows_insert:
+        usage: "COUNTER"
+        description: "Row insert operations / 행 삽입 연산 수"
+    - rows_update:
+        usage: "COUNTER"
+        description: "Row update operations / 행 갱신 연산 수"
+    - rows_delete:
+        usage: "COUNTER"
+        description: "Row delete operations / 행 삭제 연산 수"
+    - total_wait_seconds:
+        usage: "COUNTER"
+        description: "Total I/O wait time (seconds) / 총 I/O 대기 시간(초)"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Lock Aggregation / 락 집계
+# Lock type distribution across the system
+# 시스템 전체 락 유형 분포
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_std_lock_type_distribution:
+  query: |
+    SELECT
+      lock_type,
+      lock_mode,
+      COUNT(*) AS count
+    FROM performance_schema.data_locks
+    GROUP BY lock_type, lock_mode
+  metrics:
+    - lock_type:
+        usage: "LABEL"
+        description: "Lock type (RECORD, TABLE, etc.) / 락 유형"
+    - lock_mode:
+        usage: "LABEL"
+        description: "Lock mode (S, X, IS, IX, etc.) / 락 모드"
+    - count:
+        usage: "GAUGE"
+        description: "Current lock count for this type/mode / 해당 유형/모드의 현재 락 수"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Replication Lag Details / 복제 지연 상세
+# Useful for both source-replica and group replication topologies
+# 소스-레플리카 및 그룹 복제 토폴로지에 유용
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_std_replication_lag:
+  # UNION ALL 결과 컬럼명은 첫 SELECT 기준이므로 두 번째 SELECT의 alias는 무시됨.
+  # IO/Applier 스레드를 구분하기 위해 thread_type discriminator 라벨을 양쪽에 명시.
+  query: |
+    SELECT
+      CHANNEL_NAME AS channel_name,
+      'io' AS thread_type,
+      COALESCE(SERVICE_STATE, 'OFF') AS thread_state,
+      COALESCE(LAST_ERROR_NUMBER, 0) AS last_error_number
+    FROM performance_schema.replication_connection_status
+    UNION ALL
+    SELECT
+      rcs.CHANNEL_NAME AS channel_name,
+      'applier' AS thread_type,
+      COALESCE(ras.SERVICE_STATE, 'OFF') AS thread_state,
+      COALESCE(raw_err.LAST_ERROR_NUMBER, 0) AS last_error_number
+    FROM performance_schema.replication_applier_status ras
+    LEFT JOIN performance_schema.replication_connection_status rcs
+      ON ras.CHANNEL_NAME = rcs.CHANNEL_NAME
+    LEFT JOIN (
+      -- R7-SQL-010: applier 오류는 replication_applier_status 가 아니라 by_worker 에 있다. 채널별 MAX 로 집계.
+      SELECT CHANNEL_NAME, MAX(LAST_ERROR_NUMBER) AS LAST_ERROR_NUMBER
+      FROM performance_schema.replication_applier_status_by_worker
+      GROUP BY CHANNEL_NAME
+    ) raw_err ON raw_err.CHANNEL_NAME = ras.CHANNEL_NAME
+  metrics:
+    - channel_name:
+        usage: "LABEL"
+        description: "Replication channel name / 복제 채널 이름"
+    - thread_type:
+        usage: "LABEL"
+        description: "Thread type (io / applier) / 스레드 유형"
+    - thread_state:
+        usage: "LABEL"
+        description: "Thread service state / 스레드 서비스 상태"
+    - last_error_number:
+        usage: "GAUGE"
+        description: "Last error number (0 = no error) / 마지막 오류 번호 (0 = 오류 없음)"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Index Usage Statistics / 인덱스 사용 통계
+# Identify hot and cold indexes by access pattern
+# 접근 패턴으로 핫/콜드 인덱스 식별
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_std_index_usage:
+  query: |
+    SELECT
+      OBJECT_SCHEMA AS schema_name,
+      OBJECT_NAME AS table_name,
+      INDEX_NAME AS index_name,
+      COUNT_READ AS read_count,
+      COUNT_WRITE AS write_count,
+      COUNT_FETCH AS fetch_count,
+      SUM_TIMER_WAIT / 1000000000000 AS total_wait_seconds
+    FROM performance_schema.table_io_waits_summary_by_index_usage
+    WHERE OBJECT_SCHEMA NOT IN ('mysql', 'performance_schema', 'information_schema', 'sys')
+      AND INDEX_NAME IS NOT NULL
+    ORDER BY SUM_TIMER_WAIT DESC
+    LIMIT 30
+  metrics:
+    - schema_name:
+        usage: "LABEL"
+        description: "Schema name / 스키마 이름"
+    - table_name:
+        usage: "LABEL"
+        description: "Table name / 테이블 이름"
+    - index_name:
+        usage: "LABEL"
+        description: "Index name / 인덱스 이름"
+    - read_count:
+        usage: "COUNTER"
+        description: "Index read operations / 인덱스 읽기 연산 수"
+    - write_count:
+        usage: "COUNTER"
+        description: "Index write operations / 인덱스 쓰기 연산 수"
+    - fetch_count:
+        usage: "COUNTER"
+        description: "Index fetch operations / 인덱스 페치 연산 수"
+    - total_wait_seconds:
+        usage: "COUNTER"
+        description: "Total I/O wait time (seconds) / 총 I/O 대기 시간(초)"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Undo History Length / Undo 히스토리 길이
+# Key indicator of purge lag — affects read performance
+# Purge 지연의 핵심 지표 — 읽기 성능에 영향
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_std_innodb_undo_history:
+  query: |
+    SELECT
+      MAX(CASE WHEN NAME = 'trx_rseg_history_len' THEN `COUNT` END) AS history_length
+    FROM information_schema.innodb_metrics
+    WHERE NAME = 'trx_rseg_history_len'
+  metrics:
+    - history_length:
+        usage: "GAUGE"
+        description: "InnoDB Undo History Length / InnoDB Undo 히스토리 길이"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Execution Stages Summary / 실행 단계 요약
+# Identify which execution phases consume the most time
+# 어떤 실행 단계가 가장 많은 시간을 소비하는지 식별
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_std_stages_summary:
+  query: |
+    SELECT
+      EVENT_NAME AS stage_name,
+      COUNT_STAR AS total_count,
+      SUM_TIMER_WAIT / 1000000000000 AS total_time_seconds,
+      AVG_TIMER_WAIT / 1000000000000 AS avg_time_seconds
+    FROM performance_schema.events_stages_summary_global_by_event_name
+    WHERE COUNT_STAR > 0
+    ORDER BY SUM_TIMER_WAIT DESC
+    LIMIT 20
+  metrics:
+    - stage_name:
+        usage: "LABEL"
+        description: "Execution stage name / 실행 단계 이름"
+    - total_count:
+        usage: "COUNTER"
+        description: "Total stage execution count / 총 단계 실행 횟수"
+    - total_time_seconds:
+        usage: "COUNTER"
+        description: "Total stage time (seconds) / 총 단계 소요 시간(초)"
+    - avg_time_seconds:
+        usage: "GAUGE"
+        description: "Average stage time (seconds) / 평균 단계 소요 시간(초)"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Long-Running Transactions / 장시간 트랜잭션
+# Detect transactions running longer than 60 seconds
+# 60초 이상 실행 중인 트랜잭션 감지
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_std_long_running_transactions:
+  query: |
+    SELECT
+      COALESCE(MAX(TIMESTAMPDIFF(SECOND, trx_started, NOW())), 0) AS max_duration_seconds,
+      COUNT(*) AS count
+    FROM information_schema.innodb_trx
+    WHERE trx_started < NOW() - INTERVAL 60 SECOND
+  metrics:
+    - max_duration_seconds:
+        usage: "GAUGE"
+        description: "Longest running transaction duration (seconds) / 최장 트랜잭션 시간(초)"
+    - count:
+        usage: "GAUGE"
+        description: "Transactions running > 60s / 60초 이상 실행 중인 트랜잭션 수"
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# 추가 관측 항목 (2026-09-27) — standard tier
+# ═════════════════════════════════════════════════════════════════════════════
+
+# SQL 문별 획득 잠금 레벨 (스캔 경로 과잉 잠금 진단)
+mysql_std_scan_overhead_locks:
+  query: |
+    SELECT
+      t.trx_mysql_thread_id AS conn_id,
+      t.trx_state AS state,
+      t.trx_rows_locked AS rows_locked,
+      t.trx_rows_modified AS rows_modified,
+      GREATEST(t.trx_rows_locked - t.trx_rows_modified, 0) AS scan_overhead_locks
+    FROM information_schema.innodb_trx t
+    WHERE t.trx_query IS NOT NULL
+      AND (UPPER(t.trx_query) LIKE 'UPDATE%' OR UPPER(t.trx_query) LIKE 'DELETE%')
+    ORDER BY t.trx_rows_locked DESC
+    LIMIT 20
+  metrics:
+    - conn_id:
+        usage: "LABEL"
+        description: "Connection id (R7-SQL-011: 연결별 시계열 구분 위해 LABEL) / 연결 ID"
+    - state:
+        usage: "LABEL"
+        description: "Transaction state / 트랜잭션 상태"
+    - rows_locked:
+        usage: "GAUGE"
+        description: "Rows locked (scan path) / 잠근 행 수(스캔 경로 포함)"
+    - rows_modified:
+        usage: "GAUGE"
+        description: "Rows modified / 실제 변경 행 수"
+    - scan_overhead_locks:
+        usage: "GAUGE"
+        description: "Scan overhead locks / 스캔 과잉 잠금(인덱스 부재 신호)"
+
+# [truth-fix 2026-10-16] 오래 열린 트랜잭션 후보 (이름은 호환성 때문에 유지)
+#  - 이 쿼리는 information_schema.innodb_trx 의 '시작이 가장 오래된 트랜잭션'만 본다.
+#    실제 Read View 보유/경계, 세션 사용자/앱, 현재·과거 SQL 은 수집하지 않는다.
+#  - 따라서 메트릭 이름(readview_holder)은 관측 사실이 아니라 **구버전 명칭**이다.
+#    "ReadView 보유자" 또는 "HLL 원인 확정"으로 해석하면 안 된다. 여기서 얻는 것은
+#    CANDIDATE 수준의 후보이며, Read View 직접 관측은 opt-in
+#    SHOW ENGINE INNODB STATUS 경로(ai-agent/tools/mysql_purge_session_evidence.py)로만 가능하다.
+#  - rows_locked=0 은 purge 보유가 없다는 증거가 아니다. HLL 은 세션별 undo 양이 아니므로
+#    한 세션의 기여도를 HLL 차이로 배분하지 않는다.
+#  - 메트릭 이름/라벨(conn_id 포함)은 기존 시계열·대시보드 호환을 위해 변경하지 않는다.
+#    저카디널리티 집계가 필요하면 아래 mysql_std_open_trx_age_aggregate 를 사용한다.
+mysql_std_readview_holder:
+  query: |
+    SELECT
+      t.trx_mysql_thread_id AS conn_id,
+      t.trx_isolation_level AS isolation_level,
+      t.trx_state AS state,
+      TIMESTAMPDIFF(SECOND, t.trx_started, NOW()) AS trx_age_seconds,
+      t.trx_rows_locked AS rows_locked,
+      -- [MY-005] idle-in-tx 분류: innodb_trx 단독으로는 'ACTIVE 트랜잭션'까지만 알 수 있고
+      --   세션이 지금 쿼리 실행 중인지(active) vs 쿼리 끝내고 트랜잭션만 열어둔 상태(idle-in-tx)인지
+      --   구분하지 못한다. processlist 를 조인해 세션 command/time 을 결합하여 idle 홀더를 지목한다.
+      COALESCE(p.command, '') AS session_command,
+      COALESCE(p.time, 0) AS session_time_seconds,
+      CASE WHEN p.command = 'Sleep' THEN 1 ELSE 0 END AS idle_in_trx
+    FROM information_schema.innodb_trx t
+    LEFT JOIN information_schema.processlist p
+      ON t.trx_mysql_thread_id = p.id
+    ORDER BY t.trx_started ASC
+    LIMIT 10
+  metrics:
+    - conn_id:
+        usage: "LABEL"
+        description: "Connection id (R7-SQL-011: 연결별 시계열 구분 위해 LABEL) / 연결 ID"
+    - isolation_level:
+        usage: "LABEL"
+        description: "Isolation level / 격리 수준 (RR은 장기 스냅샷 위험 요인이지만 보유 증거는 아님)"
+    - state:
+        usage: "LABEL"
+        description: "Transaction state / 상태"
+    - trx_age_seconds:
+        usage: "GAUGE"
+        description: "Transaction age seconds / 열린 시간(초) — 후보 정렬 기준. purge 차단 확정값 아님"
+    - rows_locked:
+        usage: "GAUGE"
+        description: "Rows locked / 잠근 행 수 (0도 purge 미보유 증거 아님)"
+    - session_command:
+        usage: "LABEL"
+        description: "[MY-005] Session command (Sleep=idle-in-tx 홀더, Query=실행중) / 세션 명령 상태"
+    - session_time_seconds:
+        usage: "GAUGE"
+        description: "[MY-005] Seconds in current session command / 현재 세션 명령 지속(초)"
+    - idle_in_trx:
+        usage: "GAUGE"
+        description: "[MY-005] 1 if session is Sleep while holding open trx (idle-in-transaction holder) / idle-in-tx 홀더 여부"
+
+# [추가 2026-10-16] 열린 트랜잭션 나이 집계 — 세션 식별자/SQL 라벨 없음(저카디널리티).
+#  라벨은 격리수준·상태 조합만이라 대시보드/알람에서 conn_id 폭발 없이 추세를 볼 수 있다.
+mysql_std_open_trx_age_aggregate:
+  query: |
+    SELECT /*+ MAX_EXECUTION_TIME(2000) */
+      t.trx_isolation_level AS isolation_level,
+      t.trx_state AS state,
+      COUNT(*) AS open_trx_count,
+      MAX(TIMESTAMPDIFF(SECOND, t.trx_started, NOW())) AS max_trx_age_seconds,
+      SUM(CASE WHEN TIMESTAMPDIFF(SECOND, t.trx_started, NOW()) >= 60 THEN 1 ELSE 0 END)
+        AS open_trx_ge_60s
+    FROM information_schema.innodb_trx t
+    GROUP BY t.trx_isolation_level, t.trx_state
+    LIMIT 20
+  metrics:
+    - isolation_level:
+        usage: "LABEL"
+        description: "Isolation level / 격리 수준 (저카디널리티 집계 라벨)"
+    - state:
+        usage: "LABEL"
+        description: "Transaction state / 트랜잭션 상태"
+    - open_trx_count:
+        usage: "GAUGE"
+        description: "Open transactions / 열린 트랜잭션 수"
+    - max_trx_age_seconds:
+        usage: "GAUGE"
+        description: "Max open transaction age seconds / 최장 열림 시간(초). 원인 확정값 아님"
+    - open_trx_ge_60s:
+        usage: "GAUGE"
+        description: "Open transactions >= 60s / 60초 이상 열린 트랜잭션 수"
+
+# Undo/Purge 지연 상세 (innodb_metrics purge 계열)
+mysql_std_purge_lag:
+  query: |
+    SELECT
+      NAME AS metric_name,
+      COUNT AS metric_value
+    FROM information_schema.innodb_metrics
+    WHERE NAME IN (
+      'trx_rseg_history_len',
+      'purge_del_mark_records',
+      'purge_upd_exist_or_extern_records',
+      'purge_invoked',
+      'purge_undo_log_pages'
+    )
+  metrics:
+    - metric_name:
+        usage: "LABEL"
+        description: "InnoDB metric name / InnoDB 메트릭명"
+    - metric_value:
+        usage: "GAUGE"
+        description: "Metric value / 값 (history_len 증가+purge_invoked 정체=purge 지연)"
+
+# =============================================================================
+# [추가 2026-10-14] 락/MDL 객체 귀속 + 사용자 귀속 + binlog 동기화 대기
+# 상세 근거는 advanced-review/research/mysql-gap-expansion.md 참조.
+# 공통 제약: 집계만, 라벨 저카디널리티(LIMIT 10 캡), 세션 식별자 비노출,
+#           MAX_EXECUTION_TIME 힌트, read-only.
+# =============================================================================
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [공백형] 락 대기의 '대기 객체' 귀속 — 어느 테이블/인덱스에서 대기가 발생하는가
+#  - CW 네이티브: BlockedTransactions/RowLockTime 은 **인스턴스 전역 스칼라**로
+#    객체 차원이 없다(statistical-scope 불일치) → 중복 아님.
+#  - exporter v0.16: data_lock_waits 를 읽는 collector 없음.
+#    (perf_schema.tablelocks 는 table_lock_waits_summary_by_table = **테이블 락**
+#     누적 카운터로, 여기서 보는 **행 락 대기 엣지의 현재 객체**와 정의·시간의미가 다르다.)
+#  - 기존 custom: mysql_std_lock_type_distribution 은 유형/모드 분포만(객체 없음).
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_std_lock_wait_objects:
+  query: |
+    SELECT /*+ MAX_EXECUTION_TIME(2000) */
+      rl.OBJECT_SCHEMA              AS schema_name,
+      rl.OBJECT_NAME                AS table_name,
+      COALESCE(rl.INDEX_NAME, '(none)') AS index_name,
+      COUNT(*)                      AS waiting_edges,
+      COUNT(DISTINCT w.BLOCKING_THREAD_ID) AS distinct_blockers
+    FROM performance_schema.data_lock_waits w
+    JOIN performance_schema.data_locks rl
+      ON rl.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID
+    WHERE rl.OBJECT_SCHEMA NOT IN ('mysql', 'performance_schema', 'information_schema', 'sys')
+    GROUP BY schema_name, table_name, index_name
+    ORDER BY waiting_edges DESC
+    LIMIT 10
+  metrics:
+    - schema_name:
+        usage: "LABEL"
+        description: "Schema of the waited-on object / 대기 대상 객체의 스키마"
+    - table_name:
+        usage: "LABEL"
+        description: "Table of the waited-on object / 대기 대상 테이블"
+    - index_name:
+        usage: "LABEL"
+        description: "Index involved in the wait / 대기에 관여한 인덱스"
+    - waiting_edges:
+        usage: "GAUGE"
+        description: "Lock wait edges on this object (top 10 only) / 해당 객체의 락 대기 엣지 수(상위 10개만)"
+    - distinct_blockers:
+        usage: "GAUGE"
+        description: "Distinct blockers on this object / 해당 객체의 서로 다른 블로커 수"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [공백형] 메타데이터 락 경합의 락 종류·상태 분포 (PENDING 객체로 범위 한정)
+#  - CW 네이티브/PI: MDL 보유자·대기자·락 종류를 노출하지 않는다(DDL 큐 가시성 없음).
+#  - exporter v0.16: metadata_locks 를 읽는 collector 없음.
+#  - 기존 custom: 없음(data_locks 기반 분포만 존재).
+#  라벨은 PFS 열거형(LOCK_TYPE/LOCK_STATUS)으로 상한이 고정되어 카디널리티가 안전하다.
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_std_mdl_contention_by_type:
+  query: |
+    SELECT /*+ MAX_EXECUTION_TIME(2000) */
+      ml.LOCK_TYPE   AS lock_type,
+      ml.LOCK_STATUS AS lock_status,
+      COUNT(*)       AS lock_count,
+      COALESCE(MAX(th.PROCESSLIST_TIME), 0) AS max_session_seconds
+    FROM performance_schema.metadata_locks ml
+    LEFT JOIN performance_schema.threads th ON th.THREAD_ID = ml.OWNER_THREAD_ID
+    WHERE EXISTS (
+      SELECT 1 FROM performance_schema.metadata_locks p
+       WHERE p.LOCK_STATUS = 'PENDING'
+         AND p.OBJECT_TYPE = ml.OBJECT_TYPE
+         AND COALESCE(p.OBJECT_SCHEMA, '') = COALESCE(ml.OBJECT_SCHEMA, '')
+         AND COALESCE(p.OBJECT_NAME, '')   = COALESCE(ml.OBJECT_NAME, '')
+    )
+    GROUP BY lock_type, lock_status
+    ORDER BY lock_count DESC
+    LIMIT 10
+  metrics:
+    - lock_type:
+        usage: "LABEL"
+        description: "MDL lock type (SHARED_READ, EXCLUSIVE, ...) / MDL 락 종류"
+    - lock_status:
+        usage: "LABEL"
+        description: "MDL status (GRANTED / PENDING) / MDL 상태"
+    - lock_count:
+        usage: "GAUGE"
+        description: "MDL count on objects that have a pending request / PENDING 요청이 있는 객체에 걸린 MDL 수"
+    - max_session_seconds:
+        usage: "GAUGE"
+        description: "Longest owning session time (seconds, lower bound) / 보유 세션 최장 경과(초, 하한값)"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [공백형(일부 보완형)] 디스크 임시테이블·인덱스 미사용의 **사용자 귀속**
+#  - CW 네이티브: 디스크 임시테이블 관련 네이티브 지표는 인스턴스 전역이며 사용자 차원이 없다.
+#  - PI: AAS 는 샘플링 기반 세션 집계로, '사용자별 누적 디스크 tmp 생성 횟수'와
+#    definition/unit/time-semantics 가 다르다 → 중복 아님.
+#  - exporter v0.16: perf_schema.eventsstatements(= by_digest) 는 **다이제스트** 차원만.
+#    collect.sys.user_summary 는 statements/latency/table_scans 를 사용자별로 주지만
+#    (기본 비활성, 이 배포 values.yaml 미포함 → policy choice),
+#    디스크 임시테이블(SUM_CREATED_TMP_DISK_TABLES)과 SUM_NO_INDEX_USED 는 제공하지 않는다.
+#    → table_scans 성격은 '보완형(정책 선택)', tmp_disk/no_index 는 '공백형'.
+#  - 컬럼 구성 확인: MariaDB KB events_statements_summary_by_user_by_event_name
+#    (dev.mysql.com 은 403 으로 직접 확인 불가). MySQL 8.0 실제 반환 컬럼은 미검증.
+#  사용자명은 LIMIT 10 으로 상한을 두고, 호스트·질의문은 라벨로 쓰지 않는다.
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_std_statement_attrib_by_user:
+  query: |
+    SELECT /*+ MAX_EXECUTION_TIME(2000) */
+      COALESCE(USER, '(background)')       AS user_name,
+      SUM(SUM_CREATED_TMP_DISK_TABLES)     AS tmp_disk_tables,
+      SUM(SUM_CREATED_TMP_TABLES)          AS tmp_tables,
+      SUM(SUM_NO_INDEX_USED)               AS no_index_used,
+      SUM(SUM_SELECT_FULL_JOIN)            AS select_full_join,
+      SUM(SUM_ROWS_EXAMINED)               AS rows_examined,
+      SUM(COUNT_STAR)                      AS statements
+    FROM performance_schema.events_statements_summary_by_user_by_event_name
+    GROUP BY user_name
+    HAVING statements > 0
+    ORDER BY tmp_disk_tables DESC, rows_examined DESC
+    LIMIT 10
+  metrics:
+    - user_name:
+        usage: "LABEL"
+        description: "Database user (top 10 by disk tmp tables) / DB 사용자(디스크 임시테이블 상위 10)"
+    - tmp_disk_tables:
+        usage: "COUNTER"
+        description: "Disk temp tables created by this user (cumulative) / 해당 사용자가 만든 디스크 임시테이블 누적 수"
+    - tmp_tables:
+        usage: "COUNTER"
+        description: "Temp tables created (memory+disk, cumulative) / 생성된 임시테이블 누적 수"
+    - no_index_used:
+        usage: "COUNTER"
+        description: "Statements that used no index (cumulative) / 인덱스 미사용 문장 누적 수"
+    - select_full_join:
+        usage: "COUNTER"
+        description: "Full joins (cumulative) / 풀 조인 누적 수"
+    - rows_examined:
+        usage: "COUNTER"
+        description: "Rows examined (cumulative) / 검사한 행 누적 수"
+    - statements:
+        usage: "COUNTER"
+        description: "Statement count (cumulative) / 문장 실행 누적 수"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [보완형(정책 선택)] binlog / commit 동기화 대기 — 커밋 경로 병목 귀속
+#  - CW 네이티브: 커밋 경로의 내부 동기화 대기를 노출하지 않는다.
+#  - exporter v0.16: collect.perf_schema.eventswaits 가 동일 테이블
+#    (events_waits_summary_global_by_event_name)을 **모든 이벤트 이름**으로 내보낸다.
+#    즉 기술적으로 제공 가능하며, 이 배포가 비활성인 것은 **정책/카디널리티 선택**이다.
+#    여기서는 binlog/commit 관련 instrument 만 3개 그룹으로 접어 고정 카디널리티로 만든다.
+#  - 기존 custom: mysql_rt_wait_events_by_category 는 'wait/synch' 2단계 접두사까지만
+#    접어서 binlog 구분이 불가(statistical-scope 불일치).
+#  - 주의: Aurora MySQL 은 binlog 미사용 구성(또는 내부 구현 차이)에서 값이 0/부재일 수 있다.
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_std_binlog_commit_sync_waits:
+  query: |
+    SELECT /*+ MAX_EXECUTION_TIME(2000) */
+      CASE
+        WHEN EVENT_NAME LIKE 'wait/io/file/sql/binlog%'              THEN 'binlog_file_io'
+        WHEN EVENT_NAME LIKE 'wait/synch/mutex/sql/MYSQL_BIN_LOG%'   THEN 'binlog_mutex'
+        WHEN EVENT_NAME LIKE 'wait/synch/cond/sql/MYSQL_BIN_LOG%'    THEN 'binlog_cond'
+        ELSE 'other'
+      END                                        AS wait_group,
+      SUM(COUNT_STAR)                            AS wait_count,
+      SUM(SUM_TIMER_WAIT) / 1000000000000        AS wait_seconds,
+      MAX(MAX_TIMER_WAIT) / 1000000000000        AS max_wait_seconds
+    FROM performance_schema.events_waits_summary_global_by_event_name
+    WHERE EVENT_NAME LIKE 'wait/io/file/sql/binlog%'
+       OR EVENT_NAME LIKE 'wait/synch/mutex/sql/MYSQL_BIN_LOG%'
+       OR EVENT_NAME LIKE 'wait/synch/cond/sql/MYSQL_BIN_LOG%'
+    GROUP BY wait_group
+  metrics:
+    - wait_group:
+        usage: "LABEL"
+        description: "Binlog wait group (file io / mutex / cond) — fixed cardinality / binlog 대기 그룹(고정 카디널리티)"
+    - wait_count:
+        usage: "COUNTER"
+        description: "Wait occurrences (cumulative) / 대기 발생 누적 횟수"
+    - wait_seconds:
+        usage: "COUNTER"
+        description: "Total wait time (seconds, cumulative) / 총 대기 시간(초, 누적)"
+    - max_wait_seconds:
+        usage: "GAUGE"
+        description: "Max single wait in this group (seconds) / 해당 그룹 단일 최대 대기(초)"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# InnoDB Buffer Pool Free/Flush/LRU List Detail / 버퍼풀 Free·Flush·LRU 리스트 세부
+# information_schema.innodb_buffer_pool_stats — global_status 요약 대비 리스트별 분해
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_std_buffer_pool_list_detail:
+  query: |
+    SELECT
+      POOL_ID AS pool_id,
+      POOL_SIZE AS pool_size,
+      FREE_BUFFERS AS free_buffers,
+      DATABASE_PAGES AS database_pages,
+      OLD_DATABASE_PAGES AS old_database_pages,
+      MODIFIED_DATABASE_PAGES AS modified_database_pages,
+      PENDING_FLUSH_LRU AS pending_flush_lru,
+      PENDING_FLUSH_LIST AS pending_flush_list,
+      PENDING_READS AS pending_reads
+    FROM information_schema.innodb_buffer_pool_stats
+  metrics:
+    - pool_id:
+        usage: "LABEL"
+        description: "Buffer pool instance id / 버퍼풀 인스턴스 ID"
+    - pool_size:
+        usage: "GAUGE"
+        description: "Buffer pool size (pages) / 버퍼풀 크기(페이지 수)"
+    - free_buffers:
+        usage: "GAUGE"
+        description: "Free list 페이지 수 — 고갈 시 신규 페이지 할당 지연"
+    - database_pages:
+        usage: "GAUGE"
+        description: "LRU 상의 전체 데이터 페이지 수"
+    - old_database_pages:
+        usage: "GAUGE"
+        description: "LRU old sublist 페이지 수 — 축출 압박 지표"
+    - modified_database_pages:
+        usage: "GAUGE"
+        description: "Dirty(미기록) 페이지 수 — flush list 적체와 연계"
+    - pending_flush_lru:
+        usage: "GAUGE"
+        description: "LRU flush 대기 중인 페이지 수 — 버퍼 압박 신호"
+    - pending_flush_list:
+        usage: "GAUGE"
+        description: "Flush list 대기 중인 페이지 수 — 버퍼 압박 신호"
+    - pending_reads:
+        usage: "GAUGE"
+        description: "읽기 대기 중인 페이지 수"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Full Table Scan Queries by sys schema / sys 스키마 기준 풀스캔 쿼리 식별
+# sys.x$statements_with_full_table_scans: digest별 집계. SQL 원문/테이블 귀속은 온디맨드 진단.
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_std_full_table_scan_queries:
+  query: |
+    SELECT
+      s.digest AS sql_digest,
+      COALESCE(s.db, '') AS schema_name,
+      s.exec_count AS exec_count,
+      s.no_index_used_count AS no_index_used_count,
+      s.no_good_index_used_count AS no_good_index_used_count,
+      s.rows_examined_avg AS rows_examined_avg,
+      s.rows_sent_avg AS rows_sent_avg
+    FROM sys.x$statements_with_full_table_scans s
+    WHERE s.digest IS NOT NULL
+    ORDER BY s.no_index_used_count DESC
+    LIMIT 20
+  metrics:
+    - sql_digest:
+        usage: "LABEL"
+        description: "SQL digest hash; SQL text is not exported as a label"
+    - schema_name:
+        usage: "LABEL"
+        description: "대상 스키마(DB) 이름"
+    - exec_count:
+        usage: "COUNTER"
+        description: "실행 횟수"
+    - no_index_used_count:
+        usage: "COUNTER"
+        description: "인덱스 미사용 풀스캔 실행 횟수 — 쿼리 단위 특정"
+    - no_good_index_used_count:
+        usage: "COUNTER"
+        description: "적절한 인덱스 미사용(선택도 낮음) 실행 횟수"
+    - rows_examined_avg:
+        usage: "GAUGE"
+        description: "평균 스캔 행 수"
+    - rows_sent_avg:
+        usage: "GAUGE"
+        description: "평균 반환 행 수"
+
+# =============================================================================
+# 2026-10-19 PS Final Audit 추가분 — 진단 해석용 보완 쿼리 3종
+# Diagnosis-oriented additions (not raw current-state dumps), read-only, no alerts wired here.
+# =============================================================================
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Instrumentation/Consumer Health — consumer 계층 정확 반영
+# PS는 global_instrumentation → thread_instrumentation →
+#   { events_waits_current, events_stages_current, events_statements_current,
+#     events_transactions_current } → 각자의 *_history/*_history_long
+#   그리고 별도 분기로 statements_digest(global_instrumentation에만 의존)
+# 가 계층(parent→child)을 이룬다(refman-8.4 p.4758-4761, "29.4.8 Example Consumer
+# Configurations"). 자식은 부모가 NO면 "확인조차 되지 않음"이며, 부모가 YES라도
+# 자식이 NO면 그 하위 history 테이블만 비활성화된다.
+# ⚠️ 주의: "PS 끄면 값이 0" 이라는 주장은 보편적으로 성립하지 않는다 — 소비자가 꺼지면
+#   summary 테이블은 0으로 유지(갱신이 멈출 뿐 기존 값이 사라지지 않음)되거나, 테이블
+#   자체가 비어 있거나(한 번도 enable된 적 없음), 또는 이미 수집된 값이 freeze(정지된
+#   시점 값 그대로 고정)된 상태로 남을 수 있다 — 세 가지가 구분되어야 한다. 이 쿼리는
+#   "지금 이 순간 enable 여부"만 알려주며 과거 freeze/정지 시점은 알려주지 않는다.
+# ⚠️ 이 2개 쿼리는 경보(alert) 금지 — disabled 자체가 운영자의 의도적 설정(오버헤드
+#   절감)일 수 있으므로, 단독으로 "장애"로 해석해서는 안 된다. 다른 PS 기반 패널/지표의
+#   "0 또는 결측"을 해석하기 위한 선행조건(precondition) 참고용으로만 사용.
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_std_ps_consumer_hierarchy:
+  query: |
+    SELECT
+      NAME AS consumer_name,
+      CASE
+        WHEN NAME = 'global_instrumentation' THEN 'root'
+        WHEN NAME = 'thread_instrumentation' THEN 'global_instrumentation'
+        WHEN NAME = 'statements_digest' THEN 'global_instrumentation'
+        WHEN NAME IN ('events_waits_current','events_stages_current',
+                      'events_statements_current','events_transactions_current')
+          THEN 'thread_instrumentation'
+        WHEN NAME = 'events_waits_history' THEN 'events_waits_current'
+        WHEN NAME = 'events_waits_history_long' THEN 'events_waits_current'
+        WHEN NAME = 'events_stages_history' THEN 'events_stages_current'
+        WHEN NAME = 'events_stages_history_long' THEN 'events_stages_current'
+        WHEN NAME = 'events_statements_history' THEN 'events_statements_current'
+        WHEN NAME = 'events_statements_history_long' THEN 'events_statements_current'
+        WHEN NAME = 'events_transactions_history' THEN 'events_transactions_current'
+        WHEN NAME = 'events_transactions_history_long' THEN 'events_transactions_current'
+        ELSE 'other'
+      END AS parent_consumer,
+      (ENABLED = 'YES') AS is_enabled
+    FROM performance_schema.setup_consumers
+    WHERE NAME IN (
+      'global_instrumentation','thread_instrumentation','statements_digest',
+      'events_waits_current','events_waits_history','events_waits_history_long',
+      'events_stages_current','events_stages_history','events_stages_history_long',
+      'events_statements_current','events_statements_history','events_statements_history_long',
+      'events_transactions_current','events_transactions_history','events_transactions_history_long'
+    )
+  metrics:
+    - consumer_name:
+        usage: "LABEL"
+        description: "setup_consumers.NAME / PS 소비자 이름"
+    - parent_consumer:
+        usage: "LABEL"
+        description: "Governing parent consumer per refman-8.4 consumer hierarchy (p.4758-4761); 'root' has no parent / 상위 소비자(없으면 root)"
+    - is_enabled:
+        usage: "GAUGE"
+        description: "1 if this consumer is currently enabled (does not alone imply data is fresh — see freeze/empty-table caveat above) / 현재 enable 여부(1=YES), 데이터 최신성 보장 아님"
+
+mysql_std_ps_instrument_disabled_ratio:
+  query: |
+    SELECT
+      SUBSTRING_INDEX(NAME, '/', 2) AS instrument_category,
+      SUM(ENABLED = 'NO') AS disabled_count,
+      COUNT(*) AS total_count,
+      ROUND(SUM(ENABLED = 'NO') / COUNT(*), 4) AS disabled_ratio
+    FROM performance_schema.setup_instruments
+    GROUP BY SUBSTRING_INDEX(NAME, '/', 2)
+  metrics:
+    - instrument_category:
+        usage: "LABEL"
+        description: "Instrument class prefix (e.g. statement/sql, wait/synch/mutex) / 인스트루먼트 카테고리 접두사"
+    - disabled_count:
+        usage: "GAUGE"
+        description: "Count of disabled instruments in category / 비활성 인스트루먼트 수"
+    - total_count:
+        usage: "GAUGE"
+        description: "Total instrument count in category / 카테고리 내 전체 인스트루먼트 수"
+    - disabled_ratio:
+        usage: "GAUGE"
+        description: "disabled_count / total_count — diagnostic ratio, not an alert signal by itself / 비활성 비율(진단 보조 지표, 단독 경보 금지)"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Error Code Breakdown — events_errors_summary_global_by_error
+# error 인스트루먼트는 기본 활성(refman-8.4 p.4912-4913). 이 테이블은 "알려진 서버
+# 에러 코드마다 1행"이 고정 보유되는 구조이며 digest 테이블처럼 LRU 방식으로 자라지
+# 않는다. 따라서 LIMIT/WHERE로 "결과 행 수"는 제한되지만 매 스크레이프마다 전체
+# 테이블(알려진 에러 코드 전체, 수천 행 규모)을 스캔해야 WHERE SUM_ERROR_RAISED > 0
+# 필터를 적용할 수 있다 — 즉 결과는 bounded이지만 스캔 자체는 bounded가 아니다(풀 스캔).
+# ⚠️ TopN(cumulative, LIMIT 30, SUM_ERROR_RAISED DESC) 방식의 한계: 누적 발생 횟수가
+#   큰 "오래되고 흔한" 에러가 항상 상위를 차지하므로, 최근에 막 발생하기 시작한 드문
+#   에러(예: 신규 배포 직후의 특정 에러)는 누적 순위가 낮아 Top30에서 밀려 유실될 수
+#   있다. 최근성 판단이 필요하면 last_seen_unix를 같이 보고, 별도로 LAST_SEEN 기준
+#   정렬 쿼리를 추가로 고려할 것(이번 범위에는 미포함).
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_std_errors_by_code:
+  query: |
+    SELECT
+      ERROR_NUMBER AS error_number,
+      ERROR_NAME AS error_name,
+      SUM_ERROR_RAISED AS raised_count,
+      SUM_ERROR_HANDLED AS handled_count,
+      UNIX_TIMESTAMP(LAST_SEEN) AS last_seen_unixtime
+    FROM performance_schema.events_errors_summary_global_by_error
+    WHERE SUM_ERROR_RAISED > 0
+    ORDER BY SUM_ERROR_RAISED DESC
+    LIMIT 30
+  metrics:
+    - error_number:
+        usage: "LABEL"
+        description: "MySQL server error code / 서버 에러 코드"
+    - error_name:
+        usage: "LABEL"
+        description: "Symbolic error name, e.g. ER_LOCK_DEADLOCK / 에러 심볼명"
+    - raised_count:
+        usage: "COUNTER"
+        description: "Cumulative times raised since last reset — Top30 cumulative ranking, see recent-rare-error caveat above / 리셋 이후 누적 발생 횟수(Top30 누적 순위, 최근 희귀오류 유실 가능성 주석 참조)"
+    - handled_count:
+        usage: "COUNTER"
+        description: "Cumulative times handled by an SQL exception handler / SQL 예외 핸들러로 처리된 누적 횟수"
+    - last_seen_unixtime:
+        usage: "GAUGE"
+        description: "Unix time of most recent occurrence — use to judge recency independent of cumulative rank / 최근 발생 시각(Unix), 누적 순위와 별개로 최신성 판단용"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Config Drift — performance_schema.variables_info
+# ⚠️ 보안: SET_USER / SET_HOST / 변수 값(VARIABLE_VALUE) / VARIABLE_PATH(설정파일 경로,
+#   비밀 경로 노출 가능)는 레이블/값으로 절대 노출하지 않는다. VARIABLE_NAME +
+#   VARIABLE_SOURCE 만 저카디널리티 레이블로 사용하고, 나머지는 집계(count)와
+#   최근 변경 시각(max timestamp)만 노출한다. "누가 바꿨는지"는 이 메트릭의 목적이
+#   아니라 로그/오디트 테이블(FC-02 설정 revision 흐름)의 역할이다.
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_std_variable_drift_summary:
+  query: |
+    SELECT
+      VARIABLE_SOURCE AS source,
+      COUNT(*) AS variable_count,
+      UNIX_TIMESTAMP(MAX(SET_TIME)) AS last_changed_unixtime
+    FROM performance_schema.variables_info
+    WHERE VARIABLE_SOURCE = 'DYNAMIC'
+    GROUP BY VARIABLE_SOURCE
+  metrics:
+    - source:
+        usage: "LABEL"
+        description: "VARIABLE_SOURCE value (filtered to DYNAMIC = changed at runtime after startup) / 변수 소스(DYNAMIC=런타임 변경)"
+    - variable_count:
+        usage: "GAUGE"
+        description: "Count of dynamic-system variables currently differing from their startup source / 런타임에 변경된 시스템 변수 개수"
+    - last_changed_unixtime:
+        usage: "GAUGE"
+        description: "Unix time of the most recent runtime variable change (no identity/value exposed) / 가장 최근 런타임 변수 변경 시각(신원/값 비노출)"

@@ -1,0 +1,949 @@
+﻿# =============================================================================
+# AMP Alert Rules — 전체 (인프라 + DB 성능 + DynamoDB)
+# =============================================================================
+#
+# 기존 Exporter health alert + 모든 DB 엔진별 성능 알림 포함.
+# 멀티 어카운트 라벨(account_id, region) 포함.
+#
+# 적용 방법:
+#   aws amp create-rule-groups-namespace \
+#     --workspace-id $AMP_WORKSPACE_ID \
+#     --name "db-monitoring-alerts" \
+#     --data fileb://amp-alert-rules-complete.yaml
+# =============================================================================
+
+groups:
+  # ═══════════════════════════════════════════════════════════════════
+  # 인프라 / Exporter 상태 알람
+  # ═══════════════════════════════════════════════════════════════════
+  - name: exporter_infrastructure
+    rules:
+      # Exporter Pod 1분 이상 다운
+      - alert: ExporterDown
+        expr: db:exporter_available == 0
+        for: 1m
+        labels:
+          severity: warning
+          category: infrastructure
+        annotations:
+          summary: "DB Exporter 다운: {{ $labels.db_instance }}"
+          description: "{{ $labels.exporter_type }} exporter가 1분 이상 메트릭을 수집하지 못하고 있습니다. (계정: {{ $labels.account_id }}, 리전: {{ $labels.region }})"
+          runbook_url: "https://wiki.internal/runbook/exporter-down"
+          current_value: "{{ $value }}"
+          threshold: "1 (up)"
+
+      # 동일 DB의 모든 Exporter Replica 다운 (HA 실패) — 올바른 식: db_instance 그룹 단위
+      # 설계: 동일 db_instance 의 '모든' 복제본(up 시계열)이 0일 때만 발화 → 진짜 '전체 복제본 다운'.
+      #   max by (db_instance) (up{...}) == 0 은 그 db_instance 의 up 최댓값이 0 (= 전부 다운)일 때만 1.
+      #   복제본 1개만 죽으면 다른 복제본 up=1 이 max 를 1로 유지 → 미발화(정상). ExporterScrapeFailing 이 담당.
+      # ✅ db_instance 라벨이 '실제로 공급되는' 사이드카 job 기준으로 활성화(2026-10-14 db_instance 라벨 공급 반영).
+      #    사이드카는 엔진당 1 Pod 이라 '복제본 그룹'이 1개지만, 식은 복제본 N개로 확장해도 올바르게 동작.
+      - alert: AllReplicasDown
+        expr: |
+          # HA: 계정/리전을 묶지 않아 서로 다른 계정의 동일 db_instance 가 합쳐질 수 있었고,
+          #   up==1 이지만 샘플가 오래된(hung) replica 도 1 로 취급됐다. bool 곱으로
+          #   live 마커를 유지해 「target 소실(시리즈 없음)」 와 「전부 다운(0)」 을 구분한다.
+          max by (account_id, region, db_instance) (
+            (up{job=~"mysql-sqlexporter|mssql-sqlexporter"} == bool 1)
+            * ((time() - timestamp(up{job=~"mysql-sqlexporter|mssql-sqlexporter"})) <= bool 90)
+          ) == 0
+        for: 30s
+        labels:
+          severity: critical
+          category: infrastructure
+        annotations:
+          summary: "🚨 모든 Exporter Replica 다운: {{ $labels.db_instance }}"
+          description: "{{ $labels.db_instance }} 의 모든 Exporter Pod 이 다운 — 메트릭 수집 완전 중단."
+          runbook_url: "https://wiki.internal/runbook/all-replicas-down"
+      # ⚠️ Helm 기반 exporter(mysql/postgres/redis 기본 + YACE)는 아직 db_instance 라벨 relabel 미공급 →
+      #    라이브에서 각 job 에 db_instance 를 relabel 로 추가한 뒤, 위 job 정규식에 포함시켜 확장할 것:
+      #    expr: max by (db_instance) (up{job=~"mysql-sqlexporter|mssql-sqlexporter|<postgres-job>|<redis-job>"}) == 0
+
+      # 5분 이상 메트릭 수집 없음
+      # R7-LIVE-08 / 라이브리뷰: scrape 실패(up==0)와 target 완전 소실(absent_over_time)로 분리.
+      #   ⚠️ 선조치 필요(라이브): job 라벨은 실제 Prometheus scrape job 에 맞춰 확정할 것.
+      #   WORKSHOP 은 prometheus-community 차트 기본 job(kubernetes-service-endpoints/kubernetes-pods)과
+      #   사이드카 job(mysql-sqlexporter/mssql-sqlexporter)을 사용. 과거의 db-exporters-auto-discovery job 은
+      #   비활성 ADOT 설정의 잔재라 존재하지 않음 → 아래는 job 무관 up 으로 두어 정상 상태 오판(과발화)을 피함.
+      #   라이브에서 up 의 실제 job/라벨 확인 후, 기대 대상 목록(엔진별) 기반으로 selector 를 확정.
+      - alert: ExporterScrapeFailing
+        expr: up == 0
+        for: 5m
+        labels:
+          severity: critical
+          category: infrastructure
+        annotations:
+          summary: "수집 실패 (job={{ $labels.job }}, instance={{ $labels.instance }})"
+          description: "up==0 — exporter/대상 scrape 실패. 라이브에서 엔진별 job selector 확정 필요."
+          runbook_url: "https://wiki.internal/runbook/metric-gap"
+      # Exporter target 완전 소실 (SD에서 사라져 up 시계열 자체가 없음) — 실제 존재하는 사이드카 job 기준 활성화.
+      #   absent_over_time(up{job="X"}[15m]) 는 15분간 그 job 의 up 샘플이 '전혀 없을' 때만 1 → target 소실 감지.
+      #   ⚠️ 발화 타이밍: [15m] + for:10m → 기존 시계열 소실 후 약 25분 + 평가주기 뒤 발화(15분 아님).
+      - alert: ExporterTargetMissingMySQL
+        expr: absent_over_time(up{job="mysql-sqlexporter"}[15m])
+        for: 10m
+        labels:
+          severity: critical
+          category: infrastructure
+        annotations:
+          summary: "Exporter target 소실 (mysql-sqlexporter)"
+          description: "15분간 mysql-sqlexporter job 의 up 샘플이 전혀 없음 — SD/디스커버리/삭제 확인."
+          runbook_url: "https://wiki.internal/runbook/metric-gap"
+      - alert: ExporterTargetMissingMSSQL
+        expr: absent_over_time(up{job="mssql-sqlexporter"}[15m])
+        for: 10m
+        labels:
+          severity: critical
+          category: infrastructure
+        annotations:
+          summary: "Exporter target 소실 (mssql-sqlexporter)"
+          description: "15분간 mssql-sqlexporter job 의 up 샘플이 전혀 없음 — SD/디스커버리/삭제 확인."
+          runbook_url: "https://wiki.internal/runbook/metric-gap"
+      # ⚠️ 다른 엔진(postgres/redis 기본 exporter, YACE)은 라이브에서 실제 scrape job 확정 후 동일 패턴으로 추가:
+      #    - alert: ExporterTargetMissing<Engine>
+      #      expr: absent_over_time(up{job="<실제-scrape-job>"}[15m])
+
+      # Prometheus Server 다운 (WS는 ADOT 아닌 prometheus-community/prometheus 사용)
+      - alert: PrometheusServerDown
+        expr: up{job="prometheus"} == 0
+        for: 30s
+        labels:
+          severity: critical
+          category: infrastructure
+        annotations:
+          summary: "🚨 Prometheus Server 다운"
+          description: "Prometheus Server가 30초 이상 응답하지 않습니다. 전체 메트릭 전달이 중단될 수 있습니다."
+          runbook_url: "https://wiki.internal/runbook/prometheus-server-down"
+
+  # ═══════════════════════════════════════════════════════════════════
+  # MySQL 성능 알람
+  # ═══════════════════════════════════════════════════════════════════
+  - name: mysql_performance
+    rules:
+      # 연결 수 임계값 초과
+      - alert: MySQLConnectionsHigh
+        expr: db:mysql_threads_connected > 100
+        for: 5m
+        labels:
+          severity: warning
+          category: mysql
+          db_engine: mysql
+        annotations:
+          summary: "MySQL 연결 수 높음: {{ $labels.db_instance }}"
+          description: "현재 {{ $value }}개 연결. 임계값: 100"
+          current_value: "{{ $value }}"
+          threshold: "100"
+          runbook_url: "https://wiki.internal/runbook/mysql-connections-high"
+
+      # 슬로우 쿼리 급증
+      - alert: MySQLSlowQueriesSpike
+        expr: db:mysql_slow_queries_rate > 5
+        for: 3m
+        labels:
+          severity: warning
+          category: mysql
+          db_engine: mysql
+        annotations:
+          summary: "MySQL 슬로우 쿼리 급증: {{ $labels.db_instance }}"
+          description: "초당 {{ $value }}개의 슬로우 쿼리가 발생하고 있습니다."
+          current_value: "{{ $value }}/s"
+          threshold: "5/s"
+
+      # Replication Lag
+      - alert: MySQLReplicationLag
+        expr: db:mysql_replication_lag > 30
+        for: 2m
+        labels:
+          severity: critical
+          category: mysql
+          db_engine: mysql
+        annotations:
+          summary: "🚨 MySQL 복제 지연: {{ $labels.db_instance }}"
+          description: "복제 지연이 {{ $value }}초입니다. 30초 임계값을 초과했습니다."
+          current_value: "{{ $value }}초"
+          threshold: "30초"
+          runbook_url: "https://wiki.internal/runbook/mysql-replication-lag"
+
+      # Buffer Pool Hit Ratio 저하
+      - alert: MySQLBufferPoolHitLow
+        expr: db:mysql_buffer_pool_hit_ratio < 0.95
+        for: 10m
+        labels:
+          severity: warning
+          category: mysql
+          db_engine: mysql
+        annotations:
+          summary: "MySQL 버퍼풀 적중률 저하: {{ $labels.db_instance }}"
+          description: "버퍼풀 적중률이 {{ $value | humanizePercentage }}입니다. 95% 미만으로 디스크 I/O가 증가하고 있습니다."
+          current_value: "{{ $value | humanizePercentage }}"
+          threshold: "95%"
+
+      # Threads Running 높음
+      - alert: MySQLThreadsRunningHigh
+        expr: db:mysql_threads_running > 50
+        for: 3m
+        labels:
+          severity: critical
+          category: mysql
+          db_engine: mysql
+        annotations:
+          summary: "🚨 MySQL 활성 스레드 높음: {{ $labels.db_instance }}"
+          description: "현재 {{ $value }}개 스레드가 실행 중입니다. DB 부하가 매우 높습니다."
+          current_value: "{{ $value }}"
+          threshold: "50"
+
+      # [GAP-EXPANSION 2026-10-14] 메타데이터 락 대기 적체 (DDL/FLUSH TABLES)
+      - alert: MySQLMetadataLockPending
+        expr: |
+          # HA: alert-only raw leaf(canonical 없음) → query-time liveness/freshness gate 후
+          #   replica 식별 라벨만 제거해 dedup 한다. metric 자체 라벨은 모두 보존한다.
+          max without(pod, node, container, endpoint, pod_template_hash) (
+            mysql_rt_metadata_lock_pending_max_pending_seconds
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+            and ((time() - timestamp(mysql_rt_metadata_lock_pending_max_pending_seconds)) <= 90)
+          ) > 30
+        for: 1m
+        labels:
+          severity: critical
+          category: mysql
+          db_engine: mysql
+        annotations:
+          summary: "🚨 MySQL 메타데이터 락 대기 적체: {{ $labels.db_instance }}"
+          description: "DDL/FLUSH TABLES 등으로 메타데이터 락(MDL) 대기가 {{ $value }}초 지속되고 있습니다."
+          current_value: "{{ $value }}초"
+          threshold: "30초"
+          runbook_url: "https://wiki.internal/runbook/mysql-metadata-lock-pending"
+
+      # [GAP-EXPANSION 2026-10-14] 락 대기 체인 (블로커가 스스로도 대기 중)
+      - alert: MySQLLockWaitChainDetected
+        expr: |
+          # HA: alert-only raw leaf(canonical 없음) → query-time liveness/freshness gate 후
+          #   replica 식별 라벨만 제거해 dedup 한다. metric 자체 라벨은 모두 보존한다.
+          max without(pod, node, container, endpoint, pod_template_hash) (
+            mysql_rt_lock_wait_edges_chained_blockers
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+            and ((time() - timestamp(mysql_rt_lock_wait_edges_chained_blockers)) <= 90)
+          ) > 0
+        for: 1m
+        labels:
+          severity: warning
+          category: mysql
+          db_engine: mysql
+        annotations:
+          summary: "MySQL 락 대기 체인 감지: {{ $labels.db_instance }}"
+          description: "스스로도 대기 중인 블로커가 {{ $value }}개 있습니다 (체인 깊이 2 이상 신호)."
+          current_value: "{{ $value }}"
+          threshold: "0"
+          runbook_url: "https://wiki.internal/runbook/mysql-lock-wait-chain"
+
+  # ═══════════════════════════════════════════════════════════════════
+  # PostgreSQL 성능 알람
+  # ═══════════════════════════════════════════════════════════════════
+  - name: postgresql_performance
+    rules:
+      # 연결 수 높음
+      - alert: PGConnectionsHigh
+        expr: db:pg_total_connections > 100
+        for: 5m
+        labels:
+          severity: warning
+          category: postgresql
+          db_engine: postgresql
+        annotations:
+          summary: "PostgreSQL 연결 수 높음: {{ $labels.db_instance }}"
+          description: "현재 {{ $value }}개 연결. max_connections에 근접할 수 있습니다."
+          current_value: "{{ $value }}"
+          threshold: "100"
+
+      # Dead Tuples 누적
+      - alert: PGDeadTuplesHigh
+        expr: db:pg_dead_tuples > 100000
+        for: 15m
+        labels:
+          severity: warning
+          category: postgresql
+          db_engine: postgresql
+        annotations:
+          summary: "PostgreSQL Dead Tuples 누적: {{ $labels.db_instance }}"
+          description: "Dead tuples가 {{ $value }}개로 누적되었습니다. VACUUM이 필요할 수 있습니다."
+          current_value: "{{ $value }}"
+          threshold: "100000"
+          runbook_url: "https://wiki.internal/runbook/pg-vacuum"
+
+      # Replication Lag
+      - alert: PGReplicationLag
+        expr: db:pg_replication_lag_seconds > 30
+        for: 2m
+        labels:
+          severity: critical
+          category: postgresql
+          db_engine: postgresql
+        annotations:
+          summary: "🚨 PostgreSQL 복제 지연: {{ $labels.db_instance }}"
+          description: "복제 지연이 {{ $value | humanizeDuration }}입니다. 30초를 초과했습니다."
+          current_value: "{{ $value | humanizeDuration }}"
+          threshold: "30s"
+
+      # 캐시 적중률 저하
+      - alert: PGCacheHitLow
+        expr: db:pg_cache_hit_ratio < 0.95
+        for: 10m
+        labels:
+          severity: warning
+          category: postgresql
+          db_engine: postgresql
+        annotations:
+          summary: "PostgreSQL 캐시 적중률 저하: {{ $labels.db_instance }}"
+          description: "캐시 적중률이 {{ $value | humanizePercentage }}입니다. shared_buffers 증가를 고려하세요."
+          current_value: "{{ $value | humanizePercentage }}"
+          threshold: "95%"
+
+      # Long Running Query (10분 이상)
+      - alert: PGLongRunningQuery
+        expr: db:pg_longest_query_seconds > 600
+        for: 0m
+        labels:
+          severity: warning
+          category: postgresql
+          db_engine: postgresql
+        annotations:
+          summary: "PostgreSQL 장시간 쿼리: {{ $labels.db_instance }}"
+          description: "10분 이상 실행 중인 쿼리가 있습니다. 잠금/블로킹을 확인하세요."
+
+      # [GAP-EXPANSION 2026-10-14] autovacuum 워커 포화 (대기열 적체)
+      - alert: PGAutovacuumWorkerSaturated
+        expr: |
+          # HA: alert-only raw leaf(canonical 없음) → query-time liveness/freshness gate 후
+          #   replica 식별 라벨만 제거해 dedup 한다. metric 자체 라벨은 모두 보존한다.
+          max without(pod, node, container, endpoint, pod_template_hash) (
+            pg_std_autovacuum_worker_queue_worker_saturation_ratio
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+            and ((time() - timestamp(pg_std_autovacuum_worker_queue_worker_saturation_ratio)) <= 90)
+          ) >= 1
+        for: 10m
+        labels:
+          severity: warning
+          category: postgresql
+          db_engine: postgresql
+        annotations:
+          summary: "PostgreSQL autovacuum 워커 포화: {{ $labels.db_instance }}"
+          description: "autovacuum 워커가 10분 이상 전부 가동 중입니다 (포화도 {{ $value }}). 대기열 적체로 dead tuple 처리가 지연될 수 있습니다."
+          current_value: "{{ $value }}"
+          threshold: "1"
+          runbook_url: "https://wiki.internal/runbook/pg-autovacuum-saturation"
+
+      # [GAP-EXPANSION 2026-10-14] TOAST dead tuple 비율 높음 (일반 autovacuum 임계값이 비효율적인 영역)
+      - alert: PGToastDeadTupleRatioHigh
+        expr: |
+          # HA: alert-only raw leaf(canonical 없음) → query-time liveness/freshness gate 후
+          #   replica 식별 라벨만 제거해 dedup 한다. metric 자체 라벨은 모두 보존한다.
+          max without(pod, node, container, endpoint, pod_template_hash) (
+            pg_std_toast_dead_tuples_toast_dead_pct_max
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+            and ((time() - timestamp(pg_std_toast_dead_tuples_toast_dead_pct_max)) <= 90)
+          ) > 30
+        for: 15m
+        labels:
+          severity: warning
+          category: postgresql
+          db_engine: postgresql
+        annotations:
+          summary: "PostgreSQL TOAST bloat 위험: {{ $labels.db_instance }}"
+          description: "TOAST 테이블 dead tuple 비율이 {{ $value | humanizePercentage }}입니다. 일반 autovacuum 설정으로는 TOAST가 충분히 청소되지 않을 수 있습니다."
+          current_value: "{{ $value | humanizePercentage }}"
+          threshold: "30%"
+          runbook_url: "https://wiki.internal/runbook/pg-toast-bloat"
+
+  # ═══════════════════════════════════════════════════════════════════
+  # MSSQL 성능 알람
+  # ═══════════════════════════════════════════════════════════════════
+  - name: mssql_performance
+    rules:
+      # 연결 수 높음
+      - alert: MSSQLConnectionsHigh
+        expr: db:mssql_connections > 200
+        for: 5m
+        labels:
+          severity: warning
+          category: mssql
+          db_engine: sqlserver
+        annotations:
+          summary: "SQL Server 연결 수 높음: {{ $labels.db_instance }}"
+          description: "현재 {{ $value }}개 연결."
+          current_value: "{{ $value }}"
+          threshold: "200"
+
+      # Batch Requests 급증
+      - alert: MSSQLBatchRequestsSpike
+        expr: db:mssql_batch_requests_rate > 5000
+        for: 5m
+        labels:
+          severity: warning
+          category: mssql
+          db_engine: sqlserver
+        annotations:
+          summary: "SQL Server Batch Requests 급증: {{ $labels.db_instance }}"
+          description: "초당 {{ $value }}개 배치 요청. 부하가 높습니다."
+          current_value: "{{ $value }}/s"
+          threshold: "5000/s"
+
+      # Page Life Expectancy 저하
+      - alert: MSSQLPageLifeExpectancyLow
+        expr: db:mssql_page_life_expectancy < 300
+        for: 5m
+        labels:
+          severity: critical
+          category: mssql
+          db_engine: sqlserver
+        annotations:
+          summary: "🚨 SQL Server PLE 저하: {{ $labels.db_instance }}"
+          description: "Page Life Expectancy가 {{ $value }}초입니다. 메모리 부족으로 버퍼 캐시가 플러시되고 있습니다."
+          current_value: "{{ $value }}초"
+          threshold: "300초"
+          runbook_url: "https://wiki.internal/runbook/mssql-ple-low"
+
+      # Buffer Cache Hit Ratio 저하
+      - alert: MSSQLBufferCacheHitLow
+        expr: db:mssql_buffer_cache_hit_ratio < 0.95
+        for: 10m
+        labels:
+          severity: warning
+          category: mssql
+          db_engine: sqlserver
+        annotations:
+          summary: "SQL Server 버퍼 캐시 적중률 저하: {{ $labels.db_instance }}"
+          description: "버퍼 캐시 적중률이 {{ $value | humanizePercentage }}입니다."
+          current_value: "{{ $value | humanizePercentage }}"
+          threshold: "95%"
+
+      # [GAP-EXPANSION 2026-10-14] 다단 블로킹 체인 (루트 블로커가 다수 세션을 연쇄 차단)
+      - alert: MSSQLBlockingChainDeep
+        expr: |
+          # HA: alert-only raw leaf(canonical 없음) → query-time liveness/freshness gate 후
+          #   replica 식별 라벨만 제거해 dedup 한다. metric 자체 라벨은 모두 보존한다.
+          max without(pod, node, container, endpoint, pod_template_hash) (
+            sqlserver_rt_blocking_chain_max_chain_depth
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+            and ((time() - timestamp(sqlserver_rt_blocking_chain_max_chain_depth)) <= 90)
+          ) > 3
+        for: 1m
+        labels:
+          severity: critical
+          category: mssql
+          db_engine: sqlserver
+        annotations:
+          summary: "🚨 SQL Server 다단 블로킹 체인: {{ $labels.db_instance }}"
+          description: "블로킹 체인 깊이가 {{ $value }}입니다. 루트 블로커 세션 확인이 필요합니다."
+          current_value: "{{ $value }}"
+          threshold: "3"
+          runbook_url: "https://wiki.internal/runbook/mssql-blocking-chain"
+
+      # [GAP-EXPANSION 2026-10-14] tempdb PAGELATCH 경합
+      - alert: MSSQLTempdbPagelatchContention
+        expr: |
+          # HA: alert-only raw leaf(canonical 없음) → query-time liveness/freshness gate 후
+          #   replica 식별 라벨만 제거해 dedup 한다. metric 자체 라벨은 모두 보존한다.
+          max without(pod, node, container, endpoint, pod_template_hash) (
+            sqlserver_rt_tempdb_contention_pagelatch_waiting_tasks
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+            and ((time() - timestamp(sqlserver_rt_tempdb_contention_pagelatch_waiting_tasks)) <= 90)
+          ) > 0
+        for: 2m
+        labels:
+          severity: warning
+          category: mssql
+          db_engine: sqlserver
+        annotations:
+          summary: "SQL Server tempdb PAGELATCH 경합: {{ $labels.db_instance }}"
+          description: "tempdb PAGELATCH 대기 태스크가 {{ $value }}개 있습니다 (2분 이상 지속). tempdb 파일 구성/할당 경합을 확인하세요."
+          current_value: "{{ $value }}"
+          threshold: "0"
+          runbook_url: "https://wiki.internal/runbook/mssql-tempdb-contention"
+
+  # ═══════════════════════════════════════════════════════════════════
+  # Oracle 성능 알람 (GAP-EXPANSION 2026-10-14: 기존 알람 그룹 없음, 신규)
+  # ═══════════════════════════════════════════════════════════════════
+  - name: oracle_performance
+    rules:
+      # 다단 블로킹 체인 (V$SESSION CONNECT BY NOCYCLE 전개, Diagnostics Pack 불필요)
+      - alert: OracleBlockingChainDeep
+        expr: |
+          # HA: alert-only raw leaf(canonical 없음) → query-time liveness/freshness gate 후
+          #   replica 식별 라벨만 제거해 dedup 한다. metric 자체 라벨은 모두 보존한다.
+          max without(pod, node, container, endpoint, pod_template_hash) (
+            oracledb_sup_blocking_chain_max_chain_depth
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+            and ((time() - timestamp(oracledb_sup_blocking_chain_max_chain_depth)) <= 90)
+          ) > 3
+        for: 1m
+        labels:
+          severity: critical
+          category: oracle
+          db_engine: oracle
+        annotations:
+          summary: "🚨 Oracle 다단 블로킹 체인: {{ $labels.db_instance }}"
+          description: "블로킹 체인 깊이가 {{ $value }}입니다. 루트 블로커 세션 확인이 필요합니다."
+          current_value: "{{ $value }}"
+          threshold: "3"
+          runbook_url: "https://wiki.internal/runbook/oracle-blocking-chain"
+
+      # UNDO 보유시간 부족 (ORA-01555 위험, V$UNDOSTAT)
+      - alert: OracleUndoRetentionRisk
+        expr: |
+          # HA: alert-only raw leaf(canonical 없음) → query-time gate 후 dedup.
+          #   살아있는 replica 중 여유가 가장 적은 값이 위험 신호라 min 으로 dedup 한다.
+          min without(pod, node, container, endpoint, pod_template_hash) (
+            oracledb_sup_undo_risk_retention_margin_seconds
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+            and ((time() - timestamp(oracledb_sup_undo_risk_retention_margin_seconds)) <= 90)
+          ) < 0
+        for: 1m
+        labels:
+          severity: critical
+          category: oracle
+          db_engine: oracle
+        annotations:
+          summary: "🚨 Oracle UNDO 보유시간 부족 (ORA-01555 위험): {{ $labels.db_instance }}"
+          description: "조정된 UNDO 보유시간이 버킷 내 최장 쿼리보다 {{ $value }}초 짧습니다 (음수 = 위험). 장기 쿼리에서 snapshot too old 발생 가능성이 있습니다."
+          current_value: "{{ $value }}초"
+          threshold: "0초"
+          runbook_url: "https://wiki.internal/runbook/oracle-undo-retention-risk"
+
+  # ═══════════════════════════════════════════════════════════════════
+  # Redis / Valkey 성능 알람
+  # ═══════════════════════════════════════════════════════════════════
+  - name: redis_performance
+    rules:
+      # 메모리 사용률 높음
+      - alert: RedisMemoryHigh
+        expr: |
+          db:redis_memory_used_bytes / 
+          db:redis_memory_max_bytes > 0.8
+        for: 5m
+        labels:
+          severity: warning
+          category: redis
+          db_engine: redis
+        annotations:
+          summary: "Redis 메모리 사용률 높음: {{ $labels.db_instance }}"
+          description: "메모리 사용률이 80%를 초과했습니다. Eviction이 시작될 수 있습니다."
+          current_value: "{{ $value | humanizePercentage }}"
+          threshold: "80%"
+
+      # Evicted Keys 급증
+      - alert: RedisEvictedKeysSpike
+        expr: db:redis_evicted_keys_rate > 100
+        for: 3m
+        labels:
+          severity: critical
+          category: redis
+          db_engine: redis
+        annotations:
+          summary: "🚨 Redis Eviction 발생: {{ $labels.db_instance }}"
+          description: "초당 {{ $value }}개 키가 eviction되고 있습니다. 메모리를 증설하거나 TTL을 조정하세요."
+          current_value: "{{ $value }}/s"
+          threshold: "100/s"
+          runbook_url: "https://wiki.internal/runbook/redis-eviction"
+
+      # 적중률 저하
+      - alert: RedisHitRatioLow
+        expr: db:redis_hit_ratio < 0.9
+        for: 10m
+        labels:
+          severity: warning
+          category: redis
+          db_engine: redis
+        annotations:
+          summary: "Redis 적중률 저하: {{ $labels.db_instance }}"
+          description: "캐시 적중률이 {{ $value | humanizePercentage }}입니다. 캐시 전략을 검토하세요."
+          current_value: "{{ $value | humanizePercentage }}"
+          threshold: "90%"
+
+      # Connected Clients 높음
+      - alert: RedisConnectionsHigh
+        expr: db:redis_connected_clients > 5000
+        for: 5m
+        labels:
+          severity: warning
+          category: redis
+          db_engine: redis
+        annotations:
+          summary: "Redis 연결 수 높음: {{ $labels.db_instance }}"
+          description: "현재 {{ $value }}개 클라이언트 연결."
+          current_value: "{{ $value }}"
+          threshold: "5000"
+
+      # [GAP-EXPANSION 2026-10-14] 블로킹 키 다수 (BLPOP/BRPOP 등 대기 적체)
+      - alert: RedisBlockingKeysHigh
+        expr: |
+          # HA: alert-only raw leaf(canonical 없음) → query-time liveness/freshness gate 후
+          #   replica 식별 라벨만 제거해 dedup 한다. metric 자체 라벨은 모두 보존한다.
+          max without(pod, node, container, endpoint, pod_template_hash) (
+            redis_script_values{key="blocking_keys_total"}
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+            and ((time() - timestamp(redis_script_values{key="blocking_keys_total"})) <= 90)
+          ) > 50
+        for: 3m
+        labels:
+          severity: warning
+          category: redis
+          db_engine: redis
+        annotations:
+          summary: "Redis 블로킹 키 다수: {{ $labels.db_instance }}"
+          description: "BLPOP/BRPOP 등으로 블로킹 중인 키가 {{ $value }}개입니다. 컨슈머 처리 지연을 확인하세요."
+          current_value: "{{ $value }}"
+          threshold: "50"
+          runbook_url: "https://wiki.internal/runbook/redis-blocking-keys"
+
+      # [GAP-EXPANSION 2026-10-14] 클라이언트 축출 (maxmemory-clients 한도, 키 eviction과 다른 신호)
+      - alert: RedisEvictedClientsSpike
+        expr: |
+          # HA: counter 는 replica 별 rate() 선계산 후 gate → dedup (rate-before-dedup).
+          max without(pod, node, container, endpoint, pod_template_hash) (
+            rate(redis_script_values{key="evicted_clients_total"}[5m])
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+            and ((time() - timestamp(redis_script_values{key="evicted_clients_total"})) <= 90)
+          ) > 0
+        for: 3m
+        labels:
+          severity: critical
+          category: redis
+          db_engine: redis
+        annotations:
+          summary: "🚨 Redis 클라이언트 축출 발생: {{ $labels.db_instance }}"
+          description: "maxmemory-clients 한도로 클라이언트 연결이 끊기고 있습니다. memory_pressure(키 eviction)와는 별개 신호입니다."
+          current_value: "{{ $value }}"
+          threshold: "0"
+          runbook_url: "https://wiki.internal/runbook/redis-client-eviction"
+
+  # ═══════════════════════════════════════════════════════════════════
+  # DynamoDB 성능 알람
+  # ═══════════════════════════════════════════════════════════════════
+  - name: dynamodb_performance
+    rules:
+      # 스로틀 이벤트 발생
+      - alert: DynamoDBThrottleEvents
+        expr: |
+          db:dynamodb_throttled_requests:by_table > 0
+        for: 2m
+        labels:
+          severity: warning
+          category: dynamodb
+          db_engine: dynamodb
+        annotations:
+          summary: "DynamoDB 스로틀 발생: {{ $labels.dimension_TableName }}"
+          description: "초당 {{ $value }}건의 스로틀이 발생하고 있습니다. 용량 모드를 검토하세요."
+          current_value: "{{ $value }}/s"
+          threshold: "0/s"
+          runbook_url: "https://wiki.internal/runbook/dynamodb-throttle"
+
+      # 지연시간 높음 (P99 > 100ms)
+      - alert: DynamoDBLatencyHigh
+        expr: db:dynamodb_latency_p99:by_table > 100
+        for: 5m
+        labels:
+          severity: warning
+          category: dynamodb
+          db_engine: dynamodb
+        annotations:
+          summary: "DynamoDB 지연시간 높음: {{ $labels.dimension_TableName }}"
+          description: "P99 지연시간이 {{ $value }}ms입니다."
+          current_value: "{{ $value }}ms"
+          threshold: "100ms"
+
+      # 시스템 에러 발생
+      - alert: DynamoDBSystemErrors
+        expr: db:dynamodb_system_error_rate:by_table > 0
+        for: 1m
+        labels:
+          severity: critical
+          category: dynamodb
+          db_engine: dynamodb
+        annotations:
+          summary: "🚨 DynamoDB 시스템 에러: {{ $labels.dimension_TableName }}"
+          description: "DynamoDB 서비스 측 에러가 발생하고 있습니다. AWS 상태를 확인하세요."
+          current_value: "{{ $value }}/s"
+          threshold: "0/s"
+
+      # 용량 사용률 높음
+      - alert: DynamoDBCapacityUtilizationHigh
+        expr: |
+          db:dynamodb_rcu_utilization:by_table > 80
+          or
+          db:dynamodb_wcu_utilization:by_table > 80
+        for: 10m
+        labels:
+          severity: warning
+          category: dynamodb
+          db_engine: dynamodb
+        annotations:
+          summary: "DynamoDB 용량 사용률 높음: {{ $labels.dimension_TableName }}"
+          description: "프로비저닝된 용량의 80% 이상을 사용하고 있습니다. 스케일업을 고려하세요."
+          current_value: "{{ $value | humanizePercentage }}"
+          threshold: "80%"
+
+  - name: cloudwatch_alerts
+    rules:
+      # ─ RDS 메모리 부족 ─────────────────────────────────────────────
+      - alert: RDSLowFreeableMemory
+        expr: |
+          rds:freeable_memory_bytes:min < 268435456
+        for: 10m
+        labels:
+          severity: warning
+          service: rds
+          team: dba
+        annotations:
+          summary: "RDS 가용 메모리 부족 (<256MB) — {{ $labels.dimension_DBInstanceIdentifier }}"
+          description: |
+            RDS 인스턴스 {{ $labels.dimension_DBInstanceIdentifier }}의 FreeableMemory 가
+            {{ $value | humanize1024 }}B 입니다. 메모리 압박 상태로 스왑/성능 저하 위험.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"
+
+      # ─ RDS 스토리지 부족 ───────────────────────────────────────────
+      - alert: RDSLowFreeStorage
+        expr: |
+          rds:free_storage_bytes:min < 5368709120
+        for: 10m
+        labels:
+          severity: critical
+          service: rds
+          team: dba
+        annotations:
+          summary: "RDS 여유 스토리지 부족 (<5GB) — {{ $labels.dimension_DBInstanceIdentifier }}"
+          description: |
+            RDS 인스턴스 {{ $labels.dimension_DBInstanceIdentifier }}의 FreeStorageSpace 가
+            {{ $value | humanize1024 }}B 입니다. 스토리지 소진 시 쓰기 중단 위험 — 즉시 확장 필요.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"
+
+      # ─ RDS 읽기 지연 과다 ──────────────────────────────────────────
+      - alert: RDSHighReadLatency
+        expr: |
+          rds:read_latency_seconds:max > 0.05
+        for: 10m
+        labels:
+          severity: warning
+          service: rds
+          team: dba
+        annotations:
+          summary: "RDS 읽기 지연 과다 (>50ms) — {{ $labels.dimension_DBInstanceIdentifier }}"
+          description: |
+            RDS 인스턴스 {{ $labels.dimension_DBInstanceIdentifier }}의 ReadLatency 가
+            {{ $value | printf "%.4f" }}s 입니다. EBS I/O 병목 또는 쿼리 비효율 가능.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"
+
+      # ─ RDS 복제 지연 (읽기 복제본) ─────────────────────────────────
+      - alert: RDSHighReplicaLag
+        expr: |
+          rds:replica_lag_seconds:max > 30
+        for: 5m
+        labels:
+          severity: warning
+          service: rds
+          team: dba
+        annotations:
+          summary: "RDS 복제 지연 (>30s) — {{ $labels.dimension_DBInstanceIdentifier }}"
+          description: |
+            RDS 읽기 복제본 {{ $labels.dimension_DBInstanceIdentifier }}의 ReplicaLag 가
+            {{ $value | printf "%.0f" }}s 입니다. 복제 지연 원인 확인 필요.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"
+
+      # ─ RDS 버스트 크레딧 소진 (gp2) ────────────────────────────────
+      - alert: RDSLowBurstBalance
+        expr: |
+          rds:burst_balance_percent:min < 20
+        for: 10m
+        labels:
+          severity: warning
+          service: rds
+          team: dba
+        annotations:
+          summary: "RDS EBS 버스트 크레딧 부족 (<20%) — {{ $labels.dimension_DBInstanceIdentifier }}"
+          description: |
+            RDS 인스턴스 {{ $labels.dimension_DBInstanceIdentifier }}의 BurstBalance 가
+            {{ $value | printf "%.0f" }}% 입니다. gp2 버스트 소진 시 IOPS 급락 위험.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"
+
+      # ─ ElastiCache CPU 과다 ────────────────────────────────────────
+      - alert: ElastiCacheHighEngineCPU
+        expr: |
+          elasticache:engine_cpu_utilization_percent:max > 90
+        for: 5m
+        labels:
+          severity: warning
+          service: elasticache
+          team: dba
+        annotations:
+          summary: "ElastiCache 엔진 CPU 과다 (>90%) — {{ $labels.dimension_CacheClusterId }}"
+          description: |
+            ElastiCache 노드 {{ $labels.dimension_CacheClusterId }}의 EngineCPUUtilization 가
+            {{ $value | printf "%.1f" }}% 입니다. 단일 스레드 엔진 포화 — 샤딩/스케일업 검토.
+          runbook_url: "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/BestPractices.html"
+
+      # ─ ElastiCache 메모리 부족 ─────────────────────────────────────
+      - alert: ElastiCacheLowFreeableMemory
+        expr: |
+          elasticache:freeable_memory_bytes:min < 104857600
+        for: 10m
+        labels:
+          severity: warning
+          service: elasticache
+          team: dba
+        annotations:
+          summary: "ElastiCache 가용 메모리 부족 (<100MB) — {{ $labels.dimension_CacheClusterId }}"
+          description: |
+            ElastiCache 노드 {{ $labels.dimension_CacheClusterId }}의 FreeableMemory 가
+            {{ $value | humanize1024 }}B 입니다. eviction/OOM 위험 — maxmemory 정책 확인.
+          runbook_url: "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/BestPractices.html"
+
+      # ─ ElastiCache 복제 지연 ───────────────────────────────────────
+      - alert: ElastiCacheHighReplicationLag
+        expr: |
+          elasticache:replication_lag_seconds:max > 10
+        for: 5m
+        labels:
+          severity: warning
+          service: elasticache
+          team: dba
+        annotations:
+          summary: "ElastiCache 복제 지연 (>10s) — {{ $labels.dimension_CacheClusterId }}"
+          description: |
+            ElastiCache 노드 {{ $labels.dimension_CacheClusterId }}의 ReplicationLag 가
+            {{ $value | printf "%.1f" }}s 입니다. 복제 지연 원인 확인 필요.
+          runbook_url: "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/BestPractices.html"
+
+  # AUDIT M06: 필수/심층 지표 결측 감시 (WORKSHOP 은 단일 DB 세트 + pod 디스커버리 → absent 기준)
+  - name: metric_availability
+    rules:
+    - alert: MySQLCoreMetricMissing
+      # HA: canonical(dedup+90s gate) 기준 → hung replica 의 오래된 샘플이 결측을 가리지 않는다.
+      expr: absent(dbha:mysql_global_status_threads_connected:max)
+      for: 10m
+      labels:
+        severity: warning
+        team: platform
+        category: availability
+      annotations:
+        summary: MySQL 기본 지표 결측
+        description: mysqld_exporter 지표가 없음 — Pod/DB 접속/권한 확인
+    - alert: MySQLCustomMetricsMissing
+      expr: |
+        # HA: canonical 없는 alert-only raw leaf → gate 한 결과가 비었을 때만 결측.
+        absent(
+          mysql_rt_global_counters_threads_running
+          and on(account_id, region, namespace, job, instance, pod) (
+            (up{db_instance!=""} == 1)
+            and ((time() - timestamp(up{db_instance!=""})) <= 90)
+          )
+          and ((time() - timestamp(mysql_rt_global_counters_threads_running)) <= 90)
+        )
+      for: 10m
+      labels:
+        severity: warning
+        team: platform
+        category: availability
+      annotations:
+        summary: MySQL 커스텀 심층 지표 결측
+        description: mysql-sqlexporter(9399) 미수집 — Pod 로그·권한 확인
+    - alert: PostgreSQLCoreMetricMissing
+      # HA: canonical(dedup+90s gate) 기준.
+      expr: absent(dbha:pg_up:max == 1)
+      for: 10m
+      labels:
+        severity: warning
+        team: platform
+        category: availability
+      annotations:
+        summary: PostgreSQL DB 접속 실패/결측
+        description: pg_up 이 1 이 아님 — DB 접속·Secret 확인
+    - alert: PostgreSQLCustomQueryMissing
+      expr: |
+        # HA: pg_rt_* 는 canonical 없는 alert-only raw leaf → gate; pg_up 은 canonical.
+        absent(
+          pg_rt_sessions_summary_active_sessions
+          and on(account_id, region, namespace, job, instance, pod) (
+            (up{db_instance!=""} == 1)
+            and ((time() - timestamp(up{db_instance!=""})) <= 90)
+          )
+          and ((time() - timestamp(pg_rt_sessions_summary_active_sessions)) <= 90)
+        ) and on() (max(dbha:pg_up:max) == 1)
+      for: 10m
+      labels:
+        severity: warning
+        team: platform
+        category: availability
+      annotations:
+        summary: PostgreSQL 커스텀 심층 지표 결측
+        description: pg_up 은 정상이나 pg_rt_* 미수집 — queries.yaml 로드·쿼리 오류 확인
+    - alert: SQLServerCustomMetricsMissing
+      # HA: canonical(dedup+90s gate) 기준.
+      expr: absent(dbha:sqlserver_rt_page_life_expectancy_cntr_value:max)
+      for: 10m
+      labels:
+        severity: warning
+        team: platform
+        category: availability
+      annotations:
+        summary: SQL Server 심층 지표 결측
+        description: sql_exporter 사이드카(9399) 미수집
+    - alert: RedisCoreMetricMissing
+      # HA: canonical(dedup+90s gate) 기준.
+      expr: absent(dbha:redis_up:max == 1)
+      for: 10m
+      labels:
+        severity: warning
+        team: platform
+        category: availability
+      annotations:
+        summary: Redis 접속 실패/결측
+        description: redis_up 이 1 이 아님 — 엔드포인트/TLS 확인
+    - alert: OracleDatabaseDown
+      # oracledb_up 은 canonical(dbha:) 시리즈가 없는 raw leaf → query-time liveness/freshness gate(90s) 후
+      #   계정/리전 보존 dedup. replica 중 1 이라도 1 이면 발화하지 않는다(max). 값 0 = DB 접속 실패.
+      expr: |
+        max by (account_id, region, db_instance) (
+          oracledb_up
+          and on(account_id, region, namespace, job, instance, pod) (
+            (up{db_instance!=""} == 1)
+            and ((time() - timestamp(up{db_instance!=""})) <= 90)
+          )
+          and ((time() - timestamp(oracledb_up)) <= 90)
+        ) == 0
+      for: 10m
+      labels:
+        severity: warning
+        team: platform
+        category: availability
+      annotations:
+        summary: Oracle 접속 실패 ({{ $labels.db_instance }})
+        description: oracledb_up 이 0 — 엔드포인트·리스너·계정/Secret·권한 확인

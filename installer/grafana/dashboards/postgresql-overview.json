@@ -1,0 +1,295 @@
+{
+  "__doc__": "PostgreSQL / Aurora PostgreSQL Overview Dashboard - 프로덕션 모니터링 플랫폼",
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": "-- Grafana --",
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "PostgreSQL/Aurora PostgreSQL 상세 모니터링 - 연결, TPS, 캐시, 복제, 튜플 작업",
+  "editable": true,
+  "gnetId": null,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "title": "Active Connections / 활성 연결 수",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "id": 1,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "lineWidth": 2, "fillOpacity": 10 },
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "postgresql:connections_active:max{instance=~\"$instance\"}",
+          "legendFormat": "Active",
+          "refId": "A"
+        },
+        {
+          "expr": "postgresql:connections_total:max{instance=~\"$instance\"}",
+          "legendFormat": "Total",
+          "refId": "B"
+        },
+        {
+          "expr": "dbha:pg_settings_max_connections:max{instance=~\"$instance\"}",
+          "legendFormat": "Max Allowed",
+          "refId": "C"
+        }
+      ]
+    },
+    {
+      "title": "Connection Utilization (%) / 연결 사용률",
+      "type": "gauge",
+      "gridPos": { "h": 8, "w": 6, "x": 12, "y": 0 },
+      "id": 2,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 60 },
+              { "color": "red", "value": 80 }
+            ]
+          },
+          "unit": "percent",
+          "max": 100
+        }
+      },
+      "targets": [
+        {
+          "expr": "postgresql:connections_total:max{instance=~\"$instance\"} / on(account_id, region, namespace, job, instance, db_instance, db_engine) group_left() dbha:pg_settings_max_connections:max{instance=~\"$instance\"} * 100",
+          "legendFormat": "{{instance}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "Transactions Per Second / 초당 트랜잭션 수 (TPS)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 6, "x": 18, "y": 0 },
+      "id": 3,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "lineWidth": 2, "fillOpacity": 10 },
+          "unit": "ops"
+        }
+      },
+      "targets": [
+        {
+          "expr": "postgresql:transactions_per_second:max{instance=~\"$instance\"}",
+          "legendFormat": "TPS",
+          "refId": "A"
+        },
+        {
+          "expr": "dbha:pg_stat_database_xact_commit:rate5m{instance=~\"$instance\"}",
+          "legendFormat": "Commits/sec",
+          "refId": "B"
+        },
+        {
+          "expr": "dbha:pg_stat_database_xact_rollback:rate5m{instance=~\"$instance\"}",
+          "legendFormat": "Rollbacks/sec",
+          "refId": "C"
+        }
+      ]
+    },
+    {
+      "title": "Cache Hit Ratio (%) / 캐시 적중률",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "id": 4,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "fixed", "fixedColor": "green" },
+          "custom": { "lineWidth": 2, "fillOpacity": 15 },
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "yellow", "value": 90 },
+              { "color": "green", "value": 99 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "postgresql:cache_hit_ratio:max{instance=~\"$instance\"}",
+          "legendFormat": "Cache Hit Ratio",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "Tuple Operations / 튜플 작업 (Insert, Update, Delete)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "id": 5,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "lineWidth": 2, "fillOpacity": 10 },
+          "unit": "ops"
+        }
+      },
+      "targets": [
+        {
+          "expr": "postgresql:tuples_inserted_rate:max{instance=~\"$instance\"}",
+          "legendFormat": "Inserts/sec",
+          "refId": "A"
+        },
+        {
+          "expr": "postgresql:tuples_updated_rate:max{instance=~\"$instance\"}",
+          "legendFormat": "Updates/sec",
+          "refId": "B"
+        },
+        {
+          "expr": "postgresql:tuples_deleted_rate:max{instance=~\"$instance\"}",
+          "legendFormat": "Deletes/sec",
+          "refId": "C"
+        }
+      ]
+    },
+    {
+      "title": "Replication Lag / 복제 지연",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "id": 6,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "fixed", "fixedColor": "orange" },
+          "custom": { "lineWidth": 2, "fillOpacity": 10 },
+          "unit": "s",
+          "thresholds": {
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 1 },
+              { "color": "red", "value": 5 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "postgresql:replication_lag_seconds:max{instance=~\"$instance\"}",
+          "legendFormat": "Replication Lag (sec)",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "WAL Size / WAL 크기",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "id": 7,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "fixed", "fixedColor": "purple" },
+          "custom": { "lineWidth": 2, "fillOpacity": 10 },
+          "unit": "bytes"
+        }
+      },
+      "targets": [
+        {
+          "expr": "postgresql:wal_size_bytes:max{instance=~\"$instance\"}",
+          "legendFormat": "WAL Size",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "Dead Tuples (Top Tables) / 데드 튜플",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
+      "id": 8,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "lineWidth": 2, "fillOpacity": 10 },
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "topk(10, postgresql:dead_tuples:max{instance=~\"$instance\"})",
+          "legendFormat": "{{relname}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "Table & Index Bloat Indicator / 테이블/인덱스 Bloat 지표",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
+      "id": 9,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "lineWidth": 2, "fillOpacity": 10 },
+          "unit": "percent"
+        }
+      },
+      "targets": [
+        {
+          "expr": "dbha:pg_stat_user_tables_n_dead_tup:max{instance=~\"$instance\"} / (dbha:pg_stat_user_tables_n_live_tup:max{instance=~\"$instance\"} + dbha:pg_stat_user_tables_n_dead_tup:max{instance=~\"$instance\"}) * 100",
+          "legendFormat": "Dead Tuple Ratio - {{relname}}",
+          "refId": "A"
+        }
+      ]
+    }
+  ],
+  "schemaVersion": 38,
+  "style": "dark",
+  "tags": ["postgresql", "aurora", "database", "production"],
+  "templating": {
+    "list": [
+      {
+        "allValue": ".*",
+        "current": {},
+        "datasource": "${DS_PROMETHEUS}",
+        "definition": "label_values(dbha:pg_up:max, instance)",
+        "hide": 0,
+        "includeAll": true,
+        "label": "Instance",
+        "multi": true,
+        "name": "instance",
+        "query": "label_values(dbha:pg_up:max, instance)",
+        "refresh": 2,
+        "regex": "",
+        "sort": 1,
+        "type": "query"
+      }
+    ]
+  },
+  "time": { "from": "now-1h", "to": "now" },
+  "timepicker": {},
+  "timezone": "Asia/Seoul",
+  "title": "PostgreSQL / Aurora PostgreSQL Overview",
+  "uid": "postgresql-overview-prod",
+  "version": 1
+}

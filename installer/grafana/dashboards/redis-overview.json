@@ -1,0 +1,286 @@
+{
+  "__doc__": "Redis / Valkey Overview Dashboard - 프로덕션 모니터링 플랫폼",
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": "-- Grafana --",
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "Redis/Valkey 상세 모니터링 - 클라이언트, 메모리, Hit/Miss, Keyspace, 레이턴시",
+  "editable": true,
+  "gnetId": null,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "title": "Connected Clients / 연결된 클라이언트",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "id": 1,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "fixed", "fixedColor": "blue" },
+          "custom": { "lineWidth": 2, "fillOpacity": 10 },
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "redis:connected_clients:max{instance=~\"$instance\"}",
+          "legendFormat": "Connected Clients",
+          "refId": "A"
+        },
+        {
+          "expr": "redis:connected_clients:max{instance=~\"$instance\"}",
+          "legendFormat": "Max Clients (config)",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "title": "Memory Usage / 메모리 사용량",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "id": 2,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "lineWidth": 2, "fillOpacity": 10 },
+          "unit": "bytes"
+        }
+      },
+      "targets": [
+        {
+          "expr": "redis:memory_used_bytes:max{instance=~\"$instance\"}",
+          "legendFormat": "Used Memory",
+          "refId": "A"
+        },
+        {
+          "expr": "db:redis_memory_max_bytes{instance=~\"$instance\"}",
+          "legendFormat": "Max Memory",
+          "refId": "B"
+        },
+        {
+          "expr": "dbha:redis_memory_used_rss_bytes:max{instance=~\"$instance\"}",
+          "legendFormat": "RSS Memory",
+          "refId": "C"
+        }
+      ]
+    },
+    {
+      "title": "Memory Utilization (%) / 메모리 사용률",
+      "type": "gauge",
+      "gridPos": { "h": 8, "w": 6, "x": 0, "y": 8 },
+      "id": 3,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 60 },
+              { "color": "red", "value": 80 }
+            ]
+          },
+          "unit": "percent",
+          "max": 100
+        }
+      },
+      "targets": [
+        {
+          "expr": "redis:memory_utilization_percent:max{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "Hit/Miss Ratio (%) / 적중/미스 비율",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 9, "x": 6, "y": 8 },
+      "id": 4,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "lineWidth": 2, "fillOpacity": 10 },
+          "unit": "percent",
+          "min": 0,
+          "max": 100
+        }
+      },
+      "targets": [
+        {
+          "expr": "redis:hit_rate:max{instance=~\"$instance\"}",
+          "legendFormat": "Hit Rate %",
+          "refId": "A"
+        },
+        {
+          "expr": "100 - redis:hit_rate:max{instance=~\"$instance\"}",
+          "legendFormat": "Miss Rate %",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "title": "Hit/Miss Absolute / 적중/미스 절대값",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 9, "x": 15, "y": 8 },
+      "id": 5,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "lineWidth": 2, "fillOpacity": 10 },
+          "unit": "ops"
+        }
+      },
+      "targets": [
+        {
+          "expr": "db:redis_keyspace_hits_rate{instance=~\"$instance\"}",
+          "legendFormat": "Hits/sec",
+          "refId": "A"
+        },
+        {
+          "expr": "db:redis_keyspace_misses_rate{instance=~\"$instance\"}",
+          "legendFormat": "Misses/sec",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "title": "Keyspace / 키스페이스",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "id": 6,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "lineWidth": 2, "fillOpacity": 10 },
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "redis:keyspace_keys:max{instance=~\"$instance\"}",
+          "legendFormat": "Keys (db{{db}})",
+          "refId": "A"
+        },
+        {
+          "expr": "dbha:redis_db_keys_expiring:max{instance=~\"$instance\"}",
+          "legendFormat": "Expiring Keys (db{{db}})",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "title": "Commands Processed/sec / 초당 처리 명령어",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "id": 7,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "fixed", "fixedColor": "green" },
+          "custom": { "lineWidth": 2, "fillOpacity": 10 },
+          "unit": "ops"
+        }
+      },
+      "targets": [
+        {
+          "expr": "redis:commands_per_second:max{instance=~\"$instance\"}",
+          "legendFormat": "Commands/sec",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "Latency / 레이턴시",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
+      "id": 8,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "fixed", "fixedColor": "orange" },
+          "custom": { "lineWidth": 2, "fillOpacity": 10 },
+          "unit": "µs"
+        }
+      },
+      "targets": [
+        {
+          "expr": "redis:latency_avg_usec:max{instance=~\"$instance\"}",
+          "legendFormat": "Avg Latency (µs)",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "Evicted & Expired Keys / 퇴출 및 만료 키",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
+      "id": 9,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "lineWidth": 2, "fillOpacity": 15, "drawStyle": "bars" },
+          "unit": "ops"
+        }
+      },
+      "targets": [
+        {
+          "expr": "redis:evicted_keys_rate:max{instance=~\"$instance\"}",
+          "legendFormat": "Evicted/sec",
+          "refId": "A"
+        },
+        {
+          "expr": "db:redis_expired_keys_rate{instance=~\"$instance\"}",
+          "legendFormat": "Expired/sec",
+          "refId": "B"
+        }
+      ]
+    }
+  ],
+  "schemaVersion": 38,
+  "style": "dark",
+  "tags": ["redis", "valkey", "cache", "production"],
+  "templating": {
+    "list": [
+      {
+        "allValue": ".*",
+        "current": {},
+        "datasource": "${DS_PROMETHEUS}",
+        "definition": "label_values(dbha:redis_up:max, instance)",
+        "hide": 0,
+        "includeAll": true,
+        "label": "Instance",
+        "multi": true,
+        "name": "instance",
+        "query": "label_values(dbha:redis_up:max, instance)",
+        "refresh": 2,
+        "regex": "",
+        "sort": 1,
+        "type": "query"
+      }
+    ]
+  },
+  "time": { "from": "now-1h", "to": "now" },
+  "timepicker": {},
+  "timezone": "Asia/Seoul",
+  "title": "Redis / Valkey Overview (redis_exporter 상세)",
+  "uid": "redis-overview-prod",
+  "version": 1
+}

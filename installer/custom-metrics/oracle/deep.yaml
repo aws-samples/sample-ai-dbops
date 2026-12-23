@@ -1,0 +1,298 @@
+# =============================================================================
+# Oracle Tier C — Deep Analysis (시간 단위, 1~24시간 조절 가능)
+# Oracle 티어 C — 심층 분석 (시간 단위, 1~24시간 조절 가능)
+# =============================================================================
+# Heavier analysis queries for capacity planning and optimization.
+# 용량 계획 및 최적화를 위한 무거운 분석 쿼리.
+#
+# Format: oracledb_exporter custom metrics YAML
+#
+# ⚠️ 권한 요구 (RDS Oracle 최소권한 모니터링 계정 주의):
+#    DBA_TABLESPACE_USAGE_METRICS, DBA_SEGMENTS 등 DBA_* 뷰는 DBA role 또는
+#    SELECT_CATALOG_ROLE 가 있어야 조회 가능. 최소권한 계정에는 아래 중 하나를 부여할 것:
+#      GRANT SELECT_CATALOG_ROLE TO <monitoring_user>;   -- 권장(카탈로그 전반 읽기)
+#      또는 개별: GRANT SELECT ON DBA_TABLESPACE_USAGE_METRICS TO <monitoring_user>;
+#                 GRANT SELECT ON DBA_SEGMENTS TO <monitoring_user>;
+#    권한이 없으면 "ORA-00942: table or view does not exist"로 해당 메트릭 수집 실패.
+# =============================================================================
+
+metrics:
+  # ─────────────────────────────────────────────────────────────────────────
+  # Tablespace Usage / 테이블스페이스 사용량
+  # DBA_TABLESPACE_USAGE_METRICS — space utilization
+  # ─────────────────────────────────────────────────────────────────────────
+  # ⚠️ Requires SELECT ANY DICTIONARY or DBA role (dba_* 뷰 조회 권한 필요)
+  - context: "deep_tablespace_usage"
+    metricsdesc:
+      used_bytes: "Used space (bytes) / 사용 공간(바이트)"
+      max_bytes: "Maximum size (bytes) / 최대 크기(바이트)"
+      free_bytes: "Free space (bytes) / 사용 가능 공간(바이트)"
+      used_pct: "Usage percentage / 사용률(%)"
+    labels:
+      - tablespace_name
+    request: |
+      SELECT
+        tablespace_name,
+        used_space * t.block_size AS used_bytes,
+        tablespace_size * t.block_size AS max_bytes,
+        (tablespace_size - used_space) * t.block_size AS free_bytes,
+        ROUND(used_percent, 2) AS used_pct
+      FROM dba_tablespace_usage_metrics
+      CROSS JOIN (SELECT value AS block_size FROM v$parameter WHERE name = 'db_block_size') t
+      ORDER BY used_percent DESC
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Large Segments / 대형 세그먼트
+  # DBA_SEGMENTS — top objects by size
+  # ─────────────────────────────────────────────────────────────────────────
+  # ⚠️ Requires SELECT ANY DICTIONARY or DBA role (dba_* 뷰 조회 권한 필요)
+  - context: "deep_large_segments"
+    metricsdesc:
+      size_bytes: "Segment size (bytes) / 세그먼트 크기(바이트)"
+      extents: "Number of extents / 익스텐트 수"
+    labels:
+      - owner
+      - segment_name
+      - segment_type
+      - tablespace_name
+      - partition_name  # R7-SQL-013
+    request: |
+      SELECT * FROM (
+        SELECT
+          owner,
+          segment_name,
+          segment_type,
+          tablespace_name,
+          NVL(partition_name, 'NONE') AS partition_name,  -- R7-SQL-013
+          bytes AS size_bytes,
+          extents
+        FROM dba_segments
+        WHERE owner NOT IN ('SYS', 'SYSTEM', 'RDSADMIN', 'DBSNMP', 'OUTLN')
+        ORDER BY bytes DESC
+      ) WHERE ROWNUM <= 30
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # SQL Plan Changes / SQL 플랜 변경
+  # V$SQL with plan_hash_value — queries with multiple plans
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "deep_sql_plan_changes"
+    metricsdesc:
+      plan_count: "Number of distinct execution plans / 고유 실행 계획 수"
+      total_elapsed_seconds: "Total elapsed time (seconds) / 총 경과 시간(초)"
+      total_executions: "Total executions across all plans / 전체 플랜 실행 횟수"
+      min_avg_elapsed_ms: "Best avg elapsed (ms) / 최적 평균 경과(ms)"
+      max_avg_elapsed_ms: "Worst avg elapsed (ms) / 최악 평균 경과(ms)"
+    labels:
+      - sql_id
+      - parsing_schema_name
+    request: |
+      SELECT * FROM (
+        SELECT
+          sql_id,
+          MAX(parsing_schema_name) AS parsing_schema_name,
+          COUNT(DISTINCT plan_hash_value) AS plan_count,
+          SUM(elapsed_time) / 1000000 AS total_elapsed_seconds,
+          SUM(executions) AS total_executions,
+          ROUND(MIN(CASE WHEN executions > 0
+            THEN elapsed_time / executions / 1000 END), 2) AS min_avg_elapsed_ms,
+          ROUND(MAX(CASE WHEN executions > 0
+            THEN elapsed_time / executions / 1000 END), 2) AS max_avg_elapsed_ms
+        FROM v$sql
+        WHERE parsing_schema_name NOT IN ('SYS', 'SYSTEM', 'RDSADMIN', 'DBSNMP')
+          AND executions > 0
+        GROUP BY sql_id
+        HAVING COUNT(DISTINCT plan_hash_value) > 1
+        ORDER BY total_elapsed_seconds DESC
+      ) WHERE ROWNUM <= 20
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Undo Usage / Undo 사용량
+  # V$UNDOSTAT + V$ROLLSTAT — undo space utilization
+  # ─────────────────────────────────────────────────────────────────────────
+  # ⚠️ Requires SELECT ANY DICTIONARY or DBA role (dba_* 뷰 조회 권한 필요)
+  - context: "deep_undo_usage"
+    metricsdesc:
+      active_bytes: "Active undo space (bytes) / 활성 Undo 공간(바이트)"
+      unexpired_bytes: "Unexpired undo space (bytes) / 만료되지 않은 Undo(바이트)"
+      expired_bytes: "Expired undo space (bytes) / 만료된 Undo(바이트)"
+      total_bytes: "Total undo space (bytes) / 총 Undo 공간(바이트)"
+    request: |
+      SELECT
+        SUM(CASE WHEN status = 'ACTIVE' THEN bytes ELSE 0 END) AS active_bytes,
+        SUM(CASE WHEN status = 'UNEXPIRED' THEN bytes ELSE 0 END) AS unexpired_bytes,
+        SUM(CASE WHEN status = 'EXPIRED' THEN bytes ELSE 0 END) AS expired_bytes,
+        SUM(bytes) AS total_bytes
+      FROM dba_undo_extents
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Table Row Estimates / 테이블 행 추정
+  # DBA_TABLES — top tables by row count/size
+  # ─────────────────────────────────────────────────────────────────────────
+  # ⚠️ Requires SELECT ANY DICTIONARY or DBA role (dba_* 뷰 조회 권한 필요)
+  - context: "deep_table_sizes"
+    metricsdesc:
+      num_rows: "Estimated row count / 추정 행 수"
+      blocks: "Data blocks / 데이터 블록 수"
+      avg_row_len: "Average row length (bytes) / 평균 행 길이(바이트)"
+      chain_cnt: "Chained/migrated rows / 체인/마이그레이션 행 수"
+      stale_stats: "1 if statistics are stale / 통계가 오래되면 1"
+    labels:
+      - owner
+      - table_name
+      - tablespace_name
+    request: |
+      SELECT * FROM (
+        SELECT
+          -- R7-SQL-012: tablespace_name/chain_cnt 는 dba_tables 소속. dba_tables 기준 + stale_stats 조인.
+          t.owner,
+          t.table_name,
+          t.tablespace_name,
+          NVL(t.num_rows, 0) AS num_rows,
+          NVL(t.blocks, 0) AS blocks,
+          NVL(t.avg_row_len, 0) AS avg_row_len,
+          NVL(t.chain_cnt, 0) AS chain_cnt,
+          CASE WHEN s.stale_stats = 'YES' THEN 1 ELSE 0 END AS stale_stats
+        FROM dba_tables t
+        LEFT JOIN dba_tab_statistics s ON s.owner = t.owner AND s.table_name = t.table_name AND s.object_type = 'TABLE'
+        WHERE t.owner NOT IN ('SYS', 'SYSTEM', 'RDSADMIN', 'DBSNMP', 'OUTLN',
+                            'XDB', 'CTXSYS', 'MDSYS', 'ORDDATA', 'ORDSYS')
+          AND t.table_name NOT LIKE 'SYS_%'
+        ORDER BY NVL(t.num_rows, 0) DESC
+      ) WHERE ROWNUM <= 30
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Data Guard (Standby) Lag / 데이터 가드 지연
+  # V$DATAGUARD_STATS — apply/transport lag
+  # Only meaningful on standby databases
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "deep_dataguard_lag"
+    metricsdesc:
+      value_seconds: "Lag value in seconds / 지연 값(초)"
+    labels:
+      - name
+    request: |
+      SELECT
+        name,
+        -- value가 NULL이거나 DSINTERVAL 포맷이 아니면(예: 'apply finish time') ORA-01867 방지 위해 NULL 처리
+        CASE WHEN value IS NOT NULL AND REGEXP_LIKE(value, '^[+-]?[0-9]+ [0-9]{2}:[0-9]{2}:[0-9]{2}')
+             THEN EXTRACT(DAY FROM TO_DSINTERVAL(value)) * 86400 +
+                  EXTRACT(HOUR FROM TO_DSINTERVAL(value)) * 3600 +
+                  EXTRACT(MINUTE FROM TO_DSINTERVAL(value)) * 60 +
+                  EXTRACT(SECOND FROM TO_DSINTERVAL(value))
+             ELSE NULL END AS value_seconds
+      FROM v$dataguard_stats
+      WHERE name IN ('transport lag', 'apply lag')
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # ASM Disk Group Usage / ASM 디스크 그룹 사용량
+  # V$ASM_DISKGROUP — only for ASM environments
+  # ─────────────────────────────────────────────────────────────────────────
+  # ⚠️ EC2/온프레미스 Oracle 전용. RDS Oracle은 AWS 관리 스토리지로 ASM 인스턴스가 없어
+  #    v$asm_diskgroup 조회 시 0 rows 또는 오류 → RDS 환경에서는 이 context를 비활성화할 것.
+  - context: "deep_asm_diskgroup"
+    metricsdesc:
+      total_mb: "Total space (MB) / 총 공간(MB)"
+      free_mb: "Free space (MB) / 사용 가능 공간(MB)"
+      usable_file_mb: "Usable file space (MB) / 사용 가능 파일 공간(MB)"
+      used_pct: "Usage percentage / 사용률(%)"
+    labels:
+      - name
+      - type
+      - state
+    request: |
+      SELECT
+        name,
+        type,
+        state,
+        total_mb,
+        free_mb,
+        usable_file_mb,
+        ROUND((total_mb - free_mb) / NULLIF(total_mb, 0) * 100, 2) AS used_pct
+      FROM v$asm_diskgroup
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Stale Statistics / 오래된 통계
+  # Tables with stale optimizer statistics
+  # ─────────────────────────────────────────────────────────────────────────
+  # ⚠️ Requires SELECT ANY DICTIONARY or DBA role (dba_* 뷰 조회 권한 필요)
+  - context: "deep_stale_stats"
+    metricsdesc:
+      stale_tables: "Number of tables with stale stats / 오래된 통계 테이블 수"
+      no_stats_tables: "Number of tables with no stats / 통계 없는 테이블 수"
+    labels:
+      - owner
+    request: |
+      SELECT
+        owner,
+        SUM(CASE WHEN stale_stats = 'YES' THEN 1 ELSE 0 END) AS stale_tables,
+        SUM(CASE WHEN last_analyzed IS NULL THEN 1 ELSE 0 END) AS no_stats_tables
+      FROM dba_tab_statistics
+      WHERE owner NOT IN ('SYS', 'SYSTEM', 'RDSADMIN', 'DBSNMP', 'OUTLN',
+                          'XDB', 'CTXSYS', 'MDSYS', 'ORDDATA', 'ORDSYS')
+        AND table_name NOT LIKE 'SYS_%'
+        AND object_type = 'TABLE'  -- [SQL-A-8] 파티션/서브파티션 제외(테이블 수 과대계상 방지)
+      GROUP BY owner
+      HAVING SUM(CASE WHEN stale_stats = 'YES' THEN 1 ELSE 0 END) > 0
+         OR SUM(CASE WHEN last_analyzed IS NULL THEN 1 ELSE 0 END) > 0
+
+  # ── 미사용 인덱스 후보(DBA_OBJECT_USAGE) ──
+  #   deep_stale_stats 는 통계 신선도만 다룬다. 여기는 사용 여부 축을 다룬다.
+  #   전제: 개별 인덱스에 ALTER INDEX <idx> MONITORING USAGE 를 건 뒤에만 행이 생긴다.
+  #        전제를 충족하지 않으면 이 지표는 항상 0행이다.
+  #   오진 방지: 분모인 monitored_index_count 를 함께 노출한다(둘 다 0 이면 전제 미충족).
+  #   한계: USED='NO' 는 모니터링 기간 기록만 반영하므로 삭제 안전성의 증명이 아니다.
+  #   ⚠️ Requires SELECT ANY DICTIONARY or DBA role
+  - context: "deep_unused_indexes"
+    metricsdesc:
+      monitored_index_count: "Indexes present in DBA_OBJECT_USAGE (monitoring enabled) / 모니터링이 켜진 인덱스 수(분모)"
+      unused_index_count: "Monitored indexes with USED='NO' / 모니터링 기간 중 USED 기록 없는 인덱스 수"
+    labels:
+      - owner
+    request: |
+      SELECT
+        owner,
+        COUNT(*) AS monitored_index_count,
+        SUM(CASE WHEN used = 'NO' THEN 1 ELSE 0 END) AS unused_index_count
+      FROM dba_object_usage
+      WHERE owner NOT IN ('SYS', 'SYSTEM', 'RDSADMIN', 'DBSNMP', 'OUTLN',
+                          'XDB', 'CTXSYS', 'MDSYS', 'ORDDATA', 'ORDSYS')
+      GROUP BY owner
+
+  # ── 데이터파일 autoextend 한도(DBA_DATA_FILES) ──
+  #   deep_tablespace_usage(DBA_TABLESPACE_USAGE_METRICS)는 테이블스페이스 사용률만 보여
+  #   "현재 할당 크기 대비 파일 확장 한도"가 보이지 않는다. 여기서 그 축을 노출한다.
+  #   의미: allocated_bytes = SUM(bytes)(현재 파일 할당 크기),
+  #        max_bytes = autoextensible='YES' 면 GREATEST(maxbytes, bytes), 아니면 bytes(확장 한도),
+  #        headroom_bytes = max_bytes - allocated_bytes(설정상 남은 확장 여유).
+  #   ⚠️ headroom_bytes 는 설정값 계산이며 실제 파일시스템/ASM 여유 공간의 보증이 아니다.
+  #        autoextensible='YES' 라도 스토리지가 부족하면 확장은 실패한다(디스크 여유는 OS 지표로 확인).
+  #        maxbytes=0 은 Oracle 이 한도 미지정을 0 으로 보고하는 값이므로 GREATEST 로 흡수한다.
+  #   읽기 전용 조회이며 파일을 변경하지 않는다.
+  #   ⚠️ Requires SELECT ANY DICTIONARY or DBA role
+  - context: "deep_datafile_autoextend"
+    metricsdesc:
+      datafiles_total: "Datafiles in the tablespace / 테이블스페이스 데이터파일 수"
+      autoextensible_datafiles: "Datafiles with AUTOEXTENSIBLE='YES' / 자동 확장 설정된 데이터파일 수"
+      allocated_bytes: "Currently allocated datafile size (bytes) / 현재 할당된 데이터파일 크기(바이트)"
+      max_bytes: "Configured expansion ceiling (bytes) / 설정상 확장 한도(바이트)"
+      headroom_bytes: "Configured expansion headroom (bytes, not disk free space) / 설정상 확장 여유(바이트, 디스크 여유 아님)"
+      used_pct_of_max: "allocated_bytes / max_bytes (%) / 확장 한도 대비 할당률(%)"
+    labels:
+      - tablespace_name
+    request: |
+      SELECT
+        tablespace_name,
+        COUNT(*) AS datafiles_total,
+        SUM(CASE WHEN autoextensible = 'YES' THEN 1 ELSE 0 END) AS autoextensible_datafiles,
+        SUM(bytes) AS allocated_bytes,
+        SUM(CASE WHEN autoextensible = 'YES'
+                 THEN GREATEST(NVL(maxbytes, 0), bytes)
+                 ELSE bytes END) AS max_bytes,
+        SUM(CASE WHEN autoextensible = 'YES'
+                 THEN GREATEST(NVL(maxbytes, 0), bytes)
+                 ELSE bytes END) - SUM(bytes) AS headroom_bytes,
+        ROUND(SUM(bytes) / NULLIF(SUM(CASE WHEN autoextensible = 'YES'
+                 THEN GREATEST(NVL(maxbytes, 0), bytes)
+                 ELSE bytes END), 0) * 100, 2) AS used_pct_of_max
+      FROM dba_data_files
+      GROUP BY tablespace_name

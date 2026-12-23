@@ -1,0 +1,266 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# MCP Gateway Configuration
+#
+# AgentCore Gateway를 통해 AI DBOps의 진단 Tool들을 MCP(Model Context Protocol)
+# 엔드포인트로 노출합니다.
+#
+# 이를 통해:
+# - AWS DevOps Agent에서 DB 진단 Tool을 직접 호출
+# - Kiro / Claude Desktop 등 MCP 클라이언트에서 DB 진단 가능
+# - 외부 시스템(Slack Bot, 자체 Agent 등)에서 MCP로 연동
+#
+# 참고: https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway.html
+# ─────────────────────────────────────────────────────────────────────────────
+
+gateway:
+  name: "aiops-mcp-gateway"
+  description: "AI DBOps 진단 도구를 MCP 엔드포인트로 노출"
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # 노출할 Tool 목록 (전 엔진 공통 + 엔진별)
+  # ─────────────────────────────────────────────────────────────────────────
+  tools:
+
+    # ─── 공통 (Discovery & Log) ──────────────────────────────────────────
+    common:
+      - name: "list_mysql_instances"
+        description: "Aurora/RDS MySQL 전체 인스턴스 조회"
+        source: "tools/mysql_diagnostic_tools.py"
+        read_only: true
+
+      - name: "list_rds_oracle_instances"
+        description: "RDS Oracle 인스턴스 조회"
+        source: "tools/oracle_diagnostic_tools.py"
+        read_only: true
+
+      - name: "list_odb_instances"
+        description: "Oracle Database@AWS (ODB) 인스턴스 조회"
+        source: "tools/oracle_diagnostic_tools.py"
+        read_only: true
+
+      - name: "list_rds_sqlserver_instances"
+        description: "RDS SQL Server 인스턴스 조회"
+        source: "tools/sqlserver_diagnostic_tools.py"
+        read_only: true
+
+      - name: "list_elasticache_clusters"
+        description: "ElastiCache (Valkey/Redis) 클러스터 조회"
+        source: "tools/elasticache_diagnostic_tools.py"
+        read_only: true
+
+      - name: "list_dynamodb_tables"
+        description: "DynamoDB 테이블 목록 조회"
+        source: "tools/dynamodb_diagnostic_tools.py"
+        read_only: true
+
+      # Log Analysis (전 엔진)
+      - name: "analyze_log_error_trend"
+        description: "CloudWatch 로그에서 에러 추세 분석"
+        source: "tools/log_analysis_tools.py"
+        read_only: true
+
+    # ─── MySQL (Aurora / RDS) ────────────────────────────────────────────
+    mysql:
+      - name: "get_mysql_error_log"
+        description: "MySQL 에러 로그 분석"
+        source: "tools/log_analysis_tools.py"
+        read_only: true
+
+      - name: "get_mysql_slow_query_log"
+        description: "MySQL 슬로우 쿼리 로그 분석"
+        source: "tools/log_analysis_tools.py"
+        read_only: true
+
+      - name: "get_largest_tables"
+        description: "MySQL 테이블 크기 Top N"
+        source: "tools/mysql_diagnostic_tools.py"
+        read_only: true
+
+      - name: "get_top_queries"
+        description: "MySQL Top 쿼리 (performance_schema)"
+        source: "tools/mysql_diagnostic_tools.py"
+        read_only: true
+
+      - name: "get_locking_details"
+        description: "MySQL InnoDB Lock Wait 상세"
+        source: "tools/mysql_diagnostic_tools.py"
+        read_only: true
+
+      - name: "get_unused_indexes"
+        description: "MySQL 미사용 인덱스"
+        source: "tools/mysql_diagnostic_tools.py"
+        read_only: true
+
+      - name: "get_innodb_status_summary"
+        description: "MySQL InnoDB 상태 요약"
+        source: "tools/mysql_diagnostic_tools.py"
+        read_only: true
+
+      # [추가 2026-10-16] HLL/purge 세션·SQL 귀속 증거 (읽기 전용)
+      #  - 반환 후보는 CANDIDATE 수준이며 Read View 보유자/유일 purge blocker 확정이 아니다.
+      #  - 스냅샷을 연 최초 SQL 은 항상 UNKNOWN(이력에서 복원 불가)으로 반환된다.
+      #  - SQL 본문은 리터럴 제거 성공 시에만 노출된다(실패 시 원문 비노출).
+      #  - include_innodb_status=true 는 SHOW ENGINE INNODB STATUS 명시 opt-in 경로다.
+      #  - 이 파일은 Gateway 선언(구성)일 뿐이며, 런타임 handler/서버 동작은 미검증이다.
+      - name: "get_mysql_purge_session_evidence"
+        description: "MySQL HLL/purge 장기 트랜잭션 후보 + 관측 SQL 증거 (readonly, bounded 20건)"
+        source: "tools/mysql_diagnostic_tools.py"
+        read_only: true
+
+    # ─── PostgreSQL (Aurora / RDS) ───────────────────────────────────────
+    postgresql:
+      - name: "get_pg_stat_statements"
+        description: "PostgreSQL 쿼리 통계"
+        source: "tools/db_diagnostic_tools.py"
+        read_only: true
+
+      - name: "get_pg_stat_activity"
+        description: "PostgreSQL 현재 세션/쿼리"
+        source: "tools/db_diagnostic_tools.py"
+        read_only: true
+
+      - name: "get_locks"
+        description: "PostgreSQL Lock 분석"
+        source: "tools/db_diagnostic_tools.py"
+        read_only: true
+
+      # PG-HLL-01(2026-10-16): VACUUM horizon 보유 후보 세션 상세 (on-demand)
+      #   주의: 이 항목은 선언상 등록이다. 이 디렉토리에는 YAML 설정뿐이고
+      #   Gateway handler/server 구현은 없으므로 "MCP 런타임 노출 완료"로 읽지 않는다.
+      - name: "get_pg_vacuum_horizon_sessions"
+        description: "PostgreSQL VACUUM horizon 보유 후보 세션(backend_xmin/backend_xid) + 슬롯/prepared 보유자 상세, SQL 리터럴 마스킹"
+        source: "tools/db_diagnostic_tools.py"
+        read_only: true
+
+      - name: "get_postgresql_slow_query_log"
+        description: "PostgreSQL 슬로우 쿼리 로그 분석"
+        source: "tools/log_analysis_tools.py"
+        read_only: true
+
+      - name: "get_postgresql_lock_log"
+        description: "PostgreSQL Lock 대기 로그"
+        source: "tools/log_analysis_tools.py"
+        read_only: true
+
+    # ─── SQL Server (RDS) ────────────────────────────────────────────────
+    sqlserver:
+      - name: "get_sqlserver_cloudwatch_metrics"
+        description: "SQL Server CloudWatch 메트릭"
+        source: "tools/sqlserver_diagnostic_tools.py"
+        read_only: true
+
+      - name: "get_sqlserver_db_load"
+        description: "SQL Server DB Load + Wait Events"
+        source: "tools/sqlserver_diagnostic_tools.py"
+        read_only: true
+
+      - name: "get_sqlserver_top_sql"
+        description: "SQL Server Top SQL"
+        source: "tools/sqlserver_diagnostic_tools.py"
+        read_only: true
+
+      - name: "get_sqlserver_wait_events"
+        description: "SQL Server Wait Event 상세"
+        source: "tools/sqlserver_diagnostic_tools.py"
+        read_only: true
+
+      - name: "get_sqlserver_error_log"
+        description: "SQL Server 에러 로그 분석"
+        source: "tools/log_analysis_tools.py"
+        read_only: true
+
+    # ─── Oracle (RDS + ODB) ──────────────────────────────────────────────
+    oracle:
+      - name: "get_oracle_cloudwatch_metrics"
+        description: "RDS Oracle CloudWatch 메트릭"
+        source: "tools/oracle_diagnostic_tools.py"
+        read_only: true
+
+      - name: "get_odb_vm_cluster_metrics"
+        description: "ODB VM Cluster CloudWatch 메트릭"
+        source: "tools/oracle_diagnostic_tools.py"
+        read_only: true
+
+      - name: "get_oracle_db_load"
+        description: "Oracle DB Load + Wait Events (PI)"
+        source: "tools/oracle_diagnostic_tools.py"
+        read_only: true
+
+      - name: "get_oracle_top_sql"
+        description: "Oracle Top SQL (PI)"
+        source: "tools/oracle_diagnostic_tools.py"
+        read_only: true
+
+      - name: "get_oracle_alert_log"
+        description: "Oracle Alert 로그 분석"
+        source: "tools/log_analysis_tools.py"
+        read_only: true
+
+    # ─── ElastiCache (Valkey/Redis) ──────────────────────────────────────
+    elasticache:
+      - name: "get_elasticache_cloudwatch_metrics"
+        description: "ElastiCache CloudWatch 메트릭 (CPU, Memory, Hit Ratio, Evictions)"
+        source: "tools/elasticache_diagnostic_tools.py"
+        read_only: true
+
+      - name: "get_elasticache_node_metrics"
+        description: "ElastiCache 노드별 메트릭"
+        source: "tools/elasticache_diagnostic_tools.py"
+        read_only: true
+
+      - name: "get_elasticache_slow_log"
+        description: "ElastiCache Slow Log 분석"
+        source: "tools/log_analysis_tools.py"
+        read_only: true
+
+      - name: "get_elasticache_engine_log"
+        description: "ElastiCache 엔진 로그 분석"
+        source: "tools/log_analysis_tools.py"
+        read_only: true
+
+    # ─── DynamoDB ────────────────────────────────────────────────────────
+    dynamodb:
+      - name: "get_dynamodb_table_metrics"
+        description: "DynamoDB 테이블 CloudWatch 메트릭 (Throttle, Latency, Capacity)"
+        source: "tools/dynamodb_diagnostic_tools.py"
+        read_only: true
+
+      - name: "get_dynamodb_gsi_metrics"
+        description: "DynamoDB GSI 메트릭"
+        source: "tools/dynamodb_diagnostic_tools.py"
+        read_only: true
+
+      - name: "get_dynamodb_contributor_insights"
+        description: "DynamoDB Contributor Insights (Hot Key 탐지)"
+        source: "tools/dynamodb_diagnostic_tools.py"
+        read_only: true
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # 보안: MCP Gateway에서는 read_only Tool만 노출
+  # Action Tool (CREATE INDEX, KILL, VACUUM 등)은 노출하지 않음
+  # ─────────────────────────────────────────────────────────────────────────
+  security:
+    expose_action_tools: false  # Action Tool은 MCP Gateway에서 노출하지 않음
+    allowed_principals:
+      - "arn:aws:iam::*:role/DevOpsAgentRole"  # AWS DevOps Agent
+      - "arn:aws:iam::*:role/McpClientRole"    # 기타 MCP 클라이언트
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # 배포 방법
+  # ─────────────────────────────────────────────────────────────────────────
+  # 1. MCP Gateway Lambda 생성:
+  #    각 Tool을 Lambda로 패키징하여 AgentCore Gateway에 등록
+  #
+  # 2. Gateway 생성:
+  #    aws bedrock-agentcore create-gateway \
+  #      --gateway-name aiops-mcp-gateway \
+  #      --protocol MCP \
+  #      --lambda-functions '[{"name":"list_mysql_instances","arn":"..."},...]'
+  #
+  # 3. MCP 클라이언트에서 연결:
+  #    - AWS DevOps Agent: 콘솔에서 Gateway ARN 등록
+  #    - Kiro: .kiro/mcp.json에 Gateway endpoint 추가
+  #    - Claude Desktop: config.json에 MCP server 추가
+  #
+  # 4. 연결 확인:
+  #    aws bedrock-agentcore list-gateway-tools --gateway-name aiops-mcp-gateway

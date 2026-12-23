@@ -1,0 +1,218 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "PerformanceInsightsRead",
+      "Effect": "Allow",
+      "Action": [
+        "pi:GetResourceMetrics",
+        "pi:DescribeDimensionKeys",
+        "pi:GetDimensionKeyDetails",
+        "pi:ListAvailableResourceDimensions",
+        "pi:ListAvailableResourceMetrics"
+      ],
+      "Resource": [
+        "arn:aws:pi:*:*:metrics/rds/*"
+      ]
+    },
+    {
+      "Sid": "CloudWatchMetricsRead",
+      "Effect": "Allow",
+      "Action": [
+        "cloudwatch:GetMetricData",
+        "cloudwatch:GetMetricStatistics",
+        "cloudwatch:DescribeAlarms",
+        "cloudwatch:ListMetrics"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "SecretsManagerDBCredentials",
+      "Effect": "Allow",
+      "Action": [
+        "secretsmanager:GetSecretValue"
+      ],
+      "Resource": [
+        "arn:aws:secretsmanager:*:*:secret:aiops-*",
+        "arn:aws:secretsmanager:*:*:secret:aiops/*"
+      ],
+      "_comment": "R7-AI-009: aiops- 와 aiops/ 두 네이밍 모두 허용(db_config secret 이름 체계 혼재 대응)"
+    },
+    {
+      "Sid": "SNSPublishApproval",
+      "Effect": "Allow",
+      "Action": [
+        "sns:Publish"
+      ],
+      "Resource": [
+        "arn:aws:sns:*:*:aiops-approval-requests"
+      ]
+    },
+    {
+      "Sid": "DynamoDBApprovalTable",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:GetItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:Query",
+        "dynamodb:DeleteItem"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:*:*:table/aiops-approval-requests"
+      ]
+    },
+    {
+      "Sid": "LambdaInvoke",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:InvokeFunction"
+      ],
+      "Resource": [
+        "arn:aws:lambda:*:*:function:aiops-*"
+      ]
+    },
+    {
+      "Sid": "SQSDLQAccess",
+      "Effect": "Allow",
+      "Action": [
+        "sqs:SendMessage"
+      ],
+      "Resource": [
+        "arn:aws:sqs:*:*:aiops-dlq"
+      ]
+    },
+    {
+      "Sid": "CloudWatchLogsWrite",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": [
+        "arn:aws:logs:*:*:log-group:/aiops/*",
+        "arn:aws:logs:*:*:log-group:/aws/lambda/aiops-*"
+      ]
+    },
+    {
+      "Sid": "DBLogsRead",
+      "_comment": [
+        "db_logs 패키지의 CloudWatch Logs 읽기 전용 권한. 이미 내보내진 로그만 조회한다.",
+        "FilterLogEvents: 시간창 기반 조회. DescribeLogStreams: Aurora 멤버 스트림 한정(필수).",
+        "의도적으로 넣지 않는 것 — logs:GetLogEvents, logs:Unmask(마스킹 해제 금지),",
+        "logs:StartQuery/GetQueryResults/StopQuery, logs:DescribeLogGroups,",
+        "그리고 로그 생산을 바꾸는 어떤 권한도 없다(rds:ModifyDBInstance/ModifyDBParameterGroup,",
+        "rds:DownloadDBLogFilePortion, elasticache:ModifyCacheCluster/ModifyReplicationGroup 등).",
+        "아래 Resource 는 '관리형 접두어 최소 템플릿'일 뿐이며 서버별 커버리지 근거가 아니다:",
+        "setup/deploy.sh 의 [DB-LOGS-IAM] 블록이 IAM 호출 전에",
+        "db_logs.config.log_group_resources(config, account, region) 결과로 이 목록을 교체한다.",
+        "ElastiCache 로그 전송 대상 그룹명은 임의이므로 관리형 접두어만으로는 열리지 않는다",
+        "(설정에 명시된 그룹만 권한이 생긴다). enabled:false 면 이 문장이 통째로 제거된다",
+        "(다시 켤 때는 deploy.sh 재실행으로 재렌더링이 필요하다)."
+      ],
+      "Effect": "Allow",
+      "Action": [
+        "logs:FilterLogEvents",
+        "logs:DescribeLogStreams"
+      ],
+      "Resource": [
+        "arn:aws:logs:ap-northeast-2:123456789012:log-group:/aws/rds/*",
+        "arn:aws:logs:ap-northeast-2:123456789012:log-group:/aws/elasticache/*"
+      ]
+    },
+    {
+      "Sid": "IAMPassRoleForHarness",
+      "Effect": "Allow",
+      "Action": [
+        "iam:PassRole"
+      ],
+      "Resource": [
+        "arn:aws:iam::*:role/aiops-harness-execution-role"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "bedrock-agentcore.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "RDSDescribeForValidation",
+      "Effect": "Allow",
+      "Action": [
+        "rds:DescribeDBClusters",
+        "rds:DescribeDBInstances"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "AgentCoreRuntimeInvoke",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock-agentcore:InvokeAgentRuntime"
+      ],
+      "Resource": [
+        "arn:aws:bedrock-agentcore:ap-northeast-2:123456789012:runtime/*"
+      ]
+    },
+    {
+      "Sid": "BedrockModelInvokeOnly",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ],
+      "Resource": [
+        "arn:aws:bedrock:*::foundation-model/anthropic.*",
+        "arn:aws:bedrock:*::foundation-model/openai.*",
+        "arn:aws:bedrock:*:123456789012:inference-profile/*"
+      ]
+    },
+    {
+      "Sid": "AIOpsReportPublish",
+      "Effect": "Allow",
+      "Action": [
+        "sns:Publish"
+      ],
+      "Resource": [
+        "arn:aws:sns:ap-northeast-2:123456789012:aiops-reports"
+      ]
+    },
+    {
+      "Sid": "AIOpsReportTable",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:PutItem",
+        "dynamodb:GetItem"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:ap-northeast-2:123456789012:table/aiops-reports"
+      ]
+    },
+    {
+      "Sid": "TargetContextDescribe",
+      "Effect": "Allow",
+      "Action": [
+        "rds:DescribeDBInstances",
+        "rds:DescribeDBClusters",
+        "rds:ListTagsForResource",
+        "elasticache:DescribeCacheClusters",
+        "elasticache:DescribeReplicationGroups",
+        "elasticache:ListTagsForResource",
+        "dynamodb:DescribeTable",
+        "dynamodb:ListTagsOfResource"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "LambdaAsyncFailureDestination",
+      "Effect": "Allow",
+      "Action": [
+        "sqs:SendMessage"
+      ],
+      "Resource": [
+        "arn:aws:sqs:ap-northeast-2:123456789012:aiops-dlq"
+      ]
+    }
+  ]
+}

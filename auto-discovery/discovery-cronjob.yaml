@@ -1,0 +1,195 @@
+# =============================================================================
+# 통합 DB 자동 디스커버리 CronJob
+# Aurora + RDS + ElastiCache를 주기적으로 스캔하여 Exporter를 자동 관리합니다.
+# =============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: db-discovery-config
+  namespace: observability
+  labels:
+    app: db-discovery
+    component: config
+data:
+  # 디스커버리 동작 설정
+  NAMESPACE: "observability"
+  LOG_LEVEL: "INFO"
+  DRY_RUN: "false"
+  
+  # 태그 기반 필터링 (monitoring:enabled 태그가 있는 리소스만 대상)
+  TAG_FILTER_ENABLED: "false"
+  TAG_FILTER_KEY: "monitoring"
+  TAG_FILTER_VALUE: "enabled"
+  
+  # VPC 필터링 (EKS와 같은 VPC 내 리소스만)
+  VPC_FILTER_ENABLED: "false"
+  TARGET_VPC_ID: ""
+  
+  # DB 접속 시크릿 이름 (Exporter가 DB에 연결할 때 사용)
+  MYSQL_SECRET_NAME: "db-monitoring-mysql-credentials"
+  POSTGRESQL_SECRET_NAME: "db-monitoring-postgresql-credentials"
+  MSSQL_SECRET_NAME: "db-monitoring-mssql-credentials"
+
+---
+# =============================================================================
+# DB 접속 시크릿 (모니터링 전용 계정)
+# ⚠️ 보안: 평문 패스워드를 이 YAML에 하드코딩하지 마세요 (git 노출 위험).
+#    아래 Secret은 런타임에 kubectl 또는 AWS Secrets Manager(External Secrets)로 주입합니다.
+#
+#  [방법 A] kubectl 로 런타임 생성 (환경변수 MON_DB_PASSWORD 사용):
+#    kubectl create secret generic db-monitoring-mysql-credentials -n observability \
+#      --from-literal=username=monitoring \
+#      --from-literal=password="$MON_DB_PASSWORD" \
+#      --from-literal=DATA_SOURCE_NAME="monitoring:$MON_DB_PASSWORD@tcp($MYSQL_HOST:3306)/"
+#    kubectl create secret generic db-monitoring-postgresql-credentials -n observability \
+#      --from-literal=username=monitoring \
+#      --from-literal=password="$MON_DB_PASSWORD" \
+#      --from-literal=DATA_SOURCE_URI="$PG_HOST:5432/postgres?sslmode=require"
+#    kubectl create secret generic db-monitoring-mssql-credentials -n observability \
+#      --from-literal=username=monitoring \
+#      --from-literal=password="$MON_DB_PASSWORD" \
+#      --from-literal=MSSQL_HOST="$MSSQL_HOST" --from-literal=MSSQL_PORT=1433 \
+#      --from-literal=MSSQL_USER=monitoring
+#
+#  [방법 B] AWS Secrets Manager + Secrets Store CSI Driver (권장, secrets-store-csi.yaml 참조)
+#
+#  ※ mysqld_exporter v0.15+ 는 DATA_SOURCE_NAME 대신 .my.cnf 파일 마운트 방식을 사용합니다.
+#    (exporters/mysql/secret.yaml 및 deploy-all.sh 참조)
+# =============================================================================
+
+# =============================================================================
+# CronJob: 5분 주기로 디스커버리 실행
+# =============================================================================
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: db-auto-discovery
+  namespace: observability
+  labels:
+    app: db-discovery
+    component: cronjob
+  annotations:
+    description: "Aurora, RDS, ElastiCache 인스턴스를 자동 감지하여 Exporter를 관리합니다"
+spec:
+  # 5분 주기 실행 (조절 가능: "*/1 * * * *" = 1분, "0 * * * *" = 매시간)
+  schedule: "*/5 * * * *"
+  # 이전 Job이 아직 실행 중이면 새 Job 생성하지 않음
+  concurrencyPolicy: Forbid
+  # 실패한 Job 히스토리 유지 수
+  failedJobsHistoryLimit: 3
+  successfulJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      # Job 타임아웃 (5분)
+      activeDeadlineSeconds: 300
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            app: db-discovery
+            component: job
+        spec:
+          serviceAccountName: db-discovery-sa
+          restartPolicy: OnFailure
+          # [전용 이미지 통일] db-discovery-updated.sh 는 aws CLI + kubectl + jq 를 모두 쓴다. 전용 이미지
+          #   (discovery-tools, mirror-images-to-ecr.sh 가 빌드/푸시)에 kubectl/jq 가 포함되므로
+          #   별도 fetch-kubectl initContainer / 공유 emptyDir 없이 이미지 내 도구를 그대로 사용한다.
+          containers:
+            - name: discovery
+              # [Stage D-2] 이 CronJob 은 deploy-all.sh 의 deploy_auto_discovery(true 경로)가 참조한다 —
+              #   CronJob 문서만 추출해 이름(db-discovery)·suspend·소유라벨·image 를 주입하고 설치한다(scripts/db-discovery.sh 를
+              #   db-discovery-script ConfigMap 으로 마운트). image 는 전용 이미지(discovery-tools, jq/kubectl 포함) digest 로
+              #   WORKSHOP_AUTO_DISCOVERY_IMAGE 를 통해 치환되므로, 아래 aws-cli:2.15.0 은 참고 기본값일 뿐이다.
+              image: public.ecr.aws/aws-cli/aws-cli:2.15.0
+              command:
+                - /bin/bash
+                - /scripts/db-discovery-updated.sh
+                # [Stage D-2] --once: 1회 스캔 후 종료(CronJob 이 주기 실행). 없으면 db-discovery.sh 가 무한 루프로
+                #   진입해 Job activeDeadlineSeconds(300s)에 걸리고, main() 의 namespace apply(권한 없음)에서 실패한다.
+                #   검증 Job 은 env DISCOVERY_VALIDATE_ONLY=true 가 --once 보다 먼저 평가되므로 영향 없음.
+                - --once
+              envFrom:
+                - configMapRef:
+                    name: db-discovery-config
+              env:
+                # 전용 이미지에 kubectl 이 /usr/local/bin 에 포함됨(공유 볼륨 불필요).
+                - name: PATH
+                  value: "/usr/local/bin:/usr/bin:/bin"
+                - name: TEMPLATE_DIR
+                  value: "/templates"
+              volumeMounts:
+                - name: discovery-script
+                  mountPath: /scripts
+                  readOnly: true
+                - name: exporter-templates
+                  mountPath: /templates
+                  readOnly: true
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
+          volumes:
+            - name: discovery-script
+              configMap:
+                name: db-discovery-script
+                defaultMode: 0755
+            - name: exporter-templates
+              configMap:
+                name: db-exporter-templates
+
+---
+# =============================================================================
+# 디스커버리 스크립트를 ConfigMap으로 마운트
+# (실제 배포 시 db-discovery-updated.sh 내용을 여기에 넣거나,
+#  Docker 이미지에 포함시킵니다)
+# =============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: db-discovery-script
+  namespace: observability
+  labels:
+    app: db-discovery
+    component: script
+data:
+  db-discovery-updated.sh: |
+    #!/bin/bash
+    # 이 파일은 db-discovery-updated.sh 의 내용이 들어갑니다.
+    # 실제 배포 시: kubectl create configmap db-discovery-script \
+    #   --from-file=db-discovery-updated.sh=./db-discovery-updated.sh
+    # ⚠️ [OPS] 이 CronJob 은 선택 기능(Auto-Discovery)이며 아래는 placeholder 입니다.
+    # 실제 사용 시 scripts/db-discovery.sh 내용을 ConfigMap 으로 주입하세요:
+    #   kubectl create configmap db-discovery-script -n observability \
+    #     --from-file=db-discovery-updated.sh=scripts/db-discovery.sh
+    # WORKSHOP_AUTO_DISCOVERY=false(기본)면 이 CronJob 은 설치되지 않는다(게이트). true 일 때만 deploy-all.sh 가 설치한다.
+    echo "Discovery script placeholder - replace with scripts/db-discovery.sh (optional feature)"
+
+---
+# =============================================================================
+# Exporter 템플릿을 ConfigMap으로 마운트
+# =============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: db-exporter-templates
+  namespace: observability
+  labels:
+    app: db-discovery
+    component: templates
+data:
+  # 각 Exporter 템플릿 파일은 별도 ConfigMap 또는 아래에 inline으로 포함
+  # 실제 배포 시: kubectl create configmap db-exporter-templates \
+  #   --from-file=mysql-exporter-template.yaml \
+  #   --from-file=postgresql-exporter-template.yaml \
+  #   --from-file=mssql-exporter-template.yaml \
+  #   --from-file=redis-exporter-template.yaml
+  placeholder: "true"
+
+---
+# =============================================================================
+# 수동 트리거용 Job (디스커버리를 즉시 실행하고 싶을 때)
+# kubectl create job --from=cronjob/db-auto-discovery manual-discovery -n observability
+# =============================================================================

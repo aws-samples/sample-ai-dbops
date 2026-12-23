@@ -1,0 +1,6 @@
+.joblog { max-height: 60vh; overflow: auto; margin: 0; font-size: 12px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; }
+.yaml { max-height: 50vh; overflow: auto; margin: 0; font-size: 12px; white-space: pre; }
+
+/* 영어 화면: 상태 문구("Succeeded", "Running", "None (not needed for the EKS backend)")는 한국어("성공")보다 길다. 한국어 기준으로 잡은 좁은 칸에서 낱말
+   중간에 꺾이지 않게 한다: 줄은 빈칸에서만 바뀌고, 칸은 가장 긴 낱말만큼만 넓어진다. html 의 lang 은 main.jsx 가 고른 언어로 적는다 */
+html[lang="en"] [class*="awsui_status-"], html[lang="en"] [class*="awsui_status-"] * { overflow-wrap: normal; word-break: normal; }

@@ -1,0 +1,76 @@
+# optional-pgstattuple-bloat.yaml — opt-in / 기본값 OFF (매트릭스 Custom 열 D)
+#
+# scripts/build-pg-queries.py 는 legacy 파일과 postgresql/{realtime,standard,deep}.yaml 만 읽는다.
+# 이 파일은 어느 tier에도 속하지 않으므로 기본 배포에 들어가지 않는다.
+#
+# 활성화(enable):
+#   python3 scripts/build-pg-queries.py <출력경로> --optional pgstattuple-bloat
+#   또는 PG_OPTIONAL_QUERIES=pgstattuple-bloat ...
+# 비활성화(disable): 위 옵션/환경변수 제거(기본값이 OFF).
+#
+# 전제 조건 (확인 후 사용):
+#   1) CREATE EXTENSION pgstattuple; 가 대상 DB에 설치돼 있어야 한다. 미설치 시 쿼리는 실패한다.
+#   2) 함수 실행 권한이 필요하다(superuser 또는 pg_stat_scan_tables / 명시적 EXECUTE 부여).
+#   3) 비용: pgstattuple 은 대상 테이블의 모든 페이지를 읽는다(인덱스가 아닌 실제 스캔).
+#      기본 수집의 pg_deep_table_bloat / pg_deep_index_bloat 는 통계 기반 추정이므로,
+#      실측이 꼭 필요한 테이블에만 쓰고 한가한 시간대에 돌린다.
+#
+# 비용 통제:
+#   - candidates CTE 를 MATERIALIZED 로 고정해 대상 선별이 먼저 끝나게 한다. 이 힌트가 없으면
+#     플래너가 CTE 를 인라인해 LIMIT 밖의 테이블까지 pgstattuple 을 호출할 수 있다.
+#   - 대상은 영구(relpersistence='p') 일반 테이블 중 relpages 상위 5개로 제한하고,
+#     relpages 상한(131072 = 기본 8KB 블록에서 1GB)으로 거대 테이블 전체 스캔을 막는다.
+#   - cache_seconds 86400 (1일 1회). deep tier(3600s)보다 느리게 둔다.
+pg_opt_pgstattuple_bloat:
+  query: |
+    WITH candidates AS MATERIALIZED (
+      SELECT c.oid AS reloid,
+             n.nspname AS schema_name,
+             c.relname AS table_name
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relkind = 'r'
+        AND c.relpersistence = 'p'
+        AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+        AND c.relpages BETWEEN 1 AND 131072
+      ORDER BY c.relpages DESC
+      LIMIT 5
+    )
+    SELECT
+      cand.schema_name,
+      cand.table_name,
+      s.table_len,
+      s.dead_tuple_count,
+      s.dead_tuple_len,
+      s.dead_tuple_percent,
+      s.free_space,
+      s.free_percent
+    FROM candidates cand
+    CROSS JOIN LATERAL pgstattuple(cand.reloid) AS s
+  master: true
+  cache_seconds: 86400
+  metrics:
+    - schema_name:
+        usage: "LABEL"
+        description: "Schema name / 스키마 이름"
+    - table_name:
+        usage: "LABEL"
+        description: "Table name / 테이블 이름"
+    - table_len:
+        usage: "GAUGE"
+        description: "Physical table size (bytes) / 물리적 테이블 크기(바이트)"
+    - dead_tuple_count:
+        usage: "GAUGE"
+        description: "Dead tuple count (measured by scan) / 실측 데드 튜플 수"
+    - dead_tuple_len:
+        usage: "GAUGE"
+        description: "Dead tuple total length (bytes) / 데드 튜플 총 길이(바이트)"
+    - dead_tuple_percent:
+        usage: "GAUGE"
+        description: "Dead tuple percentage (measured bloat) / 데드 튜플 비율(%, 실측 bloat)"
+    - free_space:
+        usage: "GAUGE"
+        description: "Free space (bytes) / 여유 공간(바이트)"
+    - free_percent:
+        usage: "GAUGE"
+        description: "Free space percentage / 여유 공간 비율(%)"

@@ -1,0 +1,91 @@
+# ⚠️ [A10] 역할 정의 (2026-09-29)
+# ─────────────────────────────────────────────────────────────────────
+# 이 파일(allowed_actions.yaml)은 "액션 카탈로그 참조 문서"입니다.
+# 실제 정책 판정의 단일 진실 소스(SSOT)는 policy/action_policy.yaml 이며,
+# policy_engine.py 는 action_policy.yaml 만 로드합니다.
+#
+# - 런타임 판정(auto/approval/blocked): policy/action_policy.yaml (SSOT)
+# - 이 파일: 사람이 읽는 엔진별 액션 목록·주석 레퍼런스 (판정에 미사용)
+#
+# 두 파일의 분류가 다르면 action_policy.yaml 이 우선합니다.
+# 신규 액션 추가 시: ① action_policy.yaml(판정)에 먼저 추가 → ② 이 문서에도 반영.
+# ─────────────────────────────────────────────────────────────────────
+
+# =============================================================================
+# ⚠️ 참고용 파일 (NOT LOADED AT RUNTIME)
+# 이 파일은 참고용이며, policy_engine.py는 이 파일을 로드하지 않습니다.
+# 런타임 정책의 단일 소스(Single Source of Truth)는 ../policy/action_policy.yaml 입니다.
+# 액션 등급/차단 여부를 변경하려면 action_policy.yaml 을 수정하세요.
+# (예: ALTER_TABLE 은 action_policy.yaml 에서 CRITICAL=blocked 로 정의됩니다.)
+# =============================================================================
+# DB Operations Agent - Action 분류
+# ===================================
+# 모든 DB Action은 이 세 가지 카테고리 중 하나로 분류됩니다.
+# Agent는 이 분류에 따라 자동 실행, 승인 대기, 또는 거부합니다.
+
+# 자동 허용: Agent가 즉시 실행 가능
+# 이 작업들은 non-blocking이며, 서비스 영향이 최소입니다.
+auto_allowed:
+  - VACUUM              # 일반 VACUUM (concurrent, non-exclusive)
+  - VACUUM_ANALYZE      # VACUUM + ANALYZE (통계 갱신 포함)
+  - ANALYZE             # 통계 갱신만 (매우 가벼움)
+  - CREATE_INDEX_CONCURRENTLY  # Lock 없는 인덱스 생성
+  - REINDEX_CONCURRENTLY       # Lock 없는 인덱스 재구축
+  - EXPLAIN             # 실행 계획 조회 (쿼리 실행 안 함)
+
+# 승인 필요: Human Approval 후에만 실행
+# 이 작업들은 서비스 영향이 있거나, 되돌리기 어렵습니다.
+requires_approval:
+  - VACUUM_FULL         # Exclusive lock, 테이블 전체 재작성
+  - REINDEX             # Non-concurrent, 테이블 lock
+  - CLUSTER             # 테이블 물리 재정렬 (exclusive lock)
+  - ALTER_TABLE         # 스키마 변경 (영향 범위 큼)
+  - KILL_SESSION        # 세션 강제 종료 (트랜잭션 롤백)
+  - EXPLAIN_ANALYZE     # 실제 쿼리 실행 (리소스 소모)
+  - DROP_INDEX          # 인덱스 삭제 (되돌리기 어려움)
+
+# 차단: Agent가 절대 실행할 수 없음
+# 이 작업들은 데이터 손실 위험이 있습니다.
+blocked:
+  - DROP_TABLE          # 테이블 삭제
+  - TRUNCATE            # 전체 데이터 삭제
+  - DELETE              # 데이터 삭제
+  - UPDATE              # 데이터 수정
+  - INSERT              # 데이터 삽입
+  - ALTER_SYSTEM        # PostgreSQL 시스템 설정 변경
+  - CREATE_DATABASE     # 데이터베이스 생성
+  - DROP_DATABASE       # 데이터베이스 삭제
+  - CREATE_EXTENSION    # 확장 설치
+  - DROP_EXTENSION      # 확장 제거
+  - CREATE_ROLE         # 역할 생성
+  - DROP_ROLE           # 역할 삭제
+  - GRANT               # 권한 부여
+  - REVOKE              # 권한 회수
+
+# 승인 채널 설정
+approval_config:
+  channel: "sns"                    # sns | slack | email
+  timeout_minutes: 60              # 승인 대기 최대 시간
+  auto_deny_on_timeout: true       # 타임아웃 시 자동 거부
+  require_reason: true             # 승인 요청 시 사유 필수
+  notify_on_auto_action: false     # 자동 실행 시에도 알림 (false = 조용히 실행)
+
+# 위험도 레벨 (로깅/모니터링용)
+risk_levels:
+  low:
+    - ANALYZE
+    - EXPLAIN
+  medium:
+    - VACUUM
+    - VACUUM_ANALYZE
+    - CREATE_INDEX_CONCURRENTLY
+    - REINDEX_CONCURRENTLY
+  high:
+    - KILL_SESSION
+    - EXPLAIN_ANALYZE
+    - DROP_INDEX
+  critical:
+    - VACUUM_FULL
+    - REINDEX
+    - CLUSTER
+    - ALTER_TABLE

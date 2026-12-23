@@ -1,0 +1,179 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# RDS SQL Server PromQL Metrics (Production - AMP/Prometheus)
+#
+# SQL Server 하이브리드 관측: awaragi(mssql-exporter, 포트4000) + sql_exporter 사이드카(포트9399).
+#   - awaragi 제공: mssql_up/connections/deadlocks/batch_requests/page_life_expectancy/database_filesize
+#   - sql_exporter 사이드카 제공(custom-metrics/sqlserver/*.yaml): sqlserver_rt_*/sqlserver_std_*/sqlserver_deep_*
+# 아래 쿼리는 사이드카 메트릭 기준으로 배선됨 (awaragi 미제공 mssql_performance_value/waitstats/io_stall/tempdb 참조 제거).
+# AI Agent가 Tier 1B 진단에 활용할 PromQL 쿼리를 정의합니다.
+# ─────────────────────────────────────────────────────────────────────────────
+
+engine: sqlserver
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Wait Statistics (sql_exporter 사이드카: sqlserver_std_wait_stats, counter)
+#   wait_time_ms 는 counter 이므로 rate() 적용. wait_type 라벨로 분류.
+# ─────────────────────────────────────────────────────────────────────────────
+wait_stats:
+  sos_scheduler_yield:
+    query: 'rate(sqlserver_std_wait_stats_wait_time_ms{wait_type="SOS_SCHEDULER_YIELD"}[5m])'
+    description: "CPU pressure 지표 (runnable queue 대기)"
+    unit: ms_per_second
+
+  pageiolatch:
+    query: 'rate(sqlserver_std_wait_stats_wait_time_ms{wait_type=~"PAGEIOLATCH.*"}[5m])'
+    description: "Buffer pool miss → disk I/O 대기"
+    unit: ms_per_second
+
+  lck_waits:
+    query: 'rate(sqlserver_std_wait_stats_wait_time_ms{wait_type=~"LCK_M_.*"}[5m])'
+    description: "Lock 대기 (blocking)"
+    unit: ms_per_second
+    warning_threshold: 100
+    critical_threshold: 1000
+
+  writelog:
+    query: 'rate(sqlserver_std_wait_stats_wait_time_ms{wait_type="WRITELOG"}[5m])'
+    description: "트랜잭션 로그 flush 대기"
+    unit: ms_per_second
+
+  cxpacket:
+    query: 'rate(sqlserver_std_wait_stats_wait_time_ms{wait_type=~"CXPACKET|CXCONSUMER"}[5m])'
+    description: "병렬 쿼리 동기화 대기"
+    unit: ms_per_second
+
+  resource_semaphore:
+    query: 'rate(sqlserver_std_wait_stats_wait_time_ms{wait_type="RESOURCE_SEMAPHORE"}[5m])'
+    description: "메모리 grant 대기"
+    unit: ms_per_second
+    critical_threshold: 10
+
+  async_network_io:
+    query: 'rate(sqlserver_std_wait_stats_wait_time_ms{wait_type="ASYNC_NETWORK_IO"}[5m])'
+    description: "클라이언트가 결과를 느리게 소비"
+    unit: ms_per_second
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Buffer & Memory (sql_exporter 사이드카: sqlserver_rt_*)
+# ─────────────────────────────────────────────────────────────────────────────
+buffer:
+  buffer_cache_hit_ratio:
+    query: 'sqlserver_rt_buffer_cache_hit_ratio_hit_ratio'
+    description: "Buffer Cache Hit Ratio (0~1 비율)"
+    unit: ratio
+    warning_threshold: 0.95
+    critical_threshold: 0.90
+
+  page_life_expectancy:
+    query: 'sqlserver_rt_page_life_expectancy_cntr_value'
+    description: "Page가 buffer pool에 머무는 예상 시간 (초)"
+    unit: seconds
+    warning_threshold: 300
+    critical_threshold: 60
+
+  memory_grants_pending:
+    query: 'sqlserver_rt_memory_grants_pending_cntr_value'
+    description: "메모리 grant 대기 중인 쿼리 수"
+    unit: count
+    warning_threshold: 1
+    critical_threshold: 5
+
+  # ⚠️ Total/Target Server Memory: awaragi/sql_exporter 사이드카 모두 미수집.
+  #   필요 시 custom-metrics/sqlserver 에 sys.dm_os_performance_counters(Total/Target Server Memory) 수집 추가 필요.
+  #   대안: CloudWatch(FreeableMemory) 또는 memory_clerks 합산.
+  memory_clerks_total_bytes:
+    query: 'sum(sqlserver_std_memory_clerks_size_bytes)'
+    description: "Memory Clerk 합계 (bytes) — 메모리 사용 근사"
+    unit: bytes
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Query Performance (sql_exporter 사이드카: sqlserver_rt_*_sec, counter → rate)
+# ─────────────────────────────────────────────────────────────────────────────
+queries:
+  batch_requests_per_sec:
+    query: 'rate(sqlserver_rt_batch_requests_sec_cntr_value[5m])'
+    description: "초당 배치 요청 수"
+    unit: per_second
+
+  compilations_per_sec:
+    query: 'rate(sqlserver_rt_sql_compilations_sec_cntr_value[5m])'
+    description: "초당 SQL 컴파일 수"
+    unit: per_second
+    warning_threshold: 100
+
+  recompilations_per_sec:
+    query: 'rate(sqlserver_rt_sql_recompilations_sec_cntr_value[5m])'
+    description: "초당 SQL 재컴파일 수"
+    unit: per_second
+    warning_threshold: 10
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Locking & Deadlocks (awaragi 제공: mssql_deadlocks / 사이드카: blocking_sessions)
+# ─────────────────────────────────────────────────────────────────────────────
+locking:
+  deadlocks:
+    query: 'mssql_deadlocks'
+    description: "Deadlock 수 (awaragi gauge)"
+    unit: count
+    critical_threshold: 1
+
+  blocked_sessions:
+    query: 'sqlserver_rt_blocking_sessions_blocked_count'
+    description: "현재 차단된(blocked) 세션 수"
+    unit: count
+    warning_threshold: 1
+    critical_threshold: 10
+
+  blocking_max_wait_ms:
+    query: 'sqlserver_rt_blocking_sessions_max_wait_time_ms'
+    description: "blocking 체인 최대 대기 시간 (ms)"
+    unit: milliseconds
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Connections (awaragi 제공: mssql_connections / 사이드카: sqlserver_rt_connections)
+# ─────────────────────────────────────────────────────────────────────────────
+connections:
+  user_connections:
+    query: 'sum(mssql_connections)'
+    description: "현재 연결 수 (awaragi, database/state 라벨 합산)"
+    unit: count
+    warning_threshold: 200
+    critical_threshold: 500
+
+  connections_by_db:
+    query: 'sqlserver_rt_connections_connection_count'
+    description: "DB별 연결 수 (사이드카)"
+    unit: count
+
+# ─────────────────────────────────────────────────────────────────────────────
+# TempDB (sql_exporter 사이드카: sqlserver_deep_tempdb_usage, 8KB page 단위)
+# ─────────────────────────────────────────────────────────────────────────────
+tempdb:
+  tempdb_total_mb:
+    query: 'sqlserver_deep_tempdb_usage_total_pages * 8 / 1024'
+    description: "TempDB 전체 크기 (MB) — 8KB page 환산"
+    unit: megabytes
+
+  version_store_mb:
+    query: 'sqlserver_deep_tempdb_usage_version_store_pages * 8 / 1024'
+    description: "Version Store 크기 (MB) — RCSI 환경에서 중요"
+    unit: megabytes
+
+  tempdb_unallocated_mb:
+    query: 'sqlserver_deep_tempdb_usage_unallocated_pages * 8 / 1024'
+    description: "TempDB 미할당(여유) 공간 (MB)"
+    unit: megabytes
+
+# ─────────────────────────────────────────────────────────────────────────────
+# I/O (sql_exporter 사이드카: sqlserver_std_file_io, counter → rate)
+# ─────────────────────────────────────────────────────────────────────────────
+io:
+  io_stall_read_ms:
+    query: 'rate(sqlserver_std_file_io_io_stall_read_ms[5m])'
+    description: "Read I/O stall rate (ms/sec)"
+    unit: ms_per_second
+
+  io_stall_write_ms:
+    query: 'rate(sqlserver_std_file_io_io_stall_write_ms[5m])'
+    description: "Write I/O stall rate (ms/sec)"
+    unit: ms_per_second

@@ -1,0 +1,128 @@
+{
+  "TraceSummaries": [
+    {
+      "Id": "1-6af6f319-aaaabbbbccccdddd00000001", "StartTime": "2026-11-17T11:40:01Z",
+      "Duration": 5.21, "ResponseTime": 5.2, "HasFault": true, "HasError": false, "HasThrottle": false,
+      "IsPartial": false,
+      "Http": {"HttpURL": "http://__PRIVATE_IP__:8080/orders", "HttpStatus": 502, "HttpMethod": "POST",
+               "UserAgent": "python-requests/2.32", "ClientIp": "__PRIVATE_IP__"},
+      "Annotations": {
+        "aws.local.environment": [{"AnnotationValue": {"StringValue": "eks:shop-cluster/shop"}}],
+        "aws.local.operation": [{"AnnotationValue": {"StringValue": "POST /orders"}}],
+        "aws.local.service": [{"AnnotationValue": {"StringValue": "order-api"}}]
+      },
+      "Users": [{"UserName": "loadgen"}],
+      "ServiceIds": [
+        {"Name": "order-api", "Names": ["order-api"], "AccountId": "111122223333", "Type": "client"},
+        {"Name": "order-api", "Names": ["order-api"], "AccountId": "111122223333", "Type": "AWS::EKS::Container"},
+        {"Name": "payment-service", "Names": ["payment-service"], "AccountId": "111122223333", "Type": "AWS::EKS::Container"}
+      ],
+      "EntryPoint": {"Name": "order-api", "Names": ["order-api"], "AccountId": "111122223333", "Type": "AWS::EKS::Container"},
+      "FaultRootCauses": [
+        {"Services": [
+          {"Name": "order-api", "Names": ["order-api"], "Type": "AWS::EKS::Container", "AccountId": "111122223333",
+           "EntityPath": [{"Name": "order-api", "Exceptions": [], "Remote": false},
+                          {"Name": "payment-service", "Exceptions": [], "Remote": true}],
+           "Inferred": false},
+          {"Name": "payment-service", "Names": ["payment-service"], "Type": "AWS::EKS::Container", "AccountId": "111122223333",
+           "EntityPath": [{"Name": "payment-service", "Exceptions": [], "Remote": false},
+                          {"Name": "__RDS_HOST__", "Remote": true, "Exceptions": [
+                            {"Name": "OperationalError",
+                             "Message": "(20003) Adaptive Server connection timed out (__RDS_HOST__:1433) from __PRIVATE_IP__"}]}],
+           "Inferred": false}
+        ], "ClientImpacting": true}
+      ],
+      "ErrorRootCauses": [], "ResponseTimeRootCauses": []
+    },
+    {
+      "Id": "1-6af6f319-aaaabbbbccccdddd00000002", "StartTime": "2026-11-17T11:41:07Z",
+      "Duration": 5.11, "ResponseTime": 5.1, "HasFault": true, "HasError": false, "HasThrottle": false,
+      "IsPartial": false,
+      "Http": {"HttpURL": "http://__PRIVATE_IP__:8080/orders", "HttpStatus": 502, "HttpMethod": "POST"},
+      "Annotations": {
+        "aws.local.environment": [{"AnnotationValue": {"StringValue": "eks:shop-cluster/shop"}}],
+        "aws.local.operation": [{"AnnotationValue": {"StringValue": "POST /orders"}}]
+      },
+      "ServiceIds": [
+        {"Name": "order-api", "Names": ["order-api"], "AccountId": "111122223333", "Type": "AWS::EKS::Container"},
+        {"Name": "payment-service", "Names": ["payment-service"], "AccountId": "111122223333", "Type": "AWS::EKS::Container"}
+      ],
+      "EntryPoint": {"Name": "order-api", "Type": "AWS::EKS::Container"},
+      "FaultRootCauses": [
+        {"Services": [
+          {"Name": "order-api", "Names": ["order-api"], "Type": "AWS::EKS::Container", "AccountId": "111122223333",
+           "EntityPath": [{"Name": "order-api", "Exceptions": [], "Remote": false},
+                          {"Name": "payment-service", "Exceptions": [], "Remote": true}],
+           "Inferred": false},
+          {"Name": "payment-service", "Names": ["payment-service"], "Type": "AWS::EKS::Container", "AccountId": "111122223333",
+           "EntityPath": [{"Name": "payment-service", "Exceptions": [], "Remote": false},
+                          {"Name": "__RDS_HOST__", "Remote": true, "Exceptions": [
+                            {"Name": "OperationalError",
+                             "Message": "(20003) Adaptive Server connection timed out (__RDS_HOST__:1433) from __PRIVATE_IP__"}]}],
+           "Inferred": false}
+        ], "ClientImpacting": true}
+      ],
+      "ErrorRootCauses": [], "ResponseTimeRootCauses": []
+    },
+    {
+      "Id": "1-6af6f319-aaaabbbbccccdddd00000003", "StartTime": "2026-11-17T11:42:30Z",
+      "Duration": 0.031, "ResponseTime": 0.03, "HasFault": false, "HasError": true, "HasThrottle": false,
+      "IsPartial": false,
+      "Http": {"HttpURL": "http://__PRIVATE_IP__:8080/orders/unknown", "HttpStatus": 404, "HttpMethod": "GET"},
+      "Annotations": {
+        "aws.local.environment": [{"AnnotationValue": {"StringValue": "eks:shop-cluster/shop"}}],
+        "aws.local.operation": [{"AnnotationValue": {"StringValue": "GET /orders/{id}"}}]
+      },
+      "ServiceIds": [{"Name": "order-api", "Names": ["order-api"], "AccountId": "111122223333", "Type": "AWS::EKS::Container"}],
+      "EntryPoint": {"Name": "order-api", "Type": "AWS::EKS::Container"},
+      "FaultRootCauses": [],
+      "ErrorRootCauses": [
+        {"Services": [
+          {"Name": "order-api", "Names": ["order-api"], "Type": "AWS::EKS::Container", "AccountId": "111122223333",
+           "EntityPath": [{"Name": "order-api", "Remote": false,
+                           "Exceptions": [{"Name": "NotFound", "Message": "order not found"}]}],
+           "Inferred": false}
+        ], "ClientImpacting": true}
+      ],
+      "ResponseTimeRootCauses": []
+    },
+    {
+      "Id": "1-6af6f319-aaaabbbbccccdddd00000004", "StartTime": "2026-11-17T11:43:12Z",
+      "Duration": 2.41, "ResponseTime": 2.4, "HasFault": false, "HasError": false, "HasThrottle": false,
+      "IsPartial": false,
+      "Http": {"HttpURL": "http://__PRIVATE_IP__:8080/orders", "HttpStatus": 200, "HttpMethod": "POST"},
+      "Annotations": {
+        "aws.local.environment": [{"AnnotationValue": {"StringValue": "eks:shop-cluster/shop"}}],
+        "aws.local.operation": [{"AnnotationValue": {"StringValue": "POST /orders"}}]
+      },
+      "ServiceIds": [
+        {"Name": "order-api", "Names": ["order-api"], "AccountId": "111122223333", "Type": "AWS::EKS::Container"},
+        {"Name": "inventory-service", "Names": ["inventory-service"], "AccountId": "111122223333", "Type": "AWS::EKS::Container"}
+      ],
+      "EntryPoint": {"Name": "order-api", "Type": "AWS::EKS::Container"},
+      "FaultRootCauses": [], "ErrorRootCauses": [],
+      "ResponseTimeRootCauses": [
+        {"Services": [
+          {"Name": "inventory-service", "Names": ["inventory-service"], "Type": "AWS::EKS::Container",
+           "AccountId": "111122223333",
+           "EntityPath": [{"Name": "inventory-service", "Coverage": 1.0, "Remote": false},
+                          {"Name": "__PRIVATE_IP__:8080", "Coverage": 1.0, "Remote": true}],
+           "Inferred": false}
+        ], "ClientImpacting": true}
+      ]
+    },
+    {
+      "Id": "1-6af6f319-aaaabbbbccccdddd00000005", "StartTime": "2026-11-17T11:44:44Z",
+      "Duration": 0.121, "ResponseTime": 0.12, "HasFault": false, "HasError": false, "HasThrottle": false,
+      "IsPartial": false,
+      "Http": {"HttpURL": "http://__PRIVATE_IP__:8080/orders", "HttpStatus": 200, "HttpMethod": "POST"},
+      "Annotations": {
+        "aws.local.environment": [{"AnnotationValue": {"StringValue": "eks:shop-cluster/shop"}}],
+        "aws.local.operation": [{"AnnotationValue": {"StringValue": "POST /orders"}}]
+      },
+      "ServiceIds": [{"Name": "order-api", "Names": ["order-api"], "AccountId": "111122223333", "Type": "AWS::EKS::Container"}],
+      "EntryPoint": {"Name": "order-api", "Type": "AWS::EKS::Container"},
+      "FaultRootCauses": [], "ErrorRootCauses": [], "ResponseTimeRootCauses": []
+    }
+  ]
+}

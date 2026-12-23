@@ -1,0 +1,45 @@
+# AUDIT C08: 실제 노출 메트릭명 기준으로 정리됨
+# =============================================================================
+# Redis/Valkey Tier C - Deep (시간 단위, 1~24시간)
+# =============================================================================
+# big keys 탐지, 패턴별 메모리 분석 등 무거운 분석.
+# SCAN 기반이므로 큰 keyspace에서 비용이 큼 - 저빈도 수집.
+# =============================================================================
+tier: deep
+description: "big keys, 메모리 분석 - 중간 DB 부하, 저빈도"
+
+metrics:
+  - redis_key_group_count                    # --check-key-groups (config key_groups 지정 시)
+  - redis_key_group_memory_usage_bytes       # --check-key-groups
+  - redis_cluster_known_nodes                # exporter 기본
+  - redis_key_memory_usage_bytes           # 키별 메모리 (MEMORY USAGE 샘플링)
+  - redis_latest_fork_seconds                # exporter 기본 (INFO persistence)
+  - (미지원) OS 레벨 /sys 값 — ElastiCache 수집 불가, 자체관리형은 node_exporter textfile
+                                           # /sys/kernel/mm/transparent_hugepage/enabled 는 OS 레벨이므로
+                                           # node_exporter textfile collector 필요 (ElastiCache는 수집 불가)
+
+# ⚠️ [CWV-007] 실제 동작 주의 (문서-구현 일치):
+#   config.yaml 의 key_groups 를 지정해 key-group SCAN 분석을 켜면, 그 SCAN/MEMORY USAGE 작업은
+#   redis_exporter 의 --check-key-groups 로 **매 global scrape 마다** 실행됩니다. 이 tier 파일의
+#   "1~24시간 주기"는 메트릭의 '분류상 등급'일 뿐, 현재 구현에는 **이 SCAN 만 별도 저빈도로 긁는
+#   전용 scrape 경로가 없습니다**(단일 redis_exporter 가 모든 메트릭을 같은 주기로 노출).
+#   → 큰 keyspace 에서 key_groups 를 켜면 scrape 주기마다 SCAN 부하가 발생합니다.
+#   권장: key_groups 분석이 필요하면 (a) 전용 redis_exporter 인스턴스를 deep-tier 주기(예: 1~24시간)
+#   로만 scrape 하는 별도 job 을 두거나, (b) 운영상 scrape_interval 자체를 길게 설정하십시오.
+#   (전용 저빈도 경로는 배포 구조 변경이 필요한 향후 과제입니다.)
+
+# ---------------------------------------------------------------------------
+# GAP-2026-10-14 신규 (redis-custom-metrics.lua / MEMORY STATS 1회 — 키 순회 없음)
+# ---------------------------------------------------------------------------
+  # [공백형] 키스페이스 메타데이터 오버헤드 — "데이터는 그대로인데 메모리가 는다" 구분용
+  - redis_script_values{key="mem_overhead_hashtable_bytes"}
+  - redis_script_values{key="mem_overhead_hashtable_share"}
+  - redis_script_values{key="mem_bytes_per_key"}
+  - redis_script_values{key="cap_memory_stats"}
+
+# ---------------------------------------------------------------------------
+# GAP-2026-10-15 신규 (redis-custom-metrics.lua 14절 / 추가 명령 0건)
+# ---------------------------------------------------------------------------
+  # [공백형] 복제 백로그·클러스터 링크가 차지한 메모리 — exporter 는 mem_total_replication_buffers 까지만
+  - redis_script_values{key="mem_replication_backlog_bytes"}
+  - redis_script_values{key="mem_cluster_links_bytes"}

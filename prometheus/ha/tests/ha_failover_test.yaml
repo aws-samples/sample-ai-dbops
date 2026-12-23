@@ -1,0 +1,641 @@
+# =============================================================================
+# promtool unit tests — exporter HA failover semantics of the dbha: layer
+# =============================================================================
+# Run: python prometheus/ha/run_promtool_tests.py
+# Offline only: no Docker, no EKS, no AWS, no network.
+#
+# Label values match the actual staged deploy: base scrape jobs are
+# mysql | postgresql | mssql | redis | oracle (custom sidecar jobs are
+# *-sqlexporter), and db_engine carries the real engine identifiers
+# (aurora_mysql, aurora_postgresql, rds_sqlserver, elasticache_redis).
+#
+# Topology under test: two exporter replicas (pod=...-aaa / ...-bbb) scraping the
+# SAME database independently. instance == db_instance == DB name (stable), pod is
+# the only replica-identity label that differs.
+# =============================================================================
+rule_files:
+  - ../../recording-rules-ha-canonical.yaml
+  - ../../recording-rules-ha-aliases.yaml
+
+evaluation_interval: 30s
+
+tests:
+  # ---------------------------------------------------------------------------
+  # T1 both replicas healthy -> exactly ONE logical series, max of the two
+  # T8 a second, different DB must never be merged into the first
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: T1_both_live_one_series__T8_other_db_not_merged
+    input_series:
+      - series: 'up{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-aaa"}'
+        values: '1x20'
+      - series: 'up{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-bbb"}'
+        values: '1x20'
+      - series: 'up{job="mysql",instance="dbB",db_instance="dbB",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-ccc"}'
+        values: '1x20'
+      - series: 'mysql_global_status_threads_connected{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-aaa"}'
+        values: '10x20'
+      - series: 'mysql_global_status_threads_connected{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-bbb"}'
+        values: '14x20'
+      - series: 'mysql_global_status_threads_connected{job="mysql",instance="dbB",db_instance="dbB",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-ccc"}'
+        values: '77x20'
+    promql_expr_test:
+      - expr: dbha:mysql_global_status_threads_connected:max
+        eval_time: 5m
+        exp_samples:
+          - labels: 'dbha:mysql_global_status_threads_connected:max{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbA",instance="dbA",job="mysql",namespace="dbops",region="ap-northeast-2"}'
+            value: 14
+          - labels: 'dbha:mysql_global_status_threads_connected:max{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbB",instance="dbB",job="mysql",namespace="dbops",region="ap-northeast-2"}'
+            value: 77
+      # legacy name, same value, same single series
+      - expr: mysql:connections:max
+        eval_time: 5m
+        exp_samples:
+          - labels: 'mysql:connections:max{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbA",instance="dbA",job="mysql",namespace="dbops",region="ap-northeast-2",source="recording_rule"}'
+            value: 14
+          - labels: 'mysql:connections:max{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbB",instance="dbB",job="mysql",namespace="dbops",region="ap-northeast-2",source="recording_rule"}'
+            value: 77
+      # chart and AI read the same canonical series through the Workshop name too
+      - expr: db:mysql_threads_connected
+        eval_time: 5m
+        exp_samples:
+          - labels: 'db:mysql_threads_connected{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbA",instance="dbA",job="mysql",namespace="dbops",region="ap-northeast-2",source="recording_rule"}'
+            value: 14
+          - labels: 'db:mysql_threads_connected{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbB",instance="dbB",job="mysql",namespace="dbops",region="ap-northeast-2",source="recording_rule"}'
+            value: 77
+      - expr: db:exporter_live_replicas
+        eval_time: 5m
+        exp_samples:
+          - labels: 'db:exporter_live_replicas{account_id="111122223333",region="ap-northeast-2",db_engine="aurora_mysql",db_instance="dbA"}'
+            value: 2
+          - labels: 'db:exporter_live_replicas{account_id="111122223333",region="ap-northeast-2",db_engine="aurora_mysql",db_instance="dbB"}'
+            value: 1
+
+  # ---------------------------------------------------------------------------
+  # T2 one replica dies mid-window -> series continues on the FRESH survivor,
+  #    never on the dead replica's last (higher) value
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: T2_one_replica_dies_survivor_continues
+    input_series:
+      - series: 'up{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-aaa"}'
+        values: '1x20'
+      - series: 'up{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-bbb"}'
+        values: '1x4 0x16'
+      - series: 'mysql_global_status_threads_connected{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-aaa"}'
+        values: '10x20'
+      - series: 'mysql_global_status_threads_connected{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-bbb"}'
+        values: '14x4 _x16'
+    promql_expr_test:
+      # before the failure: max of both
+      - expr: dbha:mysql_global_status_threads_connected:max
+        eval_time: 2m
+        exp_samples:
+          - labels: 'dbha:mysql_global_status_threads_connected:max{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbA",instance="dbA",job="mysql",namespace="dbops",region="ap-northeast-2"}'
+            value: 14
+      # after the failure: survivor only, uninterrupted, not divided, not zero-filled
+      - expr: dbha:mysql_global_status_threads_connected:max
+        eval_time: 6m
+        exp_samples:
+          - labels: 'dbha:mysql_global_status_threads_connected:max{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbA",instance="dbA",job="mysql",namespace="dbops",region="ap-northeast-2"}'
+            value: 10
+      # the un-gated legacy aggregation would still be serving the dead replica's
+      # 14 at 4m (native staleness ~5m) — this is the bug the gate fixes
+      - expr: max without(pod) (mysql_global_status_threads_connected)
+        eval_time: 4m
+        exp_samples:
+          - labels: '{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbA",instance="dbA",job="mysql",namespace="dbops",region="ap-northeast-2"}'
+            value: 14
+      - expr: db:exporter_live_replicas
+        eval_time: 6m
+        exp_samples:
+          - labels: 'db:exporter_live_replicas{account_id="111122223333",region="ap-northeast-2",db_engine="aurora_mysql",db_instance="dbA"}'
+            value: 1
+
+  # ---------------------------------------------------------------------------
+  # T3 replica recovers -> back to max of two, no spike from the stale sample
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: T3_replica_recovers
+    input_series:
+      - series: 'up{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-aaa"}'
+        values: '1x30'
+      - series: 'up{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-bbb"}'
+        values: '1x4 0x8 1x18'
+      - series: 'mysql_global_status_threads_connected{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-aaa"}'
+        values: '10x30'
+      - series: 'mysql_global_status_threads_connected{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-bbb"}'
+        values: '14x4 _x8 12x18'
+    promql_expr_test:
+      - expr: dbha:mysql_global_status_threads_connected:max
+        eval_time: 5m
+        exp_samples:
+          - labels: 'dbha:mysql_global_status_threads_connected:max{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbA",instance="dbA",job="mysql",namespace="dbops",region="ap-northeast-2"}'
+            value: 10
+      - expr: dbha:mysql_global_status_threads_connected:max
+        eval_time: 9m
+        exp_samples:
+          - labels: 'dbha:mysql_global_status_threads_connected:max{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbA",instance="dbA",job="mysql",namespace="dbops",region="ap-northeast-2"}'
+            value: 12
+      - expr: db:exporter_live_replicas
+        eval_time: 9m
+        exp_samples:
+          - labels: 'db:exporter_live_replicas{account_id="111122223333",region="ap-northeast-2",db_engine="aurora_mysql",db_instance="dbA"}'
+            value: 2
+
+  # ---------------------------------------------------------------------------
+  # T4 both replicas die -> NO_DATA, never 0 and never the last held value
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: T4_both_dead_no_data
+    input_series:
+      - series: 'up{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-aaa"}'
+        values: '1x4 0x16'
+      - series: 'up{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-bbb"}'
+        values: '1x4 0x16'
+      - series: 'mysql_global_status_threads_connected{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-aaa"}'
+        values: '10x4 _x16'
+      - series: 'mysql_global_status_threads_connected{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-bbb"}'
+        values: '14x4 _x16'
+    promql_expr_test:
+      - expr: dbha:mysql_global_status_threads_connected:max
+        eval_time: 6m
+        exp_samples: []
+      - expr: mysql:connections:max
+        eval_time: 6m
+        exp_samples: []
+      - expr: db:mysql_threads_connected
+        eval_time: 6m
+        exp_samples: []
+      - expr: dbha:mysql_global_status_threads_connected:observed_at
+        eval_time: 6m
+        exp_samples: []
+      # all-down must still be reportable as 0, not no-data, so the alert fires
+      - expr: db:exporter_live_replicas
+        eval_time: 6m
+        exp_samples:
+          - labels: 'db:exporter_live_replicas{account_id="111122223333",region="ap-northeast-2",db_engine="aurora_mysql",db_instance="dbA"}'
+            value: 0
+      - expr: db:exporter_available
+        eval_time: 6m
+        exp_samples:
+          - labels: 'db:exporter_available{account_id="111122223333",region="ap-northeast-2",db_engine="aurora_mysql",db_instance="dbA"}'
+            value: 0
+      # repaired defect: count(up == 1) used to return EMPTY here, so the
+      # legacy "0 healthy scrapes" state was indistinguishable from "no target"
+      - expr: db:exporter_up_count
+        eval_time: 6m
+        exp_samples:
+          - labels: 'db:exporter_up_count{account_id="111122223333",region="ap-northeast-2",db_engine="aurora_mysql",db_instance="dbA"}'
+            value: 0
+
+  # ---------------------------------------------------------------------------
+  # T5 `up` itself goes stale (target vanished) while the metric keeps a stale
+  #    sample -> excluded. Native Prometheus staleness (~5m) must not leak.
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: T5_no_stale_up
+    input_series:
+      - series: 'up{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-aaa"}'
+        values: '1x20'
+      - series: 'up{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-bbb"}'
+        values: '1x4 _x16'
+      - series: 'mysql_global_status_threads_connected{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-aaa"}'
+        values: '10x20'
+      - series: 'mysql_global_status_threads_connected{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-bbb"}'
+        values: '999x20'
+    promql_expr_test:
+      - expr: dbha:mysql_global_status_threads_connected:max
+        eval_time: 4m
+        exp_samples:
+          - labels: 'dbha:mysql_global_status_threads_connected:max{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbA",instance="dbA",job="mysql",namespace="dbops",region="ap-northeast-2"}'
+            value: 10
+
+  # ---------------------------------------------------------------------------
+  # T6 replica is "up" but hung: metric sample is stale -> excluded
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: T6_stale_metric_while_up
+    input_series:
+      - series: 'up{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-aaa"}'
+        values: '1x20'
+      - series: 'up{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-bbb"}'
+        values: '1x20'
+      - series: 'mysql_global_status_threads_connected{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-aaa"}'
+        values: '10x20'
+      - series: 'mysql_global_status_threads_connected{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-bbb"}'
+        values: '888x4 _x16'
+    promql_expr_test:
+      - expr: dbha:mysql_global_status_threads_connected:max
+        eval_time: 5m
+        exp_samples:
+          - labels: 'dbha:mysql_global_status_threads_connected:max{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbA",instance="dbA",job="mysql",namespace="dbops",region="ap-northeast-2"}'
+            value: 10
+      # observed_at must report the surviving source's ORIGINAL sample timestamp.
+      # Evaluated at 5m15s while the last scrape was at 5m, so the expected 300 can
+      # only come from the sample itself — the evaluation time is 315.
+      - expr: dbha:mysql_global_status_threads_connected:observed_at
+        eval_time: 5m15s
+        exp_samples:
+          - labels: 'dbha:mysql_global_status_threads_connected:observed_at{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbA",instance="dbA",job="mysql",namespace="dbops",region="ap-northeast-2"}'
+            value: 300
+
+  # ---------------------------------------------------------------------------
+  # T7 counter reset on ONE replica only -> rate() per replica absorbs it,
+  #    the aggregated series shows no false spike
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: T7_counter_reset_single_replica
+    input_series:
+      - series: 'up{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-aaa"}'
+        values: '1x30'
+      - series: 'up{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-bbb"}'
+        values: '1x30'
+      - series: 'mysql_global_status_queries{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-aaa"}'
+        values: '0+60x30'
+      # replica bbb restarts at t=5m: counter drops back to 0 and climbs again
+      - series: 'mysql_global_status_queries{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-bbb"}'
+        values: '0+60x10 0+60x19'
+    promql_expr_test:
+      - expr: dbha:mysql_global_status_queries:rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'dbha:mysql_global_status_queries:rate5m{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbA",instance="dbA",job="mysql",namespace="dbops",region="ap-northeast-2"}'
+            value: 2
+      - expr: mysql:queries_per_second:max
+        eval_time: 10m
+        exp_samples:
+          - labels: 'mysql:queries_per_second:max{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbA",instance="dbA",job="mysql",namespace="dbops",region="ap-northeast-2",source="recording_rule"}'
+            value: 2
+
+  # ---------------------------------------------------------------------------
+  # T9 metric dimensions survive replica dedup, and legacy pre-summed aliases
+  #    sum AFTER dedup (dedup-then-sum != sum-then-dedup)
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: T9_dimensions_preserved_sum_after_dedup
+    input_series:
+      - series: 'up{job="postgresql",instance="pgA",db_instance="pgA",db_engine="aurora_postgresql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="pg-exporter-aaa"}'
+        values: '1x20'
+      - series: 'up{job="postgresql",instance="pgA",db_instance="pgA",db_engine="aurora_postgresql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="pg-exporter-bbb"}'
+        values: '1x20'
+      - series: 'pg_stat_activity_count{job="postgresql",instance="pgA",db_instance="pgA",db_engine="aurora_postgresql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="pg-exporter-aaa",datname="app",state="active"}'
+        values: '5x20'
+      - series: 'pg_stat_activity_count{job="postgresql",instance="pgA",db_instance="pgA",db_engine="aurora_postgresql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="pg-exporter-bbb",datname="app",state="active"}'
+        values: '9x20'
+      - series: 'pg_stat_activity_count{job="postgresql",instance="pgA",db_instance="pgA",db_engine="aurora_postgresql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="pg-exporter-aaa",datname="app",state="idle"}'
+        values: '9x20'
+      - series: 'pg_stat_activity_count{job="postgresql",instance="pgA",db_instance="pgA",db_engine="aurora_postgresql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="pg-exporter-bbb",datname="app",state="idle"}'
+        values: '5x20'
+    promql_expr_test:
+      # datname and state survive; one series per dimension combination
+      - expr: dbha:pg_stat_activity_count:max
+        eval_time: 5m
+        exp_samples:
+          - labels: 'dbha:pg_stat_activity_count:max{account_id="111122223333",datname="app",db_engine="aurora_postgresql",db_instance="pgA",instance="pgA",job="postgresql",namespace="dbops",region="ap-northeast-2",state="active"}'
+            value: 9
+          - labels: 'dbha:pg_stat_activity_count:max{account_id="111122223333",datname="app",db_engine="aurora_postgresql",db_instance="pgA",instance="pgA",job="postgresql",namespace="dbops",region="ap-northeast-2",state="idle"}'
+            value: 9
+      - expr: db:pg_active_connections
+        eval_time: 5m
+        exp_samples:
+          - labels: 'db:pg_active_connections{account_id="111122223333",datname="app",db_engine="aurora_postgresql",db_instance="pgA",instance="pgA",job="postgresql",namespace="dbops",region="ap-northeast-2",source="recording_rule",state="active"}'
+            value: 9
+      # dedup first (9+9=18); the old sum-then-max would have reported 14
+      - expr: postgresql:connections_total:max
+        eval_time: 5m
+        exp_samples:
+          - labels: 'postgresql:connections_total:max{account_id="111122223333",datname="app",db_engine="aurora_postgresql",db_instance="pgA",instance="pgA",job="postgresql",namespace="dbops",region="ap-northeast-2",source="recording_rule"}'
+            value: 18
+      - expr: max without(pod) (sum without(state) (pg_stat_activity_count))
+        eval_time: 5m
+        exp_samples:
+          - labels: '{account_id="111122223333",datname="app",db_engine="aurora_postgresql",db_instance="pgA",instance="pgA",job="postgresql",namespace="dbops",region="ap-northeast-2"}'
+            value: 14
+
+  # ---------------------------------------------------------------------------
+  # NaN / +Inf samples must never enter the aggregation
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: T10_nan_and_inf_excluded
+    input_series:
+      - series: 'up{job="redis",instance="cacheA",db_instance="cacheA",db_engine="elasticache_redis",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="redis-exporter-aaa"}'
+        values: '1x20'
+      - series: 'up{job="redis",instance="cacheA",db_instance="cacheA",db_engine="elasticache_redis",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="redis-exporter-bbb"}'
+        values: '1x20'
+      - series: 'redis_memory_used_bytes{job="redis",instance="cacheA",db_instance="cacheA",db_engine="elasticache_redis",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="redis-exporter-aaa"}'
+        values: '1024x20'
+      - series: 'redis_memory_used_bytes{job="redis",instance="cacheA",db_instance="cacheA",db_engine="elasticache_redis",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="redis-exporter-bbb"}'
+        values: 'NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN'
+    promql_expr_test:
+      - expr: dbha:redis_memory_used_bytes:max
+        eval_time: 5m
+        exp_samples:
+          - labels: 'dbha:redis_memory_used_bytes:max{account_id="111122223333",db_engine="elasticache_redis",db_instance="cacheA",instance="cacheA",job="redis",namespace="dbops",region="ap-northeast-2"}'
+            value: 1024
+
+  # ---------------------------------------------------------------------------
+  # T11 INVERSE failure of T2: the OTHER replica dies. The survivor's own value
+  #     must be served (not the dead replica's last, higher sample), proving the
+  #     gate is symmetric and not accidentally pinned to one pod.
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: T11_inverse_failure_other_replica_dies
+    input_series:
+      - series: 'up{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-aaa"}'
+        values: '1x4 0x16'
+      - series: 'up{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-bbb"}'
+        values: '1x20'
+      # the pod that DIES holds the LOWER value this time
+      - series: 'mysql_global_status_threads_connected{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-aaa"}'
+        values: '10x4 _x16'
+      - series: 'mysql_global_status_threads_connected{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-bbb"}'
+        values: '14x20'
+    promql_expr_test:
+      - expr: dbha:mysql_global_status_threads_connected:max
+        eval_time: 2m
+        exp_samples:
+          - labels: 'dbha:mysql_global_status_threads_connected:max{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbA",instance="dbA",job="mysql",namespace="dbops",region="ap-northeast-2"}'
+            value: 14
+      - expr: dbha:mysql_global_status_threads_connected:max
+        eval_time: 6m
+        exp_samples:
+          - labels: 'dbha:mysql_global_status_threads_connected:max{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbA",instance="dbA",job="mysql",namespace="dbops",region="ap-northeast-2"}'
+            value: 14
+      - expr: db:mysql_threads_connected
+        eval_time: 6m
+        exp_samples:
+          - labels: 'db:mysql_threads_connected{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbA",instance="dbA",job="mysql",namespace="dbops",region="ap-northeast-2",source="recording_rule"}'
+            value: 14
+      - expr: db:exporter_live_replicas
+        eval_time: 6m
+        exp_samples:
+          - labels: 'db:exporter_live_replicas{account_id="111122223333",region="ap-northeast-2",db_engine="aurora_mysql",db_instance="dbA"}'
+            value: 1
+      - expr: db:exporter_available
+        eval_time: 6m
+        exp_samples:
+          - labels: 'db:exporter_available{account_id="111122223333",region="ap-northeast-2",db_engine="aurora_mysql",db_instance="dbA"}'
+            value: 1
+
+  # ---------------------------------------------------------------------------
+  # T12 a DB scraped by a base job (2 replicas) AND a custom sidecar job
+  #     (1 replica). The per-DB replica count must be the largest job's replica
+  #     count (2), never the cross-job sum (3) which would make a 1-replica
+  #     deployment look highly available.
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: T12_sidecar_job_must_not_inflate_replica_count
+    input_series:
+      - series: 'up{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-aaa"}'
+        values: '1x20'
+      - series: 'up{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-bbb"}'
+        values: '1x20'
+      - series: 'up{job="mysql-sqlexporter",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-sqlexporter-zzz"}'
+        values: '1x20'
+    promql_expr_test:
+      - expr: db:exporter_live_replicas
+        eval_time: 5m
+        exp_samples:
+          - labels: 'db:exporter_live_replicas{account_id="111122223333",region="ap-northeast-2",db_engine="aurora_mysql",db_instance="dbA"}'
+            value: 2
+      - expr: db:exporter_up_count
+        eval_time: 5m
+        exp_samples:
+          - labels: 'db:exporter_up_count{account_id="111122223333",region="ap-northeast-2",db_engine="aurora_mysql",db_instance="dbA"}'
+            value: 2
+      # per-job detail stays visible for per-Deployment HA alerting
+      - expr: dbha:exporter_live_replicas_by_job
+        eval_time: 5m
+        exp_samples:
+          - labels: 'dbha:exporter_live_replicas_by_job{account_id="111122223333",region="ap-northeast-2",db_engine="aurora_mysql",db_instance="dbA",job="mysql"}'
+            value: 2
+          - labels: 'dbha:exporter_live_replicas_by_job{account_id="111122223333",region="ap-northeast-2",db_engine="aurora_mysql",db_instance="dbA",job="mysql-sqlexporter"}'
+            value: 1
+
+  # ---------------------------------------------------------------------------
+  # T13 scraping simply STOPS (no 0 sample, series just ends). Prometheus keeps
+  #     serving the last `up == 1` for the whole lookback, which used to make
+  #     db:exporter_available report 1 for ~5 minutes after the exporter was
+  #     already gone. The freshness-derived definition reports 0 instead.
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: T13_available_not_stuck_at_one_while_up_is_stale
+    input_series:
+      - series: 'up{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-aaa"}'
+        values: '1x4 _x16'
+      - series: 'mysql_global_status_threads_connected{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-aaa"}'
+        values: '10x4 _x16'
+    promql_expr_test:
+      # still inside the 90s freshness window
+      - expr: db:exporter_available
+        eval_time: 2m30s
+        exp_samples:
+          - labels: 'db:exporter_available{account_id="111122223333",region="ap-northeast-2",db_engine="aurora_mysql",db_instance="dbA"}'
+            value: 1
+      # past 90s: stale `up` is no longer evidence of availability
+      - expr: db:exporter_available
+        eval_time: 4m
+        exp_samples:
+          - labels: 'db:exporter_available{account_id="111122223333",region="ap-northeast-2",db_engine="aurora_mysql",db_instance="dbA"}'
+            value: 0
+      - expr: db:exporter_live_replicas
+        eval_time: 4m
+        exp_samples:
+          - labels: 'db:exporter_live_replicas{account_id="111122223333",region="ap-northeast-2",db_engine="aurora_mysql",db_instance="dbA"}'
+            value: 0
+      # contrast: the previous definition would still claim 1 here
+      - expr: max by (account_id, region, db_instance, db_engine) (up{db_instance!=""})
+        eval_time: 4m
+        exp_samples:
+          - labels: '{account_id="111122223333",region="ap-northeast-2",db_engine="aurora_mysql",db_instance="dbA"}'
+            value: 1
+      - expr: dbha:mysql_global_status_threads_connected:max
+        eval_time: 4m
+        exp_samples: []
+
+  # ---------------------------------------------------------------------------
+  # T14 observed_at must be the RAW SCRAPE TIME, not the evaluation time.
+  #     The gate is applied OUTSIDE timestamp(): timestamp(RAW and <gate>) would
+  #     timestamp a binary-operation result, and a computed sample carries the
+  #     evaluation time, silently turning the freshness proof into a tautology.
+  #     Fixture is deliberately asymmetric: last scrape at 240s, evaluated at 270s.
+  #     270 (not 255) is required for the mutation to be detectable: at 255 the
+  #     recording rule has not re-evaluated since 240, so the broken implementation
+  #     would return 240 by accident and the assertion would pass for the wrong
+  #     reason. At 270 the broken form evaluates and returns 270.
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: T14_observed_at_is_scrape_time_not_eval_time
+    input_series:
+      - series: 'up{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-aaa"}'
+        values: '1x8'
+      - series: 'mysql_global_status_threads_connected{job="mysql",instance="dbA",db_instance="dbA",db_engine="aurora_mysql",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mysql-exporter-aaa"}'
+        values: '10x8'
+    promql_expr_test:
+      # samples exist at 0,30,...,240. Evaluated at 270 -> must report 240.
+      - expr: dbha:mysql_global_status_threads_connected:observed_at
+        eval_time: 4m30s
+        exp_samples:
+          - labels: 'dbha:mysql_global_status_threads_connected:observed_at{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbA",instance="dbA",job="mysql",namespace="dbops",region="ap-northeast-2"}'
+            value: 240
+      # the recorded sample's OWN timestamp is the evaluation time 270, while its
+      # VALUE is the scrape time 240 — the two must not be confused
+      - expr: timestamp(dbha:mysql_global_status_threads_connected:observed_at)
+        eval_time: 4m30s
+        exp_samples:
+          - labels: '{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbA",instance="dbA",job="mysql",namespace="dbops",region="ap-northeast-2"}'
+            value: 270
+      # the broken form (gate INSIDE timestamp) returns the evaluation time 270 —
+      # this assertion is the proof that the two differ and that the rule uses the
+      # correct one
+      - expr: |
+          min without(pod, node, container, endpoint, pod_template_hash) (
+            timestamp(
+              mysql_global_status_threads_connected
+              and on(account_id, region, namespace, job, instance, pod) (
+                (up{db_instance!=""} == 1)
+                and ((time() - timestamp(up{db_instance!=""})) <= 90)
+              )
+              and ((time() - timestamp(mysql_global_status_threads_connected)) <= 90)
+            )
+          )
+        eval_time: 4m30s
+        exp_samples:
+          - labels: '{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbA",instance="dbA",job="mysql",namespace="dbops",region="ap-northeast-2"}'
+            value: 270
+      # value and source time stay consistent at the same instant
+      - expr: dbha:mysql_global_status_threads_connected:max
+        eval_time: 4m30s
+        exp_samples:
+          - labels: 'dbha:mysql_global_status_threads_connected:max{account_id="111122223333",db_engine="aurora_mysql",db_instance="dbA",instance="dbA",job="mysql",namespace="dbops",region="ap-northeast-2"}'
+            value: 10
+      # once the scrape is older than the 90s budget both value and time disappear
+      - expr: dbha:mysql_global_status_threads_connected:observed_at
+        eval_time: 6m
+        exp_samples: []
+      - expr: dbha:mysql_global_status_threads_connected:max
+        eval_time: 6m
+        exp_samples: []
+
+  # ---------------------------------------------------------------------------
+  # ORA1 Oracle gauge + counter through the same HA contract. Oracle was absent
+  #      from the spec until the inventory regex was widened, so the whole engine
+  #      had no replica-dedup, no liveness gate and no source timestamp.
+  #      Real staged labels: job="oracle", db_engine="rds_oracle".
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: ORA1_oracle_gauge_and_counter_failover
+    input_series:
+      - series: 'up{job="oracle",instance="oraA",db_instance="oraA",db_engine="rds_oracle",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="oracledb-exporter-aaa"}'
+        values: '1x20'
+      - series: 'up{job="oracle",instance="oraA",db_instance="oraA",db_engine="rds_oracle",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="oracledb-exporter-bbb"}'
+        values: '1x4 0x16'
+      # gauge: active sessions, replica bbb reports the higher value then dies
+      - series: 'oracledb_rt_sessions_summary_active_sessions{job="oracle",instance="oraA",db_instance="oraA",db_engine="rds_oracle",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="oracledb-exporter-aaa"}'
+        values: '12x20'
+      - series: 'oracledb_rt_sessions_summary_active_sessions{job="oracle",instance="oraA",db_instance="oraA",db_engine="rds_oracle",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="oracledb-exporter-bbb"}'
+        values: '47x4 _x16'
+      # counter: physical reads, 50/s on aaa and 100/s on bbb
+      - series: 'oracledb_rt_sysstat_counters_physical_reads{job="oracle",instance="oraA",db_instance="oraA",db_engine="rds_oracle",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="oracledb-exporter-aaa"}'
+        values: '0+1500x20'
+      - series: 'oracledb_rt_sysstat_counters_physical_reads{job="oracle",instance="oraA",db_instance="oraA",db_engine="rds_oracle",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="oracledb-exporter-bbb"}'
+        values: '0+3000x4 _x16'
+    promql_expr_test:
+      # both live -> ONE series, max of the replicas
+      - expr: dbha:oracledb_rt_sessions_summary_active_sessions:max
+        eval_time: 2m
+        exp_samples:
+          - labels: 'dbha:oracledb_rt_sessions_summary_active_sessions:max{account_id="111122223333",db_engine="rds_oracle",db_instance="oraA",instance="oraA",job="oracle",namespace="dbops",region="ap-northeast-2"}'
+            value: 47
+      # bbb dead -> survivor's own value, not the dead replica's higher sample
+      - expr: dbha:oracledb_rt_sessions_summary_active_sessions:max
+        eval_time: 6m
+        exp_samples:
+          - labels: 'dbha:oracledb_rt_sessions_summary_active_sessions:max{account_id="111122223333",db_engine="rds_oracle",db_instance="oraA",instance="oraA",job="oracle",namespace="dbops",region="ap-northeast-2"}'
+            value: 12
+      # counter: rate() per replica FIRST, gate after -> 50/s survivor only
+      - expr: dbha:oracledb_rt_sysstat_counters_physical_reads:rate5m
+        eval_time: 6m
+        exp_samples:
+          - labels: 'dbha:oracledb_rt_sysstat_counters_physical_reads:rate5m{account_id="111122223333",db_engine="rds_oracle",db_instance="oraA",instance="oraA",job="oracle",namespace="dbops",region="ap-northeast-2"}'
+            value: 50
+      # cumulative snapshot is still published (rate_safe: false)
+      - expr: dbha:oracledb_rt_sysstat_counters_physical_reads:max
+        eval_time: 6m
+        exp_samples:
+          - labels: 'dbha:oracledb_rt_sysstat_counters_physical_reads:max{account_id="111122223333",db_engine="rds_oracle",db_instance="oraA",instance="oraA",job="oracle",namespace="dbops",region="ap-northeast-2"}'
+            value: 18000
+      # source time is the scrape time of the SURVIVING replica
+      - expr: dbha:oracledb_rt_sessions_summary_active_sessions:observed_at
+        eval_time: 5m30s
+        exp_samples:
+          - labels: 'dbha:oracledb_rt_sessions_summary_active_sessions:observed_at{account_id="111122223333",db_engine="rds_oracle",db_instance="oraA",instance="oraA",job="oracle",namespace="dbops",region="ap-northeast-2"}'
+            value: 330
+      - expr: db:exporter_live_replicas
+        eval_time: 6m
+        exp_samples:
+          - labels: 'db:exporter_live_replicas{account_id="111122223333",region="ap-northeast-2",db_engine="rds_oracle",db_instance="oraA"}'
+            value: 1
+
+  # ---------------------------------------------------------------------------
+  # ORA2 Oracle dimension labels (stat_name, wait_class, tablespace_name) must
+  #      survive replica dedup so the dashboard's per-label panels keep working,
+  #      and both replicas dying must give NO_DATA, not 0.
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: ORA2_oracle_dimensions_preserved_and_all_dead_no_data
+    input_series:
+      - series: 'up{job="oracle",instance="oraA",db_instance="oraA",db_engine="rds_oracle",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="oracledb-exporter-aaa"}'
+        values: '1x12 0x12'
+      - series: 'up{job="oracle",instance="oraA",db_instance="oraA",db_engine="rds_oracle",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="oracledb-exporter-bbb"}'
+        values: '1x12 0x12'
+      - series: 'oracledb_rt_redo_contention_value{job="oracle",instance="oraA",db_instance="oraA",db_engine="rds_oracle",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="oracledb-exporter-aaa",stat_name="redo log space requests"}'
+        values: '0+60x12 _x12'
+      - series: 'oracledb_rt_redo_contention_value{job="oracle",instance="oraA",db_instance="oraA",db_engine="rds_oracle",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="oracledb-exporter-bbb",stat_name="redo log space requests"}'
+        values: '0+60x12 _x12'
+      - series: 'oracledb_rt_redo_contention_value{job="oracle",instance="oraA",db_instance="oraA",db_engine="rds_oracle",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="oracledb-exporter-aaa",stat_name="redo entries"}'
+        values: '0+300x12 _x12'
+      - series: 'oracledb_rt_redo_contention_value{job="oracle",instance="oraA",db_instance="oraA",db_engine="rds_oracle",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="oracledb-exporter-bbb",stat_name="redo entries"}'
+        values: '0+300x12 _x12'
+      - series: 'oracledb_deep_tablespace_usage_used_pct{job="oracle",instance="oraA",db_instance="oraA",db_engine="rds_oracle",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="oracledb-exporter-aaa",tablespace_name="USERS"}'
+        values: '91x12 _x12'
+      - series: 'oracledb_deep_tablespace_usage_used_pct{job="oracle",instance="oraA",db_instance="oraA",db_engine="rds_oracle",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="oracledb-exporter-bbb",tablespace_name="USERS"}'
+        values: '91x12 _x12'
+      - series: 'oracledb_deep_tablespace_usage_used_pct{job="oracle",instance="oraA",db_instance="oraA",db_engine="rds_oracle",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="oracledb-exporter-aaa",tablespace_name="SYSAUX"}'
+        values: '40x12 _x12'
+      - series: 'oracledb_deep_tablespace_usage_used_pct{job="oracle",instance="oraA",db_instance="oraA",db_engine="rds_oracle",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="oracledb-exporter-bbb",tablespace_name="SYSAUX"}'
+        values: '40x12 _x12'
+    promql_expr_test:
+      # stat_name kept: two separate series, deduped across replicas (2/s and 10/s)
+      - expr: dbha:oracledb_rt_redo_contention_value:rate5m
+        eval_time: 5m
+        exp_samples:
+          - labels: 'dbha:oracledb_rt_redo_contention_value:rate5m{account_id="111122223333",db_engine="rds_oracle",db_instance="oraA",instance="oraA",job="oracle",namespace="dbops",region="ap-northeast-2",stat_name="redo entries"}'
+            value: 10
+          - labels: 'dbha:oracledb_rt_redo_contention_value:rate5m{account_id="111122223333",db_engine="rds_oracle",db_instance="oraA",instance="oraA",job="oracle",namespace="dbops",region="ap-northeast-2",stat_name="redo log space requests"}'
+            value: 2
+      # tablespace_name kept, and replica dedup happens BEFORE any sum: the two
+      # tablespaces stay separate instead of being doubled by two replicas
+      - expr: dbha:oracledb_deep_tablespace_usage_used_pct:max
+        eval_time: 5m
+        exp_samples:
+          - labels: 'dbha:oracledb_deep_tablespace_usage_used_pct:max{account_id="111122223333",db_engine="rds_oracle",db_instance="oraA",instance="oraA",job="oracle",namespace="dbops",region="ap-northeast-2",tablespace_name="SYSAUX"}'
+            value: 40
+          - labels: 'dbha:oracledb_deep_tablespace_usage_used_pct:max{account_id="111122223333",db_engine="rds_oracle",db_instance="oraA",instance="oraA",job="oracle",namespace="dbops",region="ap-northeast-2",tablespace_name="USERS"}'
+            value: 91
+      # every Oracle source dead -> empty vector, never 0, never the held value
+      - expr: dbha:oracledb_rt_redo_contention_value:rate5m
+        eval_time: 9m
+        exp_samples: []
+      - expr: dbha:oracledb_deep_tablespace_usage_used_pct:max
+        eval_time: 9m
+        exp_samples: []
+      - expr: dbha:oracledb_deep_tablespace_usage_used_pct:observed_at
+        eval_time: 9m
+        exp_samples: []
+      - expr: db:exporter_available
+        eval_time: 9m
+        exp_samples:
+          - labels: 'db:exporter_available{account_id="111122223333",region="ap-northeast-2",db_engine="rds_oracle",db_instance="oraA"}'
+            value: 0

@@ -1,0 +1,833 @@
+# =============================================================================
+# NOTE (2026-09-03): For self-managed PostgreSQL on EC2, you can now use CloudWatch Database Insights
+# instead of these custom queries. Install the CloudWatch Agent to get DB Load (AAS), Top SQL, Wait Events,
+# and Host Metrics natively. See: https://aws.amazon.com/blogs/database/monitor-self-managed-databases-with-amazon-cloudwatch-database-insights/
+# Other engines (MySQL, SQL Server, Oracle) are not yet supported — these custom queries remain necessary.
+# 참고 (2026-09-03): EC2 자체 관리형 PostgreSQL은 CloudWatch Agent 설치 시 Database Insights를 통해
+# DB Load(AAS), Top SQL, Wait Events, Host Metrics를 네이티브로 수집할 수 있습니다.
+# 이 경우 아래 커스텀 쿼리 대신 Database Insights 사용을 권장합니다.
+# 다른 엔진(MySQL, SQL Server, Oracle)은 아직 미지원 — 커스텀 쿼리가 여전히 필요합니다.
+
+# PostgreSQL Tier C — Deep Analysis (시간 단위, 1~24시간 조절 가능)
+# PostgreSQL 티어 C — 심층 분석 (시간 단위, 1~24시간 조절 가능)
+# =============================================================================
+# Medium DB load queries for capacity planning and optimization.
+# 용량 계획 및 최적화를 위한 중간 DB 부하 쿼리.
+#
+# Format: postgres_exporter custom query YAML
+# =============================================================================
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Table Bloat Estimation / 테이블 팽창 추정
+# Estimate wasted space from dead tuples
+# 데드 튜플로 인한 낭비 공간 추정
+# ─────────────────────────────────────────────────────────────────────────────
+pg_deep_table_bloat:
+  # 서버의 모든 데이터베이스에서 실행한다 (master: false). 전에는 접속 주소의 데이터베이스(postgres)에서만 실행해
+  # 다른 데이터베이스의 테이블이 빠졌다. 원래 쿼리를 그대로 감싸고 database 라벨만 더했다.
+  query: |
+    SELECT current_database() AS database, q.*
+    FROM (
+      SELECT
+        schemaname AS schema_name,
+        relname AS table_name,
+        n_live_tup AS live_tuples,
+        n_dead_tup AS dead_tuples,
+        pg_relation_size(relid) AS table_size_bytes,
+        pg_total_relation_size(relid) AS total_size_bytes,
+        CASE WHEN (n_live_tup + n_dead_tup) > 0  -- [REL-012] live=0,dead>0 테이블도 올바른 bloat% 산출
+          THEN round((n_dead_tup::numeric / (n_live_tup + n_dead_tup)) * 100, 2)
+          ELSE 0
+        END AS bloat_pct,
+        -- 수동 VACUUM(last_vacuum)과 자동(last_autovacuum) 중 더 최근 것 기준 (오경보 방지)
+        COALESCE(EXTRACT(EPOCH FROM (now() - GREATEST(
+          COALESCE(last_vacuum, '1970-01-01'::timestamptz),
+          COALESCE(last_autovacuum, '1970-01-01'::timestamptz)
+        ))), -1) AS seconds_since_last_vacuum,
+        COALESCE(EXTRACT(EPOCH FROM (now() - GREATEST(
+          COALESCE(last_analyze, '1970-01-01'::timestamptz),
+          COALESCE(last_autoanalyze, '1970-01-01'::timestamptz)
+        ))), -1) AS seconds_since_last_analyze
+      FROM pg_stat_user_tables
+      WHERE n_dead_tup > 10000
+      ORDER BY n_dead_tup DESC
+      LIMIT 30
+    ) q
+  master: false
+  metrics:
+    - database:
+        usage: "LABEL"
+        description: "Database name / 데이터베이스 이름"
+    - schema_name:
+        usage: "LABEL"
+        description: "Schema name / 스키마 이름"
+    - table_name:
+        usage: "LABEL"
+        description: "Table name / 테이블 이름"
+    - live_tuples:
+        usage: "GAUGE"
+        description: "Live tuple count / 라이브 튜플 수"
+    - dead_tuples:
+        usage: "GAUGE"
+        description: "Dead tuple count / 데드 튜플 수"
+    - table_size_bytes:
+        usage: "GAUGE"
+        description: "Table size (bytes) / 테이블 크기(바이트)"
+    - total_size_bytes:
+        usage: "GAUGE"
+        description: "Total size including indexes (bytes) / 인덱스 포함 총 크기(바이트)"
+    - bloat_pct:
+        usage: "GAUGE"
+        description: "Estimated bloat percentage / 추정 팽창 비율(%)"
+    - seconds_since_last_vacuum:
+        usage: "GAUGE"
+        description: "Seconds since last autovacuum (-1 = never) / 마지막 autovacuum 이후 시간(초)"
+    - seconds_since_last_analyze:
+        usage: "GAUGE"
+        description: "Seconds since last autoanalyze (-1 = never) / 마지막 autoanalyze 이후 시간(초)"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Index Bloat Estimation / 인덱스 팽창 추정
+# Uses pg_stat_user_indexes + pg_relation_size
+# ─────────────────────────────────────────────────────────────────────────────
+pg_deep_index_bloat:
+  # 서버의 모든 데이터베이스에서 실행한다 (master: false). 전에는 접속 주소의 데이터베이스(postgres)에서만 실행해
+  # 다른 데이터베이스의 테이블이 빠졌다. 원래 쿼리를 그대로 감싸고 database 라벨만 더했다.
+  query: |
+    SELECT current_database() AS database, q.*
+    FROM (
+      SELECT
+        schemaname AS schema_name,
+        relname AS table_name,
+        indexrelname AS index_name,
+        idx_scan AS index_scans,
+        pg_relation_size(indexrelid) AS index_size_bytes,
+        pg_relation_size(relid) AS table_size_bytes,
+        CASE WHEN pg_relation_size(relid) > 0
+          THEN round(pg_relation_size(indexrelid)::numeric / pg_relation_size(relid), 4)
+          ELSE 0 END AS index_to_table_ratio
+      FROM pg_stat_user_indexes
+      WHERE pg_relation_size(indexrelid) > 10485760
+      ORDER BY pg_relation_size(indexrelid) DESC
+      LIMIT 30
+    ) q
+  master: false
+  metrics:
+    - database:
+        usage: "LABEL"
+        description: "Database name / 데이터베이스 이름"
+    - schema_name:
+        usage: "LABEL"
+        description: "Schema name / 스키마 이름"
+    - table_name:
+        usage: "LABEL"
+        description: "Table name / 테이블 이름"
+    - index_name:
+        usage: "LABEL"
+        description: "Index name / 인덱스 이름"
+    - index_scans:
+        usage: "COUNTER"
+        description: "Index scan count / 인덱스 스캔 수"
+    - index_size_bytes:
+        usage: "GAUGE"
+        description: "Index size (bytes) / 인덱스 크기(바이트)"
+    - table_size_bytes:
+        usage: "GAUGE"
+        description: "Parent table size (bytes) / 상위 테이블 크기(바이트)"
+    - index_to_table_ratio:
+        usage: "GAUGE"
+        description: "Index/table size ratio / 인덱스/테이블 크기 비율"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Unused Indexes / 미사용 인덱스
+# Indexes with zero scans since stats reset
+# 통계 리셋 이후 스캔이 0인 인덱스
+# ─────────────────────────────────────────────────────────────────────────────
+pg_deep_unused_indexes:
+  # 서버의 모든 데이터베이스에서 실행한다 (master: false). 전에는 접속 주소의 데이터베이스(postgres)에서만 실행해
+  # 다른 데이터베이스의 테이블이 빠졌다. 원래 쿼리를 그대로 감싸고 database 라벨만 더했다.
+  query: |
+    SELECT current_database() AS database, q.*
+    FROM (
+      SELECT
+        schemaname AS schema_name,
+        relname AS table_name,
+        indexrelname AS index_name,
+        idx_scan AS index_scans,
+        pg_relation_size(indexrelid) AS index_size_bytes,
+        idx_tup_read AS tuples_read,
+        idx_tup_fetch AS tuples_fetched
+      FROM pg_stat_user_indexes
+      WHERE idx_scan = 0
+        AND pg_relation_size(indexrelid) > 1048576
+      ORDER BY pg_relation_size(indexrelid) DESC
+      LIMIT 30
+    ) q
+  master: false
+  metrics:
+    - database:
+        usage: "LABEL"
+        description: "Database name / 데이터베이스 이름"
+    - schema_name:
+        usage: "LABEL"
+        description: "Schema name / 스키마 이름"
+    - table_name:
+        usage: "LABEL"
+        description: "Table name / 테이블 이름"
+    - index_name:
+        usage: "LABEL"
+        description: "Index name / 인덱스 이름"
+    - index_scans:
+        usage: "GAUGE"
+        description: "Index scans (should be 0) / 인덱스 스캔(0이어야 함)"
+    - index_size_bytes:
+        usage: "GAUGE"
+        description: "Index size (bytes) / 인덱스 크기(바이트)"
+    - tuples_read:
+        usage: "COUNTER"
+        description: "Tuples read via this index / 이 인덱스로 읽은 튜플"
+    - tuples_fetched:
+        usage: "COUNTER"
+        description: "Tuples fetched via this index / 이 인덱스로 페치된 튜플"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# XID Age / Transaction ID Wraparound Risk
+# XID Age / 트랜잭션 ID 순환 위험
+# Critical: approaching 2^31 requires emergency VACUUM FREEZE
+# 중요: 2^31 접근 시 긴급 VACUUM FREEZE 필요
+# ─────────────────────────────────────────────────────────────────────────────
+# E+ 중복 방지: postgres_exporter v0.16 의 pg_database_wraparound 컬렉터(defaultDisabled, opt-in)가
+# 같은 datname 차원으로 age(datfrozenxid) 와 mxid_age(datminmxid) 를 이미 내보낸다
+# (collector/pg_database_wraparound.go: *_age_datfrozenxid_seconds / *_age_datminmxid_seconds).
+# 따라서 이 DB 단위 쿼리에는 MultiXact 지표를 추가하지 않는다. 공백은 테이블 단위뿐이므로
+# MXID 확장은 아래 pg_deep_table_xid_age 에만 적용한다.
+pg_deep_xid_age:
+  query: |
+    SELECT
+      datname AS database,
+      age(datfrozenxid) AS database_xid_age,
+      2147483647 - age(datfrozenxid) AS xids_remaining,
+      round(age(datfrozenxid)::numeric / 2147483647 * 100, 2) AS xid_usage_pct
+    FROM pg_database
+    WHERE datname NOT LIKE 'template%'
+      AND datname != 'rdsadmin'
+    ORDER BY age(datfrozenxid) DESC
+  master: true
+  metrics:
+    - database:
+        usage: "LABEL"
+        description: "Database name / 데이터베이스 이름"
+    - database_xid_age:
+        usage: "GAUGE"
+        description: "Database XID age / 데이터베이스 XID 나이"
+    - xids_remaining:
+        usage: "GAUGE"
+        description: "XIDs remaining before wraparound / 순환까지 남은 XID"
+    - xid_usage_pct:
+        usage: "GAUGE"
+        description: "XID space usage percentage / XID 공간 사용률(%)"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Per-Table XID Age / 테이블별 XID Age
+# Tables closest to requiring VACUUM FREEZE
+# VACUUM FREEZE가 가장 시급한 테이블
+# ─────────────────────────────────────────────────────────────────────────────
+pg_deep_table_xid_age:
+  # 서버의 모든 데이터베이스에서 실행한다 (master: false). 전에는 접속 주소의 데이터베이스(postgres)에서만 실행해
+  # 다른 데이터베이스의 테이블이 빠졌다. 원래 쿼리를 그대로 감싸고 database 라벨만 더했다.
+  query: |
+    SELECT current_database() AS database, q.*
+    FROM (
+      SELECT
+        s.schemaname AS schema_name,
+        s.relname AS table_name,
+        age(c.relfrozenxid) AS table_xid_age,
+        2147483647 - age(c.relfrozenxid) AS xids_remaining,
+        pg_total_relation_size(s.relid) AS total_size_bytes,
+        -- MultiXact wraparound (공식 24.1.5.1 Multixacts and Wraparound):
+        -- "For each table, pg_class.relminmxid stores the oldest possible multixact ID ...
+        --  mxid_age() can be used on pg_class.relminmxid to find its age."
+        -- MXID 도 32비트 카운터이므로 XID 와 같은 2^31-1 기준으로 위험도를 본다.
+        -- relminmxid = 0 은 MXID 를 추적하지 않는 관계(파티션 부모 등)이고 mxid_age(0) 이
+        -- 비현실적으로 큰 값을 내므로 NULL 로 남긴다(익스포터가 NaN 으로 노출 → 오경보 방지).
+        CASE WHEN c.relminmxid::text::bigint > 0 THEN mxid_age(c.relminmxid) END AS table_mxid_age,
+        -- 위험비율: XID / MXID 중 더 급한 쪽의 2^31-1 소비율(%). GREATEST 는 NULL 을 무시하므로
+        -- 한쪽만 추적되면 그 값이, 둘 다 미추적이면 NULL(NaN) 이 된다.
+        round(GREATEST(
+                CASE WHEN c.relfrozenxid::text::bigint > 0 THEN age(c.relfrozenxid) END,
+                CASE WHEN c.relminmxid::text::bigint > 0 THEN mxid_age(c.relminmxid) END
+              )::numeric / 2147483647 * 100, 2) AS wraparound_usage_pct
+      FROM pg_stat_user_tables s
+      JOIN pg_class c ON c.oid = s.relid
+      -- 기존 XID 단독 정렬은 XID 는 젊지만 MXID 가 오래된 테이블을 topN 에서 누락시킨다.
+      -- 둘의 최댓값으로 정렬해 MXID 위험 블라인드를 없앤다(미추적 관계는 0 으로 밀어낸다).
+      ORDER BY GREATEST(
+                 CASE WHEN c.relfrozenxid::text::bigint > 0 THEN age(c.relfrozenxid) ELSE 0 END,
+                 CASE WHEN c.relminmxid::text::bigint > 0 THEN mxid_age(c.relminmxid) ELSE 0 END) DESC
+      LIMIT 20
+    ) q
+  master: false
+  metrics:
+    - database:
+        usage: "LABEL"
+        description: "Database name / 데이터베이스 이름"
+    - schema_name:
+        usage: "LABEL"
+        description: "Schema name / 스키마 이름"
+    - table_name:
+        usage: "LABEL"
+        description: "Table name / 테이블 이름"
+    - table_xid_age:
+        usage: "GAUGE"
+        description: "Table XID age / 테이블 XID 나이"
+    - xids_remaining:
+        usage: "GAUGE"
+        description: "XIDs remaining / 남은 XID 수"
+    - total_size_bytes:
+        usage: "GAUGE"
+        description: "Total table size (bytes) / 총 테이블 크기(바이트)"
+    - table_mxid_age:
+        usage: "GAUGE"
+        description: "Table MultiXact age via mxid_age(relminmxid) (NaN if the relation does not track MXIDs) / 테이블 MultiXact 나이 (MXID 미추적 관계는 NaN)"
+    - wraparound_usage_pct:
+        usage: "GAUGE"
+        description: "Higher of XID/MXID consumption of the 2^31-1 budget, percent (NaN if neither is tracked) / XID·MXID 중 더 급한 쪽의 2^31-1 소비율(%) (둘 다 미추적 시 NaN)"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Autovacuum Progress / Autovacuum 진행 상태
+# Running autovacuum workers and their progress
+# 실행 중인 autovacuum 워커 및 진행률
+# ─────────────────────────────────────────────────────────────────────────────
+pg_deep_autovacuum_progress:
+  # 서버의 모든 데이터베이스에서 실행한다 (master: false). 전에는 접속 주소의 데이터베이스(postgres)에서만 실행해
+  # 다른 데이터베이스의 테이블이 빠졌다. 원래 쿼리를 그대로 감싸고 database 라벨만 더했다.
+  query: |
+    SELECT current_database() AS database, q.*
+    FROM (
+      SELECT
+        s.schemaname AS schema_name,
+        s.relname AS table_name,
+        p.phase,
+        p.heap_blks_total,
+        p.heap_blks_scanned,
+        p.heap_blks_vacuumed,
+        p.index_vacuum_count,
+        -- R7-SQL-002: PG17 에서 컬럼명 변경(*_bytes/num_dead_item_ids). to_jsonb(p) 로 안전 추출.
+        COALESCE((to_jsonb(p)->>'max_dead_tuples')::numeric, (to_jsonb(p)->>'max_dead_tuple_bytes')::numeric) AS max_dead_tuples_or_bytes,
+        COALESCE((to_jsonb(p)->>'num_dead_tuples')::numeric, (to_jsonb(p)->>'num_dead_item_ids')::numeric) AS num_dead_tuples_or_items,
+        CASE WHEN p.heap_blks_total > 0
+          THEN round(p.heap_blks_scanned::numeric / p.heap_blks_total, 4)
+          ELSE 0
+        END AS scan_progress,
+        CASE WHEN p.heap_blks_total > 0
+          THEN round(p.heap_blks_vacuumed::numeric / p.heap_blks_total, 4)
+          ELSE 0
+        END AS vacuum_progress
+      FROM pg_stat_progress_vacuum p
+      JOIN pg_stat_all_tables s ON s.relid = p.relid
+    ) q
+  master: false
+  metrics:
+    - database:
+        usage: "LABEL"
+        description: "Database name / 데이터베이스 이름"
+    - schema_name:
+        usage: "LABEL"
+        description: "Schema name / 스키마 이름"
+    - table_name:
+        usage: "LABEL"
+        description: "Table name / 테이블 이름"
+    - phase:
+        usage: "LABEL"
+        description: "Current VACUUM phase / 현재 VACUUM 단계"
+    - heap_blks_total:
+        usage: "GAUGE"
+        description: "Total heap blocks / 전체 힙 블록 수"
+    - heap_blks_scanned:
+        usage: "GAUGE"
+        description: "Scanned heap blocks / 스캔 완료 힙 블록"
+    - heap_blks_vacuumed:
+        usage: "GAUGE"
+        description: "Vacuumed heap blocks / VACUUM 완료 힙 블록"
+    - index_vacuum_count:
+        usage: "GAUGE"
+        description: "Index vacuum iterations / 인덱스 VACUUM 반복 횟수"
+    - max_dead_tuples_or_bytes:
+        usage: "GAUGE"
+        description: "Max dead tuples(<=PG16)/bytes(PG17+) / 배치당 최대 데드 튜플 또는 바이트"
+    - num_dead_tuples_or_items:
+        usage: "GAUGE"
+        description: "Dead tuples(<=PG16)/dead item ids(PG17+) / 데드 튜플 또는 item id 수"
+    - scan_progress:
+        usage: "GAUGE"
+        description: "Scan progress (0~1) / 스캔 진행률"
+    - vacuum_progress:
+        usage: "GAUGE"
+        description: "Vacuum progress (0~1) / VACUUM 진행률"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# TOAST Table Analysis / TOAST 테이블 분석
+# Oversized TOAST tables increase storage cost and degrade queries
+# 비정상적으로 큰 TOAST 테이블은 저장 비용 증가 및 쿼리 성능 저하
+# ─────────────────────────────────────────────────────────────────────────────
+pg_deep_toast_analysis:
+  # 서버의 모든 데이터베이스에서 실행한다 (master: false). 전에는 접속 주소의 데이터베이스(postgres)에서만 실행해
+  # 다른 데이터베이스의 테이블이 빠졌다. 원래 쿼리를 그대로 감싸고 database 라벨만 더했다.
+  query: |
+    SELECT current_database() AS database, q.*
+    FROM (
+      SELECT
+        n.nspname AS schema_name,
+        c.relname AS table_name,
+        pg_relation_size(c.oid) AS main_size_bytes,
+        pg_total_relation_size(c.reltoastrelid) AS toast_size_bytes,
+        CASE WHEN pg_relation_size(c.oid) > 0
+          THEN round(pg_total_relation_size(c.reltoastrelid)::numeric / pg_relation_size(c.oid), 4)
+          ELSE 0
+        END AS toast_to_main_ratio
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.reltoastrelid != 0
+        AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+        AND pg_total_relation_size(c.reltoastrelid) > 1048576
+      ORDER BY pg_total_relation_size(c.reltoastrelid) DESC
+      LIMIT 20
+    ) q
+  master: false
+  metrics:
+    - database:
+        usage: "LABEL"
+        description: "Database name / 데이터베이스 이름"
+    - schema_name:
+        usage: "LABEL"
+        description: "Schema name / 스키마 이름"
+    - table_name:
+        usage: "LABEL"
+        description: "Table name / 테이블 이름"
+    - main_size_bytes:
+        usage: "GAUGE"
+        description: "Main table size (bytes) / 메인 테이블 크기(바이트)"
+    - toast_size_bytes:
+        usage: "GAUGE"
+        description: "TOAST size (bytes) / TOAST 크기(바이트)"
+    - toast_to_main_ratio:
+        usage: "GAUGE"
+        description: "TOAST/main ratio / TOAST/메인 크기 비율"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# SLRU Cache Stats / SLRU 캐시 통계
+# CLOG, Subtrans, MultiXact cache hit rates
+# ─────────────────────────────────────────────────────────────────────────────
+pg_deep_slru_stats:
+  query: |
+    SELECT
+      name,
+      blks_zeroed,
+      blks_hit,
+      blks_read,
+      blks_written,
+      flushes,
+      truncates,
+      CASE WHEN (blks_hit + blks_read) > 0
+        THEN round(blks_hit::numeric / (blks_hit + blks_read), 4)
+        ELSE 1.0
+      END AS hit_ratio
+    FROM pg_stat_slru
+  master: true
+  metrics:
+    - name:
+        usage: "LABEL"
+        description: "SLRU cache name (CommitTs, Subtrans, Xact, etc.) / SLRU 캐시 이름"
+    - blks_zeroed:
+        usage: "COUNTER"
+        description: "Zeroed blocks / 초기화된 블록 수"
+    - blks_hit:
+        usage: "COUNTER"
+        description: "Cache hits / 캐시 히트 수"
+    - blks_read:
+        usage: "COUNTER"
+        description: "Disk reads / 디스크 읽기 수"
+    - blks_written:
+        usage: "COUNTER"
+        description: "Disk writes / 디스크 쓰기 수"
+    - flushes:
+        usage: "COUNTER"
+        description: "Flush count / 플러시 횟수"
+    - truncates:
+        usage: "COUNTER"
+        description: "Truncate count / 잘라내기 횟수"
+    - hit_ratio:
+        usage: "GAUGE"
+        description: "Cache hit ratio (0~1) / 캐시 히트율"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Database Size Overview / 데이터베이스 크기 개요
+# Capacity planning — size per database
+# 용량 계획 — 데이터베이스별 크기
+# ─────────────────────────────────────────────────────────────────────────────
+pg_deep_database_sizes:
+  query: |
+    SELECT
+      s.datname AS database,
+      pg_database_size(s.datid) AS size_bytes,
+      s.numbackends AS active_connections,
+      age(d.datfrozenxid) AS xid_age   -- R3: datfrozenxid 는 pg_database 컬럼
+    FROM pg_stat_database s
+    JOIN pg_database d ON d.oid = s.datid
+    WHERE s.datname NOT LIKE 'template%'
+      AND s.datname != 'rdsadmin'
+    ORDER BY pg_database_size(s.datid) DESC
+  master: true
+  metrics:
+    - database:
+        usage: "LABEL"
+        description: "Database name / 데이터베이스 이름"
+    - size_bytes:
+        usage: "GAUGE"
+        description: "Database size (bytes) / 데이터베이스 크기(바이트)"
+    - active_connections:
+        usage: "GAUGE"
+        description: "Active connections / 활성 연결 수"
+    - xid_age:
+        usage: "GAUGE"
+        description: "XID age / XID 나이"
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# 추가 관측 항목 (2026-09-27) — deep tier (무거움 / contrib 의존)
+# ═════════════════════════════════════════════════════════════════════════════
+
+# Wait Event 샘플링 프로파일 (AAS 근사) — pg_wait_sampling (contrib)
+# ⚠️ Aurora PostgreSQL 미지원: pg_wait_sampling은 shared_preload_libraries 사용자 지정 등록이
+#    불가하여 Aurora에서는 설치·사용할 수 없음. Aurora에서 실행 시 "extension not found" 오류.
+#    → Aurora는 이 collector 대신 Performance Insights(pg_stat_activity 기반 AAS)로 대체할 것.
+#    RDS PostgreSQL/자체설치 PG에서만 사용 가능.
+# ⚠️ 사전조건(비-Aurora): shared_preload_libraries에 pg_wait_sampling 등록 + CREATE EXTENSION
+pg_deep_wait_sampling_profile:
+  query: |
+    -- Only query installed and preloaded extensions. Missing prerequisites produce no rows.
+    WITH capability AS (
+      SELECT CASE WHEN to_regclass('pg_wait_sampling_profile') IS NOT NULL
+                  AND current_setting('shared_preload_libraries', true) ~ '(^|[, ])pg_wait_sampling([, ]|$)'
+             THEN query_to_xml($extension_query$
+    SELECT
+      COALESCE(event_type, 'CPU') AS event_type,
+      COALESCE(event, 'CPU') AS event,
+      SUM(count) AS samples
+    FROM pg_wait_sampling_profile
+    WHERE event_type IS DISTINCT FROM 'Client'
+    GROUP BY event_type, event
+    ORDER BY samples DESC
+    LIMIT 30
+    $extension_query$, false, false, '')
+             END AS document
+    )
+    SELECT metric.*
+    FROM capability,
+    XMLTABLE('/table/row' PASSING capability.document
+      COLUMNS "event_type" text PATH 'event_type',
+              "event" text PATH 'event',
+              "samples" numeric PATH 'samples') AS metric
+  master: true
+  cache_seconds: 3600
+  metrics:
+    - event_type:
+        usage: "LABEL"
+        description: "Wait event type / 대기 이벤트 유형"
+    - event:
+        usage: "LABEL"
+        description: "Wait event / 대기 이벤트"
+    - samples:
+        usage: "GAUGE"
+        description: "Sample count / 누적 샘플 수 (시간 지배도 = AAS 근사)"
+
+# 공유 메모리 할당 현황 — pg_shmem_allocations
+# ⚠️ PG13+ 신설 뷰 (PG12 이하는 "relation pg_shmem_allocations does not exist" 오류)
+pg_deep_shmem_allocations:
+  query: |
+    SELECT
+      COALESCE(NULLIF(name, ''), '<unnamed>') AS allocation_name,
+      SUM(size) AS size_bytes,
+      SUM(allocated_size) AS allocated_bytes
+    FROM pg_shmem_allocations
+    GROUP BY 1
+    ORDER BY allocated_bytes DESC
+    LIMIT 20
+  master: true
+  cache_seconds: 3600
+  metrics:
+    - allocation_name:
+        usage: "LABEL"
+        description: "Allocation name (same-name areas aggregated) / 같은 이름의 영역 합산"
+    - size_bytes:
+        usage: "GAUGE"
+        description: "Used bytes / 사용 바이트"
+    - allocated_bytes:
+        usage: "GAUGE"
+        description: "Allocated bytes / 할당 바이트"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ⚠️ 온디맨드 항목 (tier 미포함 — AI Agent/수동 실행):
+#   • 행 수준 락 상세 (pgrowlocks): SELECT * FROM pgrowlocks('테이블명');
+#     → 특정 테이블 지정 필요, 락 경합 의심 테이블에만 실행
+#   • 힙 페이지 물리구조 (pageinspect): heap_page_items(get_raw_page('테이블',0))
+#     → 특정 테이블/페이지 지정 필요, bloat/HOT 정밀 진단 시
+#   • FSM/VM 상태 (pg_visibility): pg_visibility_map(relation)
+#     → 대상 테이블 지정 필요, contrib pg_visibility 설치 필요
+#   이들은 대상 지정이 필요해 정기 수집보다 온디맨드가 적합.
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# 공백/보완 확장 (2026-10-14) — deep tier (cache_seconds=3600, 카탈로그 조회 비용 큼)
+#   설계 원칙은 standard.yaml 동일 블록 머리말 참조(집계만/네이티브 중복 금지/
+#   미지원과 0 구분/read-only). 개별 인덱스·통계객체 식별은 Prometheus 가 아니라
+#   ai-agent/tools/diagnostic_evidence_tools.py 의 온디맨드 도구가 담당한다.
+# ═════════════════════════════════════════════════════════════════════════════
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [공백형] 인덱스 삭제 안전성 판정 분포
+#   현재: pg_deep_unused_indexes(deep.yaml:123) = idx_scan=0 인덱스 목록(인덱스 라벨),
+#         pg_deep_index_bloat(deep.yaml:78) = 크기 비율.
+#         내장 statio_user_indexes/stat_user_tables 는 사용량만 제공하고
+#         CloudWatch 에는 인덱스 메타데이터가 없다.
+#   부족: idx_scan=0 만으로는 **삭제 가능 여부**를 말할 수 없다. PK/제약 의존성,
+#         REPLICA IDENTITY, 내부 의존성, 정의 동일성(AM/키/opclass/collation/옵션/
+#         부분조건)이 수집 경로에 전혀 없다 → 현재 메트릭만 보고 DROP 을 제안하면 위험.
+#   신규: AI 온디맨드 도구(collect_pg_index_dependency_evidence)의 판정 규칙과 **동일
+#         우선순위**를 SQL 로 구현해 판정별 **개수/바이트 합계**만 노출(≤5 시계열).
+#         개별 인덱스 이름·정의는 여기서 노출하지 않는다(도구 레이어 담당).
+#   비용 가드: 대상 인덱스 수가 5000 을 초과하면 집계를 생략한다
+#              (pg_deep_index_drop_scope.scope_skipped=1 로 명시).
+#   ⚠️ pg_relation_size 는 duplicate_candidate/needs_review 판정 행에서만 호출한다.
+#   ⚠️ 판정은 카탈로그 사실 기반 분류이며 삭제 안전을 보증하지 않는다(report_only).
+# ─────────────────────────────────────────────────────────────────────────────
+pg_deep_index_drop_safety:
+  query: |
+    WITH guard AS (
+      SELECT COUNT(*) AS idx_count
+      FROM pg_index i
+      JOIN pg_class t ON t.oid = i.indrelid
+      JOIN pg_namespace n ON n.oid = t.relnamespace
+      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+        AND t.relkind IN ('r', 'm', 'p')
+    ), idx AS (
+      SELECT
+        i.indexrelid, i.indrelid,
+        i.indisprimary, i.indisunique, i.indisvalid, i.indisready, i.indisreplident,
+        i.indnatts, i.indnkeyatts,
+        ic.relam,
+        i.indkey::text        AS key_attnums,
+        i.indclass::text      AS opclass_oids,
+        i.indcollation::text  AS collation_oids,
+        i.indoption::text     AS index_options,
+        COALESCE(pg_get_expr(i.indpred, i.indrelid), '') AS partial_predicate,
+        COALESCE(s.idx_scan, 0) AS idx_scan,
+        EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.indexrelid) AS backs_constraint,
+        EXISTS (SELECT 1 FROM pg_depend d
+                 WHERE d.classid = 'pg_class'::regclass
+                   AND d.objid = i.indexrelid
+                   AND d.deptype = 'i'
+                   AND d.refclassid IN ('pg_constraint'::regclass, 'pg_class'::regclass)) AS internal_dependency
+      FROM pg_index i
+      JOIN pg_class ic ON ic.oid = i.indexrelid
+      JOIN pg_class t ON t.oid = i.indrelid
+      JOIN pg_namespace n ON n.oid = t.relnamespace
+      LEFT JOIN pg_stat_user_indexes s ON s.indexrelid = i.indexrelid
+      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+        AND t.relkind IN ('r', 'm', 'p')
+        AND (SELECT idx_count FROM guard) <= 5000
+    ), ident AS (
+      SELECT idx.*,
+        COUNT(*) OVER (PARTITION BY indrelid, relam, key_attnums, opclass_oids,
+                                    collation_oids, index_options, indnkeyatts, indnatts,
+                                    partial_predicate) > 1 AS has_identical_peer
+      FROM idx
+    ), verdicts AS (
+      SELECT indexrelid,
+        CASE
+          WHEN indisprimary THEN 'blocked'
+          WHEN backs_constraint OR internal_dependency THEN 'blocked'
+          WHEN indisreplident THEN 'blocked'
+          WHEN NOT indisvalid OR NOT indisready THEN 'needs_review'
+          WHEN has_identical_peer AND idx_scan = 0 THEN 'duplicate_candidate'
+          WHEN has_identical_peer THEN 'needs_review'
+          WHEN indisunique THEN 'needs_review'
+          WHEN idx_scan = 0 THEN 'needs_review'
+          ELSE 'in_use'
+        END AS drop_verdict
+      FROM ident
+    )
+    SELECT
+      drop_verdict,
+      COUNT(*) AS index_count,
+      COALESCE(SUM(CASE WHEN drop_verdict IN ('duplicate_candidate', 'needs_review')
+                        THEN pg_relation_size(indexrelid) ELSE 0 END), 0) AS reviewable_bytes
+    FROM verdicts
+    GROUP BY 1
+  master: true
+  metrics:
+    - drop_verdict:
+        usage: "LABEL"
+        description: "blocked/duplicate_candidate/needs_review/in_use / 삭제 안전성 판정"
+    - index_count:
+        usage: "GAUGE"
+        description: "Indexes with this verdict / 해당 판정 인덱스 수"
+    - reviewable_bytes:
+        usage: "GAUGE"
+        description: "Bytes of duplicate_candidate/needs_review indexes only (blocked/in_use = 0) / 검토 대상 인덱스 바이트"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [공백형] 인덱스 판정 범위 / 비용 가드 상태
+#   pg_deep_index_drop_safety 는 가드 초과 시 행을 내보내지 않는다(결측).
+#   결측을 0 으로 오해하지 않도록 범위 정보를 별도 스칼라로 항상 노출한다.
+# ─────────────────────────────────────────────────────────────────────────────
+pg_deep_index_drop_scope:
+  query: |
+    WITH guard AS (
+      SELECT COUNT(*) AS idx_count
+      FROM pg_index i
+      JOIN pg_class t ON t.oid = i.indrelid
+      JOIN pg_namespace n ON n.oid = t.relnamespace
+      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+        AND t.relkind IN ('r', 'm', 'p')
+    )
+    SELECT
+      idx_count AS candidate_indexes,
+      CASE WHEN idx_count > 5000 THEN 1 ELSE 0 END AS scope_skipped
+    FROM guard
+  master: true
+  metrics:
+    - candidate_indexes:
+        usage: "GAUGE"
+        description: "User-schema indexes considered / 판정 대상 인덱스 수"
+    - scope_skipped:
+        usage: "GAUGE"
+        description: "1 = guard exceeded, pg_deep_index_drop_safety emits no rows / 비용 가드로 판정 생략"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [공백형] 확장 통계(CREATE STATISTICS) 최신성
+#   현재: 전수 grep 결과 pg_statistic_ext 를 읽는 수집 경로가 없다(custom-metrics,
+#         prometheus, promql 전부 0건). 내장 collector 에도 없고 CloudWatch 에도 없다.
+#   부족: 다열 상관을 보정하려고 만든 확장 통계가 ANALYZE 되지 않으면 플래너가
+#         여전히 독립성 가정으로 오추정하는데, 그 상태가 전혀 관측되지 않는다.
+#   신규: 확장 통계 객체 수, 부모 테이블 ANALYZE 이력 없음/지체/대량 변경 개수.
+#   ⚠️ 통계 '값'의 존재 여부는 pg_statistic_ext_data 이며 public 권한이 아니라
+#      조회하지 않는다. 여기서는 **부모 테이블 ANALYZE 최신성 대리지표**만 쓴다.
+#      (확장 통계가 실제로 채워졌는지는 이 지표로 단정할 수 없다.)
+# ─────────────────────────────────────────────────────────────────────────────
+pg_deep_extended_stats_staleness:
+  query: |
+    SELECT
+      COUNT(*) AS stats_objects,
+      COUNT(DISTINCT e.stxrelid) AS tables_with_stats_objects,
+      COUNT(*) FILTER (WHERE st.last_analyze IS NULL AND st.last_autoanalyze IS NULL) AS parent_never_analyzed,
+      COALESCE(MAX(CASE WHEN st.last_analyze IS NOT NULL OR st.last_autoanalyze IS NOT NULL
+                        THEN EXTRACT(EPOCH FROM (now() - GREATEST(
+                               COALESCE(st.last_analyze, '1970-01-01'::timestamptz),
+                               COALESCE(st.last_autoanalyze, '1970-01-01'::timestamptz)))) END), -1)
+        AS parent_analyze_age_seconds_max,
+      COALESCE(MAX(st.n_mod_since_analyze), 0) AS parent_mod_since_analyze_max,
+      COUNT(*) FILTER (WHERE st.n_mod_since_analyze > 100000) AS parent_heavily_modified
+    FROM pg_statistic_ext e
+    JOIN pg_class c ON c.oid = e.stxrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    LEFT JOIN pg_stat_all_tables st ON st.relid = e.stxrelid
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+  master: true
+  metrics:
+    - stats_objects:
+        usage: "GAUGE"
+        description: "Extended statistics objects in user schemas / 확장 통계 객체 수"
+    - tables_with_stats_objects:
+        usage: "GAUGE"
+        description: "Distinct tables owning extended statistics / 확장 통계를 가진 테이블 수"
+    - parent_never_analyzed:
+        usage: "GAUGE"
+        description: "Objects whose table was never (auto)analyzed / 부모 테이블 ANALYZE 이력 없음"
+    - parent_analyze_age_seconds_max:
+        usage: "GAUGE"
+        description: "Oldest parent analyze age (-1 = none analyzed) / 부모 ANALYZE 최장 경과초"
+    - parent_mod_since_analyze_max:
+        usage: "GAUGE"
+        description: "Max n_mod_since_analyze of parent tables / ANALYZE 이후 최대 변경 행수"
+    - parent_heavily_modified:
+        usage: "GAUGE"
+        description: "Objects whose parent has >100k modifications since analyze / 대량 변경된 부모 테이블 수"
+
+# 백엔드 메모리 컨텍스트와 pgstattuple 실측 bloat 는 기본 수집에 넣지 않는다.
+#  - pg_backend_memory_contexts 는 조회한 자기 백엔드만 보여 준다. 수집기로 돌리면 exporter
+#    커넥션의 메모리만 남고, 열 구성이 버전마다 달라 고정 라벨/값 매핑이 깨진다. 읽기 권한도 별도다.
+#  - pgstattuple 은 확장 설치가 전제이고 대상 테이블의 모든 페이지를 읽는다. 기본 수집의
+#    pg_deep_table_bloat / pg_deep_index_bloat 는 통계 기반 추정이라 전제 없이 상시 수집이 가능하다.
+# 분리 경로: ondemand-sql/backend-memory-contexts.sql (수동 조회),
+#            optional-pgstattuple-bloat.yaml (opt-in)
+
+# 2026-10-19 PDF + official statistics view gap completion.
+# Read-only aggregates; no identifiers, SQL text, principals or conninfo labels.
+pg_deep_sequence_io:
+  query: |
+    SELECT current_database() AS database,
+           CASE WHEN schemaname IN ('pg_catalog','information_schema') OR schemaname LIKE 'pg_toast%' THEN 'system' ELSE 'user' END AS scope,
+           COUNT(*) AS sequence_count,
+           COALESCE(SUM(blks_read),0) AS blocks_read,
+           COALESCE(SUM(blks_hit),0) AS blocks_hit
+    FROM pg_statio_all_sequences
+    GROUP BY 1,2
+  master: false
+  cache_seconds: 3600
+  metrics:
+  - database:
+      usage: LABEL
+      description: Connected database
+  - scope:
+      usage: LABEL
+      description: user or system sequence scope; no sequence-name labels
+  - sequence_count:
+      usage: GAUGE
+      description: Sequences in scope; no row if none
+  - blocks_read:
+      usage: GAUGE
+      description: Cumulative sequence blocks read, not nextval calls; resets and DDL can lower sum
+  - blocks_hit:
+      usage: GAUGE
+      description: Cumulative sequence buffer hits; not sequence cache hit ratio
+pg_deep_fk_topology:
+  query: |
+    WITH f AS MATERIALIZED (
+     SELECT conrelid, confrelid, convalidated
+     FROM pg_constraint WHERE contype='f' AND conparentid=0
+    ), children AS (SELECT conrelid, COUNT(*) AS n FROM f GROUP BY conrelid),
+    parents AS (SELECT confrelid, COUNT(*) AS n FROM f GROUP BY confrelid)
+    SELECT current_database() AS database,
+           COUNT(*) AS foreign_keys,
+           COUNT(DISTINCT conrelid) AS child_tables,
+           COUNT(DISTINCT confrelid) AS parent_tables,
+           COUNT(*) FILTER (WHERE NOT convalidated) AS not_validated,
+           COALESCE((SELECT MAX(n) FROM children),0) AS max_outgoing_per_table,
+           COALESCE((SELECT MAX(n) FROM parents),0) AS max_incoming_per_table
+    FROM f
+  master: false
+  cache_seconds: 3600
+  metrics:
+  - database:
+      usage: LABEL
+      description: Connected database, FK catalogs are database-local
+  - foreign_keys:
+      usage: GAUGE
+      description: Root foreign-key definitions, partition child copies excluded; not proof of contention
+  - child_tables:
+      usage: GAUGE
+      description: Tables with outgoing FK dependencies
+  - parent_tables:
+      usage: GAUGE
+      description: Tables referenced by FK dependencies
+  - not_validated:
+      usage: GAUGE
+      description: FK definitions not validated against old rows
+  - max_outgoing_per_table:
+      usage: GAUGE
+      description: Maximum outgoing FK count, diagnostic context only
+  - max_incoming_per_table:
+      usage: GAUGE
+      description: Maximum incoming FK count, diagnostic context only

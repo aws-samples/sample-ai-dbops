@@ -1,0 +1,1674 @@
+# =============================================================================
+# NOTE (2026-09-03): For self-managed PostgreSQL on EC2, you can now use CloudWatch Database Insights
+# instead of these custom queries. Install the CloudWatch Agent to get DB Load (AAS), Top SQL, Wait Events,
+# and Host Metrics natively. See: https://aws.amazon.com/blogs/database/monitor-self-managed-databases-with-amazon-cloudwatch-database-insights/
+# Other engines (MySQL, SQL Server, Oracle) are not yet supported — these custom queries remain necessary.
+# 참고 (2026-09-03): EC2 자체 관리형 PostgreSQL은 CloudWatch Agent 설치 시 Database Insights를 통해
+# DB Load(AAS), Top SQL, Wait Events, Host Metrics를 네이티브로 수집할 수 있습니다.
+# 이 경우 아래 커스텀 쿼리 대신 Database Insights 사용을 권장합니다.
+# 다른 엔진(MySQL, SQL Server, Oracle)은 아직 미지원 — 커스텀 쿼리가 여전히 필요합니다.
+
+# PostgreSQL Tier B — Standard (분 단위, 1~60분 조절 가능)
+# PostgreSQL 티어 B — 표준 (분 단위, 1~60분 조절 가능)
+# =============================================================================
+# Top SQL, per-table stats, lock counts, replication, WAL stats.
+# Top SQL, 테이블별 통계, 락 수, 복제, WAL 통계.
+#
+# Prerequisites / 사전 요구사항:
+#   - shared_preload_libraries = 'pg_stat_statements'
+#   - track_io_timing = on
+#   - CREATE EXTENSION pg_stat_statements;
+#
+# Format: postgres_exporter custom query YAML
+# =============================================================================
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Top SQL by Total Execution Time / 총 실행 시간 기준 Top SQL
+# pg_stat_statements — top 20 by total_exec_time
+# ─────────────────────────────────────────────────────────────────────────────
+pg_std_top_sql_by_time:
+  query: |
+    -- Only query installed and preloaded extensions. Missing prerequisites produce no rows.
+    WITH capability AS (
+      SELECT CASE WHEN to_regclass('pg_stat_statements') IS NOT NULL
+                  AND current_setting('shared_preload_libraries', true) ~ '(^|[, ])pg_stat_statements([, ]|$)'
+             THEN query_to_xml($extension_query$
+    SELECT
+      -- R7-SQL-004: pg_stat_statements 는 (userid,dbid,queryid,toplevel) 단위.
+      --   queryid+db 로 집계해 사용자별 중복 행이 같은 라벨로 충돌하는 것을 방지. stddev 는 집계 불가라 제거.
+      s.queryid::text AS queryid,
+      d.datname AS database,
+      SUM(s.calls) AS calls,
+      SUM(s.total_exec_time) / 1000 AS total_time_seconds,
+      CASE WHEN SUM(s.calls) > 0 THEN (SUM(s.total_exec_time)/SUM(s.calls)) / 1000 ELSE 0 END AS avg_time_seconds,
+      SUM(s.rows) AS rows,
+      SUM(s.shared_blks_hit) AS shared_blks_hit,
+      SUM(s.shared_blks_read) AS shared_blks_read,
+      SUM(s.shared_blks_written) AS shared_blks_written,
+      SUM(s.temp_blks_read) AS temp_blks_read,
+      SUM(s.temp_blks_written) AS temp_blks_written,
+      -- R7-LIVE-06 / R8-COMPAT-01(2026-10-15): pg_stat_statements 의 blk time 컬럼명이 버전별로 다르다.
+      --   1.11(PG17+): shared_blk_read_time / local_blk_read_time (blk_read_time 은 제거됨)
+      --   1.8~1.10(PG13~PG16): blk_read_time 만 존재
+      --   COALESCE(s.shared_blk_read_time, 0) 처럼 하드 컬럼 참조를 쓰면 해당 컬럼이 없는 버전에서
+      --   "column s.shared_blk_read_time does not exist" 로 파싱 단계에서 쿼리 전체가 실패한다
+      --   (COALESCE 는 NULL 만 막고 없는 컬럼은 막지 못한다). to_jsonb(s) 로 접근해 미존재 컬럼을 0 처리.
+      SUM(COALESCE((to_jsonb(s)->>'shared_blk_read_time')::numeric, 0)
+          + COALESCE((to_jsonb(s)->>'local_blk_read_time')::numeric, 0)
+          + COALESCE((to_jsonb(s)->>'blk_read_time')::numeric, 0)) / 1000 AS blk_read_seconds,
+      SUM(COALESCE((to_jsonb(s)->>'shared_blk_write_time')::numeric, 0)
+          + COALESCE((to_jsonb(s)->>'local_blk_write_time')::numeric, 0)
+          + COALESCE((to_jsonb(s)->>'blk_write_time')::numeric, 0)) / 1000 AS blk_write_seconds,
+      -- PG-013(2026-10-15 추가): 쿼리별 계획(plan) 시간. pg_stat_statements.track_planning = on 일 때만
+      --   0 보다 커진다(off 면 0). plans/total_plan_time 은 1.8+(PG13+) 컬럼이지만 blk time 과 같은 이유로
+      --   to_jsonb 경유로 읽어 확장 버전이 낮은 환경에서도 쿼리가 깨지지 않게 한다.
+      --   stddev_plan_time 은 집계 불가(기존 stddev 제거 사유와 동일)라 수집하지 않는다.
+      SUM(COALESCE((to_jsonb(s)->>'plans')::bigint, 0)) AS plans,
+      SUM(COALESCE((to_jsonb(s)->>'total_plan_time')::numeric, 0)) / 1000 AS total_plan_seconds,
+      CASE WHEN SUM(COALESCE((to_jsonb(s)->>'plans')::bigint, 0)) > 0
+           THEN (SUM(COALESCE((to_jsonb(s)->>'total_plan_time')::numeric, 0))
+                 / SUM(COALESCE((to_jsonb(s)->>'plans')::bigint, 0))) / 1000
+           ELSE 0 END AS avg_plan_seconds,
+      SUM(s.wal_bytes) AS wal_bytes  -- PG13+
+    FROM pg_stat_statements s
+    JOIN pg_database d ON s.dbid = d.oid
+    WHERE s.calls > 0
+    GROUP BY s.queryid, d.datname
+    ORDER BY SUM(s.total_exec_time) DESC
+    LIMIT 20
+    $extension_query$, false, false, '')
+             END AS document
+    )
+    SELECT metric.*
+    FROM capability,
+    XMLTABLE('/table/row' PASSING capability.document
+      COLUMNS "queryid" text PATH 'queryid',
+              "database" text PATH 'database',
+              "calls" numeric PATH 'calls',
+              "total_time_seconds" numeric PATH 'total_time_seconds',
+              "avg_time_seconds" numeric PATH 'avg_time_seconds',
+              "rows" numeric PATH 'rows',
+              "shared_blks_hit" numeric PATH 'shared_blks_hit',
+              "shared_blks_read" numeric PATH 'shared_blks_read',
+              "shared_blks_written" numeric PATH 'shared_blks_written',
+              "temp_blks_read" numeric PATH 'temp_blks_read',
+              "temp_blks_written" numeric PATH 'temp_blks_written',
+              "blk_read_seconds" numeric PATH 'blk_read_seconds',
+              "blk_write_seconds" numeric PATH 'blk_write_seconds',
+              "plans" numeric PATH 'plans',
+              "total_plan_seconds" numeric PATH 'total_plan_seconds',
+              "avg_plan_seconds" numeric PATH 'avg_plan_seconds',
+              "wal_bytes" numeric PATH 'wal_bytes') AS metric
+  master: true
+  metrics:
+    - queryid:
+        usage: "LABEL"
+        description: "Query ID (pg_stat_statements.queryid) / 쿼리 ID"
+    - database:
+        usage: "LABEL"
+        description: "Database name / 데이터베이스 이름"
+    - calls:
+        usage: "COUNTER"
+        description: "Execution count / 실행 횟수"
+    - total_time_seconds:
+        usage: "COUNTER"
+        description: "Total execution time (seconds) / 총 실행 시간(초)"
+    - avg_time_seconds:
+        usage: "GAUGE"
+        description: "Average execution time (seconds) / 평균 실행 시간(초)"
+    - rows:
+        usage: "COUNTER"
+        description: "Total rows returned / 반환 총 행 수"
+    - shared_blks_hit:
+        usage: "COUNTER"
+        description: "Shared buffer hits / 공유 버퍼 히트"
+    - shared_blks_read:
+        usage: "COUNTER"
+        description: "Disk blocks read / 디스크 블록 읽기"
+    - shared_blks_written:
+        usage: "COUNTER"
+        description: "Blocks written / 기록된 블록"
+    - temp_blks_read:
+        usage: "COUNTER"
+        description: "Temp blocks read / 임시 블록 읽기"
+    - temp_blks_written:
+        usage: "COUNTER"
+        description: "Temp blocks written / 임시 블록 쓰기"
+    - blk_read_seconds:
+        usage: "COUNTER"
+        description: "Block read time (seconds, track_io_timing required) / 블록 읽기 시간(초)"
+    - blk_write_seconds:
+        usage: "COUNTER"
+        description: "Block write time (seconds) / 블록 쓰기 시간(초)"
+    - plans:
+        usage: "COUNTER"
+        description: "Plan count (0 if track_planning=off) / 계획 수립 횟수(track_planning=off 면 0)"
+    - total_plan_seconds:
+        usage: "COUNTER"
+        description: "Total planning time (seconds, track_planning=on) / 총 계획 시간(초)"
+    - avg_plan_seconds:
+        usage: "GAUGE"
+        description: "Average planning time (seconds) / 평균 계획 시간(초)"
+    - wal_bytes:
+        usage: "COUNTER"
+        description: "WAL bytes generated (PG13+) / WAL 생성 바이트"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Per-Table Sequential vs Index Scan / 테이블별 순차 vs 인덱스 스캔
+# Identify tables with excessive sequential scans
+# 과도한 순차 스캔이 있는 테이블 식별
+# ─────────────────────────────────────────────────────────────────────────────
+pg_std_table_scan_stats:
+  # 서버의 모든 데이터베이스에서 실행한다 (master: false). 전에는 접속 주소의 데이터베이스(postgres)에서만 실행해
+  # 다른 데이터베이스의 테이블이 빠졌다. 원래 쿼리를 그대로 감싸고 database 라벨만 더했다.
+  query: |
+    SELECT current_database() AS database, q.*
+    FROM (
+      SELECT
+        schemaname AS schema_name,
+        relname AS table_name,
+        seq_scan,
+        seq_tup_read,
+        idx_scan,
+        idx_tup_fetch,
+        n_tup_ins AS inserts,
+        n_tup_upd AS updates,
+        n_tup_del AS deletes,
+        n_tup_hot_upd AS hot_updates,
+        n_live_tup AS live_tuples,
+        n_dead_tup AS dead_tuples,
+        CASE WHEN (seq_scan + idx_scan) > 0
+          THEN round(idx_scan::numeric / (seq_scan + idx_scan), 4)
+          ELSE 0 END AS idx_scan_ratio
+      FROM pg_stat_user_tables
+      WHERE (seq_scan + idx_scan) > 100
+      ORDER BY seq_scan DESC
+      LIMIT 30
+    ) q
+  master: false
+  metrics:
+    - database:
+        usage: "LABEL"
+        description: "Database name / 데이터베이스 이름"
+    - schema_name:
+        usage: "LABEL"
+        description: "Schema name / 스키마 이름"
+    - table_name:
+        usage: "LABEL"
+        description: "Table name / 테이블 이름"
+    - seq_scan:
+        usage: "COUNTER"
+        description: "Sequential scans / 순차 스캔 수"
+    - seq_tup_read:
+        usage: "COUNTER"
+        description: "Tuples read by sequential scans / 순차 스캔 읽은 튜플 수"
+    - idx_scan:
+        usage: "COUNTER"
+        description: "Index scans / 인덱스 스캔 수"
+    - idx_tup_fetch:
+        usage: "COUNTER"
+        description: "Tuples fetched by index scans / 인덱스 스캔 페치 튜플 수"
+    - inserts:
+        usage: "COUNTER"
+        description: "Rows inserted / 삽입 행 수"
+    - updates:
+        usage: "COUNTER"
+        description: "Rows updated / 갱신 행 수"
+    - deletes:
+        usage: "COUNTER"
+        description: "Rows deleted / 삭제 행 수"
+    - hot_updates:
+        usage: "COUNTER"
+        description: "HOT updates (no index update needed) / HOT 갱신(인덱스 갱신 불필요)"
+    - live_tuples:
+        usage: "GAUGE"
+        description: "Live tuple count / 라이브 튜플 수"
+    - dead_tuples:
+        usage: "GAUGE"
+        description: "Dead tuple count / 데드 튜플 수"
+    - idx_scan_ratio:
+        usage: "GAUGE"
+        description: "Index scan ratio (0~1, higher = better) / 인덱스 스캔 비율"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Lock Counts by Type / 타입별 락 수
+# Current lock distribution across the system
+# 시스템 전체 현재 락 분포
+# ─────────────────────────────────────────────────────────────────────────────
+pg_std_lock_counts:
+  query: |
+    SELECT
+      mode AS lock_mode,
+      locktype AS lock_type,
+      COUNT(*) AS count,
+      COUNT(*) FILTER (WHERE granted) AS granted_count,
+      COUNT(*) FILTER (WHERE NOT granted) AS waiting_count,
+      (current_setting('server_version_num')::int >= 140000)::int AS waitstart_supported,
+      COUNT(*) FILTER (WHERE NOT granted AND (to_jsonb(l)->>'waitstart') IS NULL) AS waiting_age_unknown_count,
+      MAX(GREATEST(EXTRACT(EPOCH FROM (statement_timestamp() -
+          (to_jsonb(l)->>'waitstart')::timestamptz)), 0))
+          FILTER (WHERE NOT granted AND (to_jsonb(l)->>'waitstart') IS NOT NULL) AS max_wait_seconds
+    FROM pg_locks l
+    GROUP BY mode, locktype
+    ORDER BY count DESC
+  master: true
+  metrics:
+  - lock_mode:
+      usage: LABEL
+      description: Lock mode (AccessShareLock, RowExclusiveLock, etc.) / 락 모드
+  - lock_type:
+      usage: LABEL
+      description: Lock type (relation, transactionid, tuple, etc.) / 락 타입
+  - count:
+      usage: GAUGE
+      description: Total lock count / 총 락 수
+  - granted_count:
+      usage: GAUGE
+      description: Granted locks / 부여된 락 수
+  - waiting_count:
+      usage: GAUGE
+      description: Waiting (blocked) locks / 대기 중(차단된) 락 수
+  - waitstart_supported:
+      usage: GAUGE
+      description: 1 on PG14+ with pg_locks.waitstart; PG13 lock counts still available
+  - waiting_age_unknown_count:
+      usage: GAUGE
+      description: 'Waiting locks with NULL waitstart: unsupported on PG13 or transiently unknown on PG14+; not zero-duration waits'
+  - max_wait_seconds:
+      usage: GAUGE
+      description: Oldest known current lock wait in seconds, not transaction age; NaN if none known; inspect waiting_count and waiting_age_unknown_count
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Replication Details / 복제 상세
+# Streaming replication lag and slot status
+# 스트리밍 복제 지연 및 슬롯 상태
+# ─────────────────────────────────────────────────────────────────────────────
+pg_std_replication_status:
+  query: |
+    SELECT
+      client_addr::text AS client_addr,
+      application_name,
+      state,
+      -- LSN 텍스트 컬럼은 매 scrape마다 값이 바뀌어 무한 시계열을 유발하므로 노출하지 않음.
+      -- 지연은 아래 *_lag_seconds(시간) 및 replay_lag_bytes(바이트)로만 관측한다. (P-W1)
+      EXTRACT(EPOCH FROM write_lag) AS write_lag_seconds,
+      EXTRACT(EPOCH FROM flush_lag) AS flush_lag_seconds,
+      EXTRACT(EPOCH FROM replay_lag) AS replay_lag_seconds,
+      pg_wal_lsn_diff(sent_lsn, replay_lsn) AS replay_lag_bytes
+    FROM pg_stat_replication
+  master: true
+  metrics:
+    - client_addr:
+        usage: "LABEL"
+        description: "Replica client address / 레플리카 클라이언트 주소"
+    - application_name:
+        usage: "LABEL"
+        description: "Replica application name / 레플리카 어플리케이션 이름"
+    - state:
+        usage: "LABEL"
+        description: "Replication state / 복제 상태"
+    - write_lag_seconds:
+        usage: "GAUGE"
+        description: "Write lag (seconds) / 쓰기 지연(초)"
+    - flush_lag_seconds:
+        usage: "GAUGE"
+        description: "Flush lag (seconds) / 플러시 지연(초)"
+    - replay_lag_seconds:
+        usage: "GAUGE"
+        description: "Replay lag (seconds) / 재생 지연(초)"
+    - replay_lag_bytes:
+        usage: "GAUGE"
+        description: "Replay lag (bytes) / 재생 지연(바이트)"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# WAL Statistics / WAL 통계
+# WAL generation rate and sync performance (PG14+)
+# WAL 생성률 및 동기화 성능
+#
+# R8-COMPAT-02 (2026-10-15): 버전 양쪽 끝을 모두 막는다.
+#   - PG13 이하: pg_stat_wal 뷰 자체가 없다 → to_regclass 로 확인 후 query_to_xml 로 간접 실행.
+#     (뷰 이름을 쿼리문에 직접 쓰면 파싱 단계에서 전체 실패 → 이 행 외의 지표까지 같이 사라진다)
+#   - PG18: pg_stat_wal 에서 wal_write / wal_sync / wal_write_time / wal_sync_time 4개 컬럼이 제거되고
+#     WAL I/O 타이밍은 pg_stat_io 로 이동했다(PG18 release notes, "Remove read/sync columns from
+#     pg_stat_wal"). to_jsonb 경유로 읽어 없는 컬럼은 -1(미지원) 로 노출한다.
+#   미지원 값은 0 이 아니라 -1 로 둬서 "0 회"와 "수집 불가"를 대시보드에서 구분할 수 있게 한다.
+# ─────────────────────────────────────────────────────────────────────────────
+pg_std_wal_stats:
+  query: |
+    WITH x AS (
+      SELECT CASE WHEN to_regclass('pg_catalog.pg_stat_wal') IS NOT NULL
+                      AND to_regprocedure('aurora_version()') IS NULL
+                  THEN query_to_xml(
+                    'SELECT wal_records AS recs, wal_fpi AS fpi, wal_bytes AS bytes,'
+                    || ' wal_buffers_full AS bfull,'
+                    || ' (to_jsonb(w)->>''wal_write'')::bigint AS wwrite,'
+                    || ' (to_jsonb(w)->>''wal_sync'')::bigint AS wsync,'
+                    || ' (to_jsonb(w)->>''wal_write_time'')::numeric AS wwtime,'
+                    || ' (to_jsonb(w)->>''wal_sync_time'')::numeric AS wstime'
+                    || ' FROM pg_stat_wal w', false, true, '')
+             END AS d
+    )
+    SELECT
+      CASE WHEN d IS NULL THEN 0 ELSE 1 END AS wal_stats_supported,
+      COALESCE((xpath('/row/recs/text()', d))[1]::text::bigint, -1) AS wal_records,
+      COALESCE((xpath('/row/fpi/text()', d))[1]::text::bigint, -1) AS wal_fpi,
+      COALESCE((xpath('/row/bytes/text()', d))[1]::text::numeric, -1) AS wal_bytes,
+      COALESCE((xpath('/row/bfull/text()', d))[1]::text::bigint, -1) AS wal_buffers_full,
+      COALESCE((xpath('/row/wwrite/text()', d))[1]::text::bigint, -1) AS wal_write,
+      COALESCE((xpath('/row/wsync/text()', d))[1]::text::bigint, -1) AS wal_sync,
+      COALESCE(round((xpath('/row/wwtime/text()', d))[1]::text::numeric / 1000, 3), -1) AS wal_write_seconds,
+      COALESCE(round((xpath('/row/wstime/text()', d))[1]::text::numeric / 1000, 3), -1) AS wal_sync_seconds
+    FROM x
+  master: true
+  metrics:
+    - wal_stats_supported:
+        usage: "GAUGE"
+        description: "1 if pg_stat_wal exists (PG14+) / pg_stat_wal 뷰 지원 여부"
+    - wal_records:
+        usage: "COUNTER"
+        description: "WAL records generated / WAL 레코드 수"
+    - wal_fpi:
+        usage: "COUNTER"
+        description: "Full page images / FPI 수"
+    - wal_bytes:
+        usage: "COUNTER"
+        description: "WAL bytes generated / WAL 생성 바이트"
+    - wal_buffers_full:
+        usage: "COUNTER"
+        description: "WAL buffer full events / WAL 버퍼 풀 이벤트"
+    - wal_write:
+        usage: "GAUGE"
+        description: "WAL write count (-1 = removed in PG18) / WAL 쓰기 횟수(-1 = PG18에서 제거)"
+    - wal_sync:
+        usage: "GAUGE"
+        description: "WAL sync count (-1 = removed in PG18) / WAL 동기화 횟수(-1 = PG18에서 제거)"
+    - wal_write_seconds:
+        usage: "GAUGE"
+        description: "WAL write time (seconds, -1 = removed in PG18) / WAL 쓰기 시간(초, -1 = PG18 제거)"
+    - wal_sync_seconds:
+        usage: "GAUGE"
+        description: "WAL sync time (seconds, -1 = removed in PG18) / WAL 동기화 시간(초, -1 = PG18 제거)"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# IO Timing / IO 타이밍
+# Block read/write times per database (track_io_timing required)
+# 데이터베이스별 블록 읽기/쓰기 시간
+# ─────────────────────────────────────────────────────────────────────────────
+pg_std_io_timing:
+  query: |
+    SELECT
+      datname AS database,
+      blk_read_time / 1000 AS blk_read_seconds,
+      blk_write_time / 1000 AS blk_write_seconds,
+      temp_files,
+      temp_bytes
+    FROM pg_stat_database
+    WHERE datname NOT LIKE 'template%'
+      AND datname != 'rdsadmin'
+  master: true
+  metrics:
+    - database:
+        usage: "LABEL"
+        description: "Database name / 데이터베이스 이름"
+    - blk_read_seconds:
+        usage: "COUNTER"
+        description: "Block read time (seconds) / 블록 읽기 시간(초)"
+    - blk_write_seconds:
+        usage: "COUNTER"
+        description: "Block write time (seconds) / 블록 쓰기 시간(초)"
+    - temp_files:
+        usage: "COUNTER"
+        description: "Temp file count / 임시 파일 수"
+    - temp_bytes:
+        usage: "COUNTER"
+        description: "Temp file total bytes / 임시 파일 총 바이트"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Replication Slot Status / 복제 슬롯 상태
+# Monitor slot lag to prevent WAL accumulation
+# WAL 축적 방지를 위한 슬롯 지연 모니터링
+# ─────────────────────────────────────────────────────────────────────────────
+pg_std_replication_slots:
+  # ⚠️ physical slot은 confirmed_flush_lsn이 NULL → pg_wal_lsn_diff가 NULL 반환하므로 COALESCE로 보호.
+  #    logical slot의 WAL/XID 고정 주범인 catalog_xmin age를 추가해 XID 고정을 탐지한다.
+  query: |
+    SELECT
+      slot_name,
+      slot_type,
+      active::int AS is_active,
+      CASE WHEN NOT active THEN
+        pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)
+      ELSE 0 END AS inactive_lag_bytes,
+      COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), confirmed_flush_lsn), 0) AS confirmed_lag_bytes,
+      COALESCE(age(catalog_xmin), 0) AS catalog_xmin_age
+    FROM pg_replication_slots
+  master: true
+  metrics:
+    - slot_name:
+        usage: "LABEL"
+        description: "Replication slot name / 복제 슬롯 이름"
+    - slot_type:
+        usage: "LABEL"
+        description: "Slot type (physical/logical) / 슬롯 타입"
+    - is_active:
+        usage: "GAUGE"
+        description: "1 if active, 0 if inactive / 활성이면 1, 비활성이면 0"
+    - inactive_lag_bytes:
+        usage: "GAUGE"
+        description: "WAL lag for inactive slots (bytes) / 비활성 슬롯 WAL 지연(바이트)"
+    - confirmed_lag_bytes:
+        usage: "GAUGE"
+        description: "Confirmed flush lag (bytes, physical slot은 0) / 확인된 플러시 지연(바이트)"
+    - catalog_xmin_age:
+        usage: "GAUGE"
+        description: "Logical slot catalog_xmin age (XID 고정 탐지) / 카탈로그 xmin 나이"
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# 추가 관측 항목 (2026-09-27) — standard tier
+# ═════════════════════════════════════════════════════════════════════════════
+
+# Fast-Path Locking 상태 (Lock Manager 경합 진단)
+pg_std_fastpath_locks:
+  query: |
+    SELECT
+      fastpath::text AS fastpath,
+      granted::text AS granted,
+      mode AS lock_mode,
+      COUNT(*) AS lock_count
+    FROM pg_locks
+    WHERE locktype = 'relation'
+    GROUP BY fastpath, granted, mode
+  master: true
+  cache_seconds: 30
+  metrics:
+    - fastpath:
+        usage: "LABEL"
+        description: "Fast-path lock flag / fast-path 여부"
+    - granted:
+        usage: "LABEL"
+        description: "Granted flag / 부여 여부"
+    - lock_mode:
+        usage: "LABEL"
+        description: "Lock mode / 락 모드"
+    - lock_count:
+        usage: "GAUGE"
+        description: "Lock count / 락 수 (fastpath=false 다수 = Lock Manager 경합)"
+
+# HOT Update 비율 (추기형 MVCC 효율)
+pg_std_hot_update_ratio:
+  # 서버의 모든 데이터베이스에서 실행한다 (master: false). 전에는 접속 주소의 데이터베이스(postgres)에서만 실행해
+  # 다른 데이터베이스의 테이블이 빠졌다. 원래 쿼리를 그대로 감싸고 database 라벨만 더했다.
+  query: |
+    SELECT current_database() AS database, q.*
+    FROM (
+      SELECT
+        schemaname AS schema,
+        relname AS table_name,
+        n_tup_upd AS total_updates,
+        n_tup_hot_upd AS hot_updates,
+        CASE WHEN n_tup_upd > 0
+             THEN round(100.0 * n_tup_hot_upd / n_tup_upd, 1)
+             ELSE 0 END AS hot_update_pct
+      FROM pg_stat_user_tables
+      WHERE n_tup_upd > 0
+      ORDER BY n_tup_upd DESC
+      LIMIT 30
+    ) q
+  master: false
+  cache_seconds: 60
+  metrics:
+    - database:
+        usage: "LABEL"
+        description: "Database name / 데이터베이스 이름"
+    - schema:
+        usage: "LABEL"
+        description: "Schema name / 스키마"
+    - table_name:
+        usage: "LABEL"
+        description: "Table name / 테이블"
+    - total_updates:
+        usage: "COUNTER"
+        description: "Total updates (누적 카운터) / 총 업데이트"
+    - hot_updates:
+        usage: "COUNTER"
+        description: "HOT updates (누적 카운터) / HOT 업데이트"
+    - hot_update_pct:
+        usage: "GAUGE"
+        description: "HOT update ratio pct / HOT 비율(낮으면 bloat 위험)"
+
+# Database Horizon — VACUUM 정리 가능 범위 차단 요인
+pg_std_vacuum_horizon:
+  query: |
+    SELECT
+      'backend' AS source,
+      COALESCE(MAX(age(backend_xmin)), 0) AS max_xid_age
+    FROM pg_stat_activity
+    WHERE backend_xmin IS NOT NULL
+    UNION ALL
+    SELECT
+      'replication_slot' AS source,
+      COALESCE(MAX(age(xmin)), 0) AS max_xid_age
+    FROM pg_replication_slots
+    WHERE xmin IS NOT NULL
+    UNION ALL
+    SELECT
+      'replication_slot_catalog' AS source,
+      COALESCE(MAX(age(catalog_xmin)), 0) AS max_xid_age
+    FROM pg_replication_slots
+    WHERE catalog_xmin IS NOT NULL
+    UNION ALL
+    SELECT
+      'prepared_xact' AS source,
+      COALESCE(MAX(age(transaction)), 0) AS max_xid_age
+    FROM pg_prepared_xacts
+  master: true
+  cache_seconds: 60
+  metrics:
+    - source:
+        usage: "LABEL"
+        description: "Horizon holder source / horizon 차단 요인"
+    - max_xid_age:
+        usage: "GAUGE"
+        description: "Max XID age held / 잡고 있는 최대 XID age (클수록 VACUUM 차단)"
+
+# PG-HLL-01(2026-10-16): Horizon 보유 세션 cohort — pg_std_vacuum_horizon 보완
+#   기존 pg_std_vacuum_horizon 은 source 별 MAX(age) 하나만 주므로
+#   (1) backend_xid(열린 쓰기 트랜잭션의 top-level XID)가 누락되었고,
+#   (2) backend_xmin=NULL / backend_xid≠NULL 인 쓰기 세션이 집계에서 버려진다.
+#   여기에서는 보유 증거 종류별 cohort 로만 지표를 만들어 누락 없이 감지한다.
+#   라벨 설계: cohort 하나만 사용한다(최대 4 시계열). PID / usename / query 는
+#   라벨로 만들지 않는다 — 세션 상세는 on-demand read-only 도구
+#   ai-agent/tools/db_diagnostic_tools.py::get_pg_vacuum_horizon_sessions() 에서만 제공한다.
+#   해석 주의:
+#     - max_xid_age 는 경과 초가 아니고 XID 개수다. xact_age_seconds 와 혼동하지 않는다.
+#     - 다른 사용자의 backend_xmin/backend_xid 는 pg_read_all_stats 등의 권한이 없으면
+#       NULL 로 보여 no_holding_evidence 로 잡힐 수 있다. 이를 "보유자 없음"으로 읽지 않는다.
+#     - 해당 cohort 에 세션이 없으면 그 시계열은 생성되지 않는다(라벨 없는 0 채움 없음).
+#     - cohort 는 "보유 후보"를 분류한 것이다. 이 지표 하나로 특정 세션을 원인으로 단정하지 않는다.
+pg_std_vacuum_horizon_session_cohort:
+  query: |
+    WITH holders AS (
+      SELECT
+        CASE
+          WHEN backend_xmin IS NOT NULL AND backend_xid IS NOT NULL THEN 'xmin_and_xid'
+          WHEN backend_xid  IS NOT NULL                             THEN 'xid_only'
+          WHEN backend_xmin IS NOT NULL                             THEN 'xmin_only'
+          ELSE 'no_holding_evidence'
+        END AS cohort,
+        GREATEST(COALESCE(age(backend_xmin), 0), COALESCE(age(backend_xid), 0)) AS xid_age,
+        COALESCE(EXTRACT(EPOCH FROM (clock_timestamp() - xact_start)), 0) AS xact_age_seconds,
+        state
+      FROM pg_stat_activity
+      WHERE pid <> pg_backend_pid()
+        AND (xact_start IS NOT NULL OR backend_xid IS NOT NULL OR backend_xmin IS NOT NULL)
+    )
+    SELECT
+      cohort,
+      COUNT(*) AS session_count,
+      COALESCE(MAX(xid_age), 0) AS max_xid_age,
+      round(COALESCE(MAX(xact_age_seconds), 0)::numeric, 1) AS max_xact_age_seconds,
+      COUNT(*) FILTER (WHERE state = 'idle in transaction') AS idle_in_transaction_sessions,
+      COUNT(*) FILTER (WHERE state = 'active') AS active_sessions
+    FROM holders
+    GROUP BY cohort
+  master: true
+  cache_seconds: 60
+  metrics:
+    - cohort:
+        usage: "LABEL"
+        description: "Holding evidence cohort (xmin_and_xid|xid_only|xmin_only|no_holding_evidence) / 보유 증거 종류"
+    - session_count:
+        usage: "GAUGE"
+        description: "Sessions in cohort / 해당 cohort 세션 수"
+    - max_xid_age:
+        usage: "GAUGE"
+        description: "Max XID age in cohort (XID count, not seconds) / cohort 내 최대 XID age"
+    - max_xact_age_seconds:
+        usage: "GAUGE"
+        description: "Max open transaction age seconds in cohort / cohort 내 최장 트랜잭션 경과초"
+    - idle_in_transaction_sessions:
+        usage: "GAUGE"
+        description: "Sessions in 'idle in transaction' / idle in transaction 세션 수"
+    - active_sessions:
+        usage: "GAUGE"
+        description: "Sessions in 'active' / active 세션 수"
+
+# Standby 복제 충돌 상세
+pg_std_replication_conflicts:
+  query: |
+    SELECT
+      datname AS database,
+      confl_tablespace, confl_lock, confl_snapshot,
+      confl_bufferpin, confl_deadlock
+    FROM pg_stat_database_conflicts
+    WHERE datname NOT IN ('template0','template1','rdsadmin')
+  master: true  # 모든 DB의 충돌 통계이므로 DSN 기본 DB에서 한 번만 조회한다.
+  cache_seconds: 60
+  metrics:
+    - database:
+        usage: "LABEL"
+        description: "Database / DB명"
+    - confl_tablespace:
+        usage: "COUNTER"
+        description: "Tablespace conflicts / 테이블스페이스 충돌"
+    - confl_lock:
+        usage: "COUNTER"
+        description: "Lock conflicts / 락 충돌"
+    - confl_snapshot:
+        usage: "COUNTER"
+        description: "Snapshot conflicts / 스냅샷 충돌"
+    - confl_bufferpin:
+        usage: "COUNTER"
+        description: "Bufferpin conflicts / 버퍼핀 충돌"
+    - confl_deadlock:
+        usage: "COUNTER"
+        description: "Deadlock conflicts / 데드락 충돌"
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# 공백/보완 확장 (2026-10-14) — standard tier
+#   설계 원칙(이 블록 전체 공통)
+#   1) Prometheus 레이어는 **집계만** 담당한다. 개별 슬롯/인덱스/세션 식별은
+#      ai-agent/tools/diagnostic_evidence_tools.py 의 온디맨드 증거 도구가 담당한다.
+#      (역할 분리: 여기서 slot_name/pid/index_name 라벨을 만들지 않는다 — 카디널리티·PII)
+#   2) 네이티브(postgres_exporter 내장/legacy map, CloudWatch)가 **같은 정의·단위·시간
+#      의미·통계범위**로 이미 제공하는 수치는 다시 만들지 않는다. 각 쿼리 머리말에
+#      '현재 수집 위치 / 부족한 점 / 신규분'을 명시한다.
+#   3) 미지원(뷰·컬럼 부재)과 값 0 을 구분한다. 미지원은 -1 또는 *_supported 플래그로
+#      표현하고, 결측을 0 으로 보고하지 않는다.
+#   4) read-only. SET/DDL/DML/pg_terminate 류를 포함하지 않는다.
+#      쿼리 타임아웃은 exporter 쿼리 단위로 설정할 수 없으므로(요구사항 R-1)
+#      exporter 역할에 `ALTER ROLE ... SET statement_timeout/lock_timeout/
+#      idle_in_transaction_session_timeout` 적용은 각 배포 진입점의 PostgreSQL exporter 계정 생성 블록에서 관리한다.
+#      그 대신 이 블록의 쿼리는 카탈로그/통계 전용 + 건수 가드로 비용 상한을 둔다.
+#   ⚠️ master: true 는 DSN 데이터베이스에서만 실행된다(기존 tier 쿼리와 동일 전제).
+#      따라서 테이블 단위 집계는 DSN DB 범위이며 클러스터 전체 합계가 아니다.
+# ═════════════════════════════════════════════════════════════════════════════
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [공백형] 복제 슬롯 WAL 보존 상태 분포 (상태별 슬롯 개수)
+#   현재: pg_std_replication_slots(이 파일) = slot_name 라벨 + active/지연 바이트.
+#         postgres_exporter 내장 replication_slot collector:
+#           - v0.15.0: slot_is_active / slot_current_wal_lsn / slot_confirmed_flush_lsn 만
+#           - v0.16.0: + safe_wal_size_bytes, wal_status (slot_name 라벨)
+#         (2026-10-14 수정 반영) WORKSHOP 차트 핀을 6.4.0→6.5.0(appVersion v0.16.0)으로
+#         올려 PRODUCTION(이미지 v0.16.0 고정)과 정렬했다. 이제 양쪽 모두 per-slot
+#         wal_status/safe_wal_size 가 네이티브로 수집되므로 둘 다 보완형이다. 다만 이 쿼리는
+#         어느 쪽에도 없는 **저카디널리티 상태 분포 집계**(slot_name 없이 wal_status별 COUNT)를
+#         DB 카탈로그에서 직접 더하는 것이라 exporter 버전과 무관하게 유지한다.
+#   부족: CloudWatch(OldestReplicationSlotLag/ReplicationSlotDiskUsage)는 바이트만 주고
+#         'reserved/extended/unreserved/lost' 상태 열거값이 없다. v0.16 내장 메트릭은
+#         wal_status 가 NULL 이면 시계열을 아예 내보내지 않아 '미지원'과 '정상'이 섞인다.
+#   신규: 상태별 슬롯 개수 + slot_type 분해(최대 ~10 시계열).
+# ─────────────────────────────────────────────────────────────────────────────
+pg_std_slot_wal_status:
+  query: |
+    SELECT
+      -- wal_status 는 PG13+ 컬럼. to_jsonb 로 접근해 구버전에서 오류 없이 NULL 처리.
+      COALESCE(to_jsonb(s) ->> 'wal_status', 'unsupported_or_null') AS wal_status,
+      s.slot_type AS slot_type,
+      COUNT(*) AS slot_count
+    FROM pg_replication_slots s
+    GROUP BY 1, 2
+  master: true
+  metrics:
+    - wal_status:
+        usage: "LABEL"
+        description: "wal_status (reserved/extended/unreserved/lost 또는 unsupported_or_null) / WAL 보존 상태"
+    - slot_type:
+        usage: "LABEL"
+        description: "Slot type (physical/logical) / 슬롯 타입"
+    - slot_count:
+        usage: "GAUGE"
+        description: "Slots in this wal_status / 해당 상태의 슬롯 개수 (unreserved!=lost — unreserved 는 회복 가능)"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [공백형] 복제 슬롯 보존 위험 요약 (slot_name 없는 스칼라)
+#   현재: pg_std_replication_slots = per-slot inactive_lag_bytes/confirmed_lag_bytes
+#         (+PRODUCTION catalog_xmin_age). 내장 v0.16 = per-slot safe_wal_size_bytes.
+#   부족: ① safe_wal_size 의 NULL 의미(무제한 또는 lost 또는 미지원)를 네이티브는
+#            '시계열 부재'로만 표현한다 → 개수와 최소값을 분리해야 해석 가능.
+#         ② invalidation_reason(PG17)·conflicting(PG16)·inactive_since(PG17)는
+#            내장 collector·CloudWatch 어디에도 없다.
+#   신규: 위험 슬롯 개수, 알려진 safe_wal_size 최소값(+알려진 슬롯 수와 쌍으로 해석),
+#         무효화/충돌 슬롯 개수, 최대 비활성 경과초.
+# ─────────────────────────────────────────────────────────────────────────────
+pg_std_slot_retention_summary:
+  query: |
+    WITH cur AS (
+      SELECT CASE WHEN pg_is_in_recovery()
+                  THEN pg_last_wal_receive_lsn()
+                  ELSE pg_current_wal_lsn() END AS lsn
+    ), s AS (
+      SELECT r.*, to_jsonb(r) AS j,
+             pg_wal_lsn_diff((SELECT lsn FROM cur), r.restart_lsn)::bigint AS restart_lag_bytes
+      FROM pg_replication_slots r
+    )
+    SELECT
+      (current_setting('server_version_num')::int >= 130000)::int AS wal_status_supported,
+      (current_setting('server_version_num')::int >= 170000)::int AS invalidation_supported,
+      COUNT(*) AS slot_count,
+      (current_setting('server_version_num')::int >= 170000)::int AS failover_columns_supported,
+      pg_is_in_recovery()::int AS in_recovery,
+      CASE WHEN current_setting('server_version_num')::int >= 170000
+        THEN COUNT(*) FILTER (WHERE slot_type='logical' AND (j->>'failover')::boolean) END AS failover_enabled_slots,
+      CASE WHEN current_setting('server_version_num')::int >= 170000 AND pg_is_in_recovery()
+        THEN COUNT(*) FILTER (WHERE slot_type='logical' AND (j->>'synced')::boolean) END AS synced_standby_slots,
+      CASE WHEN current_setting('server_version_num')::int >= 170000 AND pg_is_in_recovery()
+        THEN COUNT(*) FILTER (WHERE slot_type='logical' AND (j->>'synced')::boolean
+                             AND NOT temporary AND (j->>'invalidation_reason') IS NULL) END AS synced_standby_usable_slots,
+      COUNT(*) FILTER (WHERE NOT active) AS inactive_slots,
+      COUNT(*) FILTER (WHERE NOT active AND COALESCE(restart_lag_bytes, 0) > 0) AS inactive_with_lag_slots,
+      COUNT(*) FILTER (WHERE (j ->> 'wal_status') IN ('unreserved', 'lost')) AS at_risk_slots,
+      COUNT(*) FILTER (WHERE (j ->> 'wal_status') = 'lost') AS lost_slots,
+      COUNT(*) FILTER (WHERE (j ->> 'invalidation_reason') IS NOT NULL) AS invalidated_slots,
+      COUNT(*) FILTER (WHERE (j ->> 'conflicting') = 'true') AS conflicting_slots,
+      COUNT(*) FILTER (WHERE (j ->> 'safe_wal_size') IS NOT NULL) AS safe_wal_known_slots,
+      -- safe_wal_known_slots = 0 이면 아래 값은 의미가 없다(0 을 '여유 0' 으로 읽지 말 것).
+      COALESCE(MIN((j ->> 'safe_wal_size')::bigint), 0) AS safe_wal_bytes_min_known,
+      COALESCE(MAX(restart_lag_bytes), 0) AS restart_lag_bytes_max,
+      COALESCE(MAX(age(xmin)), 0) AS xmin_age_max,
+      COALESCE(MAX(age(catalog_xmin)), 0) AS catalog_xmin_age_max,
+      COALESCE(MAX(EXTRACT(EPOCH FROM (now() - (j ->> 'inactive_since')::timestamptz))), -1) AS inactive_seconds_max
+    FROM s
+  master: true
+  metrics:
+  - wal_status_supported:
+      usage: GAUGE
+      description: 1 if wal_status column exists (PG13+) / wal_status 컬럼 지원 여부
+  - invalidation_supported:
+      usage: GAUGE
+      description: 1 if invalidation_reason/inactive_since exist (PG17+) / 무효화 컬럼 지원 여부
+  - slot_count:
+      usage: GAUGE
+      description: Total replication slots / 전체 슬롯 수
+  - inactive_slots:
+      usage: GAUGE
+      description: Slots with active=false / 비활성 슬롯 수 (비활성이 곧 삭제 가능은 아님)
+  - inactive_with_lag_slots:
+      usage: GAUGE
+      description: Inactive slots holding WAL / 비활성인데 WAL 을 붙잡은 슬롯 수
+  - at_risk_slots:
+      usage: GAUGE
+      description: wal_status in (unreserved,lost) / 보존 한계 초과 슬롯 수
+  - lost_slots:
+      usage: GAUGE
+      description: wal_status=lost (unrecoverable) / 복구 불가 슬롯 수
+  - invalidated_slots:
+      usage: GAUGE
+      description: invalidation_reason not null (PG17+) / 무효화된 슬롯 수
+  - conflicting_slots:
+      usage: GAUGE
+      description: conflicting=true (PG16+, logical only) / 복구 충돌로 무효화된 논리 슬롯 수
+  - safe_wal_known_slots:
+      usage: GAUGE
+      description: Slots with non-null safe_wal_size / safe_wal_size 를 읽을 수 있는 슬롯 수
+  - safe_wal_bytes_min_known:
+      usage: GAUGE
+      description: Min known safe_wal_size (bytes; valid only if safe_wal_known_slots>0, 음수 가능=한계 초과) / 최악 여유 바이트
+  - restart_lag_bytes_max:
+      usage: GAUGE
+      description: Max restart_lsn lag (bytes) / 최대 restart 지연 바이트
+  - xmin_age_max:
+      usage: GAUGE
+      description: Max slot xmin age / 슬롯 xmin 최대 나이
+  - catalog_xmin_age_max:
+      usage: GAUGE
+      description: Max slot catalog_xmin age / 슬롯 catalog_xmin 최대 나이
+  - inactive_seconds_max:
+      usage: GAUGE
+      description: Max seconds since inactive_since (-1 = unsupported/none) / 최대 비활성 경과초
+  - failover_columns_supported:
+      usage: GAUGE
+      description: 1 when failover/synced columns are supported (PG17+)
+  - in_recovery:
+      usage: GAUGE
+      description: 1 on standby; synced has no readiness meaning on primary, including promoted standby
+  - failover_enabled_slots:
+      usage: GAUGE
+      description: Logical slots configured for failover synchronization; PG17+, otherwise NaN; not proof of standby readiness
+  - synced_standby_slots:
+      usage: GAUGE
+      description: Synced logical slots on standby; NaN on primary or before PG17, not missing-slot detection
+  - synced_standby_usable_slots:
+      usage: GAUGE
+      description: Synced non-temporary non-invalidated logical slots on standby; required-slot completeness and subscriber readiness need separate verification;
+        NaN on primary or before PG17
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [공백형] autovacuum 워커 기아 / 대기열 깊이
+#   현재: pg_deep_autovacuum_progress(deep.yaml) = 실행 중 vacuum의 진행률(테이블 라벨).
+#         legacy pg_autovacuum_pending(custom-metrics/postgresql-custom-queries.yaml:249)
+#         = n_dead_tup>1000 테이블 목록(고정 임계, 테이블 라벨 30개).
+#         pg_settings_autovacuum_max_workers 등 설정값은 exporter 가 네이티브로 제공.
+#   부족: ① **실행 중 autovacuum 워커 수**가 어디에도 없다. 기존 세션 집계는
+#            backend_type='client backend' 로 필터하므로 워커가 제외된다
+#            (realtime.yaml pg_rt_sessions_summary / pg_rt_active_sessions_by_wait).
+#            내장 stat_activity_autovacuum collector 는 기본 비활성이고 relname 라벨의
+#            타임스탬프만 준다(워커 포화도 아님).
+#         ② 대기열 판정이 고정 임계 1000 이며 **실제 발동식**
+#            (autovacuum_vacuum_threshold + scale_factor*reltuples, 테이블 reloptions
+#            override, autovacuum_enabled=false)을 반영하지 않는다.
+#   신규: 워커 포화도, 최장 워커 경과초, 발동식 기준 대기열 깊이(진행 중 제외),
+#         워커 슬롯당 대기열, autovacuum 비활성 테이블 수.
+#   비용 가드: 대상 relation 수가 20000 을 넘으면 테이블 스캔을 건너뛰고
+#              scope_skipped=1 로 보고한다(결측 대신 명시).
+# ─────────────────────────────────────────────────────────────────────────────
+pg_std_autovacuum_worker_queue:
+  query: |
+    WITH cfg AS (
+      SELECT GREATEST(current_setting('autovacuum_max_workers')::int, 1) AS max_workers,
+             current_setting('autovacuum_vacuum_threshold')::bigint       AS base_thr,
+             current_setting('autovacuum_vacuum_scale_factor')::float8    AS scale
+    ), w AS (
+      SELECT COUNT(*) AS active_workers,
+             COALESCE(MAX(EXTRACT(EPOCH FROM (now() - xact_start))), -1) AS oldest_worker_seconds
+      FROM pg_stat_activity
+      WHERE backend_type = 'autovacuum worker'
+    ), guard AS (
+      SELECT COUNT(*) AS rel_count
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relkind IN ('r', 'm', 'p')
+        AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+    ), vac AS (
+      SELECT DISTINCT relid FROM pg_stat_progress_vacuum
+    ), t AS (
+      SELECT
+        st.relid,
+        st.n_dead_tup,
+        st.last_autovacuum,
+        st.last_vacuum,
+        -- 테이블 reloptions override 가 있으면 전역 설정보다 우선한다.
+        COALESCE((SELECT o.option_value::bigint FROM pg_options_to_table(c.reloptions) o
+                   WHERE o.option_name = 'autovacuum_vacuum_threshold'),
+                 (SELECT base_thr FROM cfg))
+        + COALESCE((SELECT o.option_value::float8 FROM pg_options_to_table(c.reloptions) o
+                     WHERE o.option_name = 'autovacuum_vacuum_scale_factor'),
+                   (SELECT scale FROM cfg)) * GREATEST(c.reltuples, 0) AS effective_threshold,
+        COALESCE((SELECT o.option_value FROM pg_options_to_table(c.reloptions) o
+                   WHERE o.option_name = 'autovacuum_enabled'), 'true') AS av_enabled,
+        (v.relid IS NOT NULL) AS vacuuming
+      FROM pg_stat_all_tables st
+      JOIN pg_class c ON c.oid = st.relid
+      LEFT JOIN vac v ON v.relid = st.relid
+      WHERE st.schemaname NOT IN ('pg_catalog', 'information_schema')
+        AND (SELECT rel_count FROM guard) <= 20000
+    ), q AS (
+      SELECT
+        COUNT(*) FILTER (WHERE n_dead_tup > effective_threshold AND av_enabled <> 'false') AS eligible_tables,
+        COUNT(*) FILTER (WHERE n_dead_tup > effective_threshold AND av_enabled <> 'false'
+                           AND NOT vacuuming) AS eligible_not_in_progress,
+        COUNT(*) FILTER (WHERE n_dead_tup > effective_threshold AND av_enabled <> 'false'
+                           AND last_autovacuum IS NULL AND last_vacuum IS NULL) AS eligible_never_vacuumed,
+        COUNT(*) FILTER (WHERE av_enabled = 'false') AS autovacuum_disabled_tables,
+        COALESCE(MAX(CASE WHEN n_dead_tup > effective_threshold AND effective_threshold > 0
+                          THEN round((n_dead_tup / effective_threshold)::numeric, 2) END), 0) AS worst_dead_over_threshold_ratio,
+        COALESCE(MAX(CASE WHEN n_dead_tup > effective_threshold AND av_enabled <> 'false'
+                            AND (last_autovacuum IS NOT NULL OR last_vacuum IS NOT NULL)
+                          THEN EXTRACT(EPOCH FROM (now() - GREATEST(
+                                 COALESCE(last_autovacuum, '1970-01-01'::timestamptz),
+                                 COALESCE(last_vacuum, '1970-01-01'::timestamptz)))) END), -1) AS oldest_eligible_vacuum_age_seconds
+      FROM t
+    )
+    SELECT
+      CASE WHEN (SELECT rel_count FROM guard) > 20000 THEN 1 ELSE 0 END AS scope_skipped,
+      (SELECT rel_count FROM guard) AS scanned_relation_candidates,
+      w.active_workers,
+      round((w.active_workers::numeric / cfg.max_workers), 4) AS worker_saturation_ratio,
+      w.oldest_worker_seconds,
+      q.eligible_tables,
+      q.eligible_not_in_progress,
+      round((q.eligible_not_in_progress::numeric / cfg.max_workers), 2) AS queue_per_worker_slot,
+      q.eligible_never_vacuumed,
+      q.autovacuum_disabled_tables,
+      q.worst_dead_over_threshold_ratio,
+      q.oldest_eligible_vacuum_age_seconds
+    FROM cfg, w, q
+  master: true
+  metrics:
+    - scope_skipped:
+        usage: "GAUGE"
+        description: "1 = relation count guard exceeded, table aggregates are 0 by design / 비용 가드로 테이블 집계 생략"
+    - scanned_relation_candidates:
+        usage: "GAUGE"
+        description: "User relations considered / 대상 relation 수"
+    - active_workers:
+        usage: "GAUGE"
+        description: "Running autovacuum workers / 실행 중 autovacuum 워커 수"
+    - worker_saturation_ratio:
+        usage: "GAUGE"
+        description: "active_workers / autovacuum_max_workers (0~1+) / 워커 포화도"
+    - oldest_worker_seconds:
+        usage: "GAUGE"
+        description: "Oldest autovacuum worker age (-1 = none) / 최장 워커 경과초"
+    - eligible_tables:
+        usage: "GAUGE"
+        description: "Tables past effective autovacuum threshold / 발동식 초과 테이블 수"
+    - eligible_not_in_progress:
+        usage: "GAUGE"
+        description: "Queue depth: eligible and not currently vacuuming / 대기열 깊이"
+    - queue_per_worker_slot:
+        usage: "GAUGE"
+        description: "Queue depth per worker slot / 워커 슬롯당 대기열 (기아 판단용)"
+    - eligible_never_vacuumed:
+        usage: "GAUGE"
+        description: "Eligible tables never vacuumed / 발동식 초과인데 vacuum 이력 없음"
+    - autovacuum_disabled_tables:
+        usage: "GAUGE"
+        description: "Tables with reloptions autovacuum_enabled=false / 테이블 단위 autovacuum 비활성 수"
+    - worst_dead_over_threshold_ratio:
+        usage: "GAUGE"
+        description: "Max n_dead_tup / effective_threshold / 최악 초과 배수"
+    - oldest_eligible_vacuum_age_seconds:
+        usage: "GAUGE"
+        description: "Oldest last-vacuum age among eligible tables (-1 = none) / 발동식 초과 테이블의 최장 미처리 경과초"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [공백형] TOAST relation 의 dead tuple / vacuum 지체
+#   현재: pg_deep_toast_analysis(deep.yaml:298) 와 legacy pg_toast_table_bloat
+#         (postgresql-custom-queries.yaml:290) = TOAST **크기와 비율만**.
+#         bloat 계열(pg_deep_table_bloat, pg_std_table_scan_stats)은
+#         pg_stat_user_tables 기반이므로 pg_toast 스키마가 **구조적으로 제외**된다.
+#   부족: 큰 TOAST 를 가진 테이블에서 실제 문제는 크기가 아니라 TOAST relation 자체의
+#         dead tuple 누적과 autovacuum 미처리인데, 그 수치가 어디에도 없다
+#         (CloudWatch·내장 collector 모두 TOAST 구분 없음).
+#   신규: TOAST relation 단위 dead tuple 집계와 vacuum 지체(라벨 없음).
+# ─────────────────────────────────────────────────────────────────────────────
+pg_std_toast_dead_tuples:
+  # 서버의 모든 데이터베이스에서 실행한다 (master: false). 전에는 접속 주소의 데이터베이스(postgres)에서만 실행해
+  # 다른 데이터베이스의 테이블이 빠졌다. 원래 쿼리를 그대로 감싸고 database 라벨만 더했다.
+  query: |
+    SELECT current_database() AS database, q.*
+    FROM (
+      SELECT
+        COUNT(*) AS toast_relations,
+        COUNT(*) FILTER (WHERE n_dead_tup > 10000) AS toast_relations_dead_gt_10k,
+        COALESCE(SUM(n_dead_tup), 0) AS toast_dead_tuples_total,
+        COALESCE(MAX(n_dead_tup), 0) AS toast_dead_tuples_max,
+        COALESCE(MAX(CASE WHEN (n_live_tup + n_dead_tup) > 0
+                          THEN round(100.0 * n_dead_tup / (n_live_tup + n_dead_tup), 2) END), 0) AS toast_dead_pct_max,
+        COALESCE(MAX(CASE WHEN n_dead_tup > 10000
+                            AND (last_autovacuum IS NOT NULL OR last_vacuum IS NOT NULL)
+                          THEN EXTRACT(EPOCH FROM (now() - GREATEST(
+                                 COALESCE(last_autovacuum, '1970-01-01'::timestamptz),
+                                 COALESCE(last_vacuum, '1970-01-01'::timestamptz)))) END), -1) AS toast_seconds_since_vacuum_max,
+        COUNT(*) FILTER (WHERE n_dead_tup > 10000
+                           AND last_autovacuum IS NULL AND last_vacuum IS NULL) AS toast_never_vacuumed_dead
+      FROM pg_stat_all_tables
+      WHERE schemaname = 'pg_toast'
+    ) q
+  master: false
+  metrics:
+    - database:
+        usage: "LABEL"
+        description: "Database name / 데이터베이스 이름"
+    - toast_relations:
+        usage: "GAUGE"
+        description: "TOAST relations with stats rows / 통계가 있는 TOAST relation 수"
+    - toast_relations_dead_gt_10k:
+        usage: "GAUGE"
+        description: "TOAST relations with n_dead_tup>10000 / dead tuple 1만 초과 TOAST 수"
+    - toast_dead_tuples_total:
+        usage: "GAUGE"
+        description: "Sum of TOAST dead tuples (statistics estimate) / TOAST dead tuple 합계(통계 추정)"
+    - toast_dead_tuples_max:
+        usage: "GAUGE"
+        description: "Max TOAST dead tuples / 최대 TOAST dead tuple 수"
+    - toast_dead_pct_max:
+        usage: "GAUGE"
+        description: "Max dead/(live+dead) pct — statistics estimate, not physical bloat / 최대 dead 비율(%)"
+    - toast_seconds_since_vacuum_max:
+        usage: "GAUGE"
+        description: "Oldest vacuum age among dead-heavy TOAST relations (-1 = none) / 최장 미처리 경과초"
+    - toast_never_vacuumed_dead:
+        usage: "GAUGE"
+        description: "Dead-heavy TOAST relations never vacuumed / vacuum 이력 없는 dead-heavy TOAST 수"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [공백형] 논리 복제 구독자(subscriber) 오류·충돌 카운트
+#   현재: pg_std_replication_conflicts(이 파일) 는 pg_stat_database_conflicts 기반
+#         = **standby 복구 충돌**이며 논리 복제 적용 오류와 다른 지표다.
+#         내장 collector 에 subscription 계열 없음(v0.16 collector 목록 확인).
+#         CloudWatch RDS/Aurora PG 네임스페이스에도 구독자 오류 지표 없음.
+#   부족: 논리 복제가 멈춘 원인(apply/sync 오류, 행 충돌)이 수집 경로에 전혀 없음.
+#   신규: 구독 수, apply/sync 오류 합계, 충돌 합계(PG18 confl_*), 오류 보유 구독 수.
+#         뷰·컬럼 부재는 -1 로 구분한다(0 으로 위장하지 않음).
+# ─────────────────────────────────────────────────────────────────────────────
+pg_std_logical_replication_errors:
+  query: |
+    WITH x AS (
+      SELECT CASE WHEN to_regclass('pg_catalog.pg_stat_subscription_stats') IS NOT NULL
+                  THEN query_to_xml(
+                    'SELECT COUNT(*) AS subs,'
+                    || ' COALESCE(SUM((to_jsonb(t)->>''apply_error_count'')::bigint),0) AS apply_err,'
+                    || ' COALESCE(SUM((to_jsonb(t)->>''sync_error_count'')::bigint),0) AS sync_err,'
+                    || ' COUNT(*) FILTER (WHERE COALESCE((to_jsonb(t)->>''apply_error_count'')::bigint,0)'
+                    || ' + COALESCE((to_jsonb(t)->>''sync_error_count'')::bigint,0) > 0) AS subs_err'
+                    || ' FROM pg_stat_subscription_stats t', false, true, '')
+             END AS d,
+             CASE WHEN to_regclass('pg_catalog.pg_stat_subscription_stats') IS NOT NULL
+                  THEN query_to_xml(
+                    'SELECT COALESCE(SUM(e.value::bigint),0) AS confl'
+                    || ' FROM pg_stat_subscription_stats t, jsonb_each_text(to_jsonb(t)) e'
+                    || ' WHERE e.key LIKE ''confl!_%'' ESCAPE ''!''', false, true, '')
+             END AS c
+    )
+    SELECT
+      CASE WHEN d IS NULL THEN 0 ELSE 1 END AS subscription_stats_supported,
+      COALESCE((xpath('/row/subs/text()', d))[1]::text::bigint, -1) AS subscriptions_total,
+      COALESCE((xpath('/row/apply_err/text()', d))[1]::text::bigint, -1) AS apply_errors_total,
+      COALESCE((xpath('/row/sync_err/text()', d))[1]::text::bigint, -1) AS sync_errors_total,
+      COALESCE((xpath('/row/subs_err/text()', d))[1]::text::bigint, -1) AS subscriptions_with_errors,
+      COALESCE((xpath('/row/confl/text()', c))[1]::text::bigint, -1) AS conflicts_total
+    FROM x
+  master: true
+  metrics:
+    - subscription_stats_supported:
+        usage: "GAUGE"
+        description: "1 if pg_stat_subscription_stats exists (PG15+) / 구독 통계 뷰 지원 여부"
+    - subscriptions_total:
+        usage: "GAUGE"
+        description: "Subscriptions with stats rows (-1 = unsupported) / 구독 수"
+    - apply_errors_total:
+        usage: "COUNTER"
+        description: "Sum apply_error_count (-1 = unsupported) / 적용 오류 누적 합계"
+    - sync_errors_total:
+        usage: "COUNTER"
+        description: "Sum sync_error_count (-1 = unsupported) / 초기 동기화 오류 누적 합계"
+    - subscriptions_with_errors:
+        usage: "GAUGE"
+        description: "Subscriptions with any error count>0 / 오류를 보유한 구독 수"
+    - conflicts_total:
+        usage: "COUNTER"
+        description: "Sum of confl_* conflict counters (PG18+; -1 = unsupported) / 충돌 카운터 합계"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [공백형] 논리 디코딩 spill/stream 통계 (발행자 측, PG14+)
+#   현재: 어디에도 없음. pg_stat_replication_slots(뷰) 는 pg_replication_slots 와
+#         다른 뷰이며, 내장 replication_slot collector 는 이 뷰를 읽지 않는다.
+#         pg_std_replication_slots(이 파일)는 pg_replication_slots 기반이다.
+#   부족: 논리 복제 지연의 주요 원인인 대용량 트랜잭션 spill(디스크로 넘김)과
+#         streaming 전환 여부가 관측되지 않는다.
+#   신규: spill/stream/total 누적 합계(라벨 없음). 뷰 부재는 -1.
+# ─────────────────────────────────────────────────────────────────────────────
+pg_std_logical_decoding_stats:
+  query: |
+    WITH x AS (
+      SELECT CASE WHEN to_regclass('pg_catalog.pg_stat_replication_slots') IS NOT NULL
+                  THEN query_to_xml(
+                    'SELECT COUNT(*) AS slots,'
+                    || ' COALESCE(SUM(spill_txns),0) AS spill_txns,'
+                    || ' COALESCE(SUM(spill_count),0) AS spill_count,'
+                    || ' COALESCE(SUM(spill_bytes),0) AS spill_bytes,'
+                    || ' COALESCE(SUM(stream_txns),0) AS stream_txns,'
+                    || ' COALESCE(SUM(stream_bytes),0) AS stream_bytes,'
+                    || ' COALESCE(SUM(total_txns),0) AS total_txns,'
+                    || ' COALESCE(SUM(total_bytes),0) AS total_bytes'
+                    || ' FROM pg_stat_replication_slots', false, true, '')
+             END AS d
+    )
+    SELECT
+      CASE WHEN d IS NULL THEN 0 ELSE 1 END AS decoding_stats_supported,
+      COALESCE((xpath('/row/slots/text()', d))[1]::text::bigint, -1) AS logical_slots_with_stats,
+      COALESCE((xpath('/row/spill_txns/text()', d))[1]::text::bigint, -1) AS spill_txns_total,
+      COALESCE((xpath('/row/spill_count/text()', d))[1]::text::bigint, -1) AS spill_count_total,
+      COALESCE((xpath('/row/spill_bytes/text()', d))[1]::text::bigint, -1) AS spill_bytes_total,
+      COALESCE((xpath('/row/stream_txns/text()', d))[1]::text::bigint, -1) AS stream_txns_total,
+      COALESCE((xpath('/row/stream_bytes/text()', d))[1]::text::bigint, -1) AS stream_bytes_total,
+      COALESCE((xpath('/row/total_txns/text()', d))[1]::text::bigint, -1) AS decoded_txns_total,
+      COALESCE((xpath('/row/total_bytes/text()', d))[1]::text::bigint, -1) AS decoded_bytes_total
+    FROM x
+  master: true
+  metrics:
+    - decoding_stats_supported:
+        usage: "GAUGE"
+        description: "1 if pg_stat_replication_slots exists (PG14+) / 논리 디코딩 통계 뷰 지원 여부"
+    - logical_slots_with_stats:
+        usage: "GAUGE"
+        description: "Logical slots in the view (-1 = unsupported) / 통계가 있는 논리 슬롯 수"
+    - spill_txns_total:
+        usage: "COUNTER"
+        description: "Transactions spilled to disk (-1 = unsupported) / 디스크로 spill 된 트랜잭션 수"
+    - spill_count_total:
+        usage: "COUNTER"
+        description: "Spill operations / spill 횟수"
+    - spill_bytes_total:
+        usage: "COUNTER"
+        description: "Spilled bytes / spill 바이트"
+    - stream_txns_total:
+        usage: "COUNTER"
+        description: "Streamed in-progress transactions / 진행 중 스트리밍된 트랜잭션 수"
+    - stream_bytes_total:
+        usage: "COUNTER"
+        description: "Streamed bytes / 스트리밍 바이트"
+    - decoded_txns_total:
+        usage: "COUNTER"
+        description: "Decoded transactions / 디코딩된 트랜잭션 수"
+    - decoded_bytes_total:
+        usage: "COUNTER"
+        description: "Decoded bytes / 디코딩된 바이트"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [공백형] JIT 컴파일 오버헤드 (pg_stat_statements 1.10+/PG15+)
+#   현재: pg_std_top_sql_by_time(이 파일, LIMIT 20) 은 jit_* 컬럼을 선택하지 않는다.
+#         내장 stat_statements collector(기본 비활성)도 calls/시간/행/블록만 노출한다.
+#         CloudWatch 에 JIT 지표 없음.
+#   부족: JIT 가 켜진 환경에서 컴파일 시간이 실행 시간을 잡아먹는지 판단할 수 없다.
+#   신규: 전체 statement 범위의 JIT 함수 수·컴파일 시간 합계·실행시간 대비 비율.
+#         ⚠️ PG17 의 jit_deform_time 은 합계에서 제외한다(버전별 컬럼 차이 노출 방지).
+#         ⚠️ exec_time_seconds_total 은 top-20 집계와 통계범위가 다르다(전체 집합).
+# ─────────────────────────────────────────────────────────────────────────────
+pg_std_jit_overhead:
+  query: |
+    WITH c AS (
+      SELECT COUNT(*) FILTER (WHERE attname = 'jit_functions') > 0 AS has_jit
+      FROM pg_attribute
+      WHERE attrelid = to_regclass('pg_stat_statements') AND attnum > 0 AND NOT attisdropped
+    ), x AS (
+      SELECT CASE WHEN (SELECT has_jit FROM c)
+                  THEN query_to_xml(
+                    'SELECT COUNT(*) AS stmts,'
+                    || ' COALESCE(SUM(jit_functions),0) AS fns,'
+                    || ' COALESCE(SUM(jit_generation_time + jit_inlining_time'
+                    || ' + jit_optimization_time + jit_emission_time),0) AS jit_ms,'
+                    || ' COALESCE(SUM(total_exec_time),0) AS exec_ms'
+                    || ' FROM pg_stat_statements', false, true, '')
+             END AS d
+    )
+    SELECT
+      CASE WHEN d IS NULL THEN 0 ELSE 1 END AS jit_columns_available,
+      COALESCE((xpath('/row/stmts/text()', d))[1]::text::bigint, -1) AS statements_total,
+      COALESCE((xpath('/row/fns/text()', d))[1]::text::bigint, -1) AS jit_functions_total,
+      COALESCE(round((xpath('/row/jit_ms/text()', d))[1]::text::numeric / 1000, 3), -1) AS jit_seconds_total,
+      COALESCE(round((xpath('/row/exec_ms/text()', d))[1]::text::numeric / 1000, 3), -1) AS exec_seconds_total,
+      CASE WHEN d IS NULL THEN -1
+           WHEN (xpath('/row/exec_ms/text()', d))[1]::text::numeric > 0
+             THEN round((xpath('/row/jit_ms/text()', d))[1]::text::numeric
+                        / (xpath('/row/exec_ms/text()', d))[1]::text::numeric, 4)
+           ELSE 0 END AS jit_time_ratio
+    FROM x
+  master: true
+  metrics:
+    - jit_columns_available:
+        usage: "GAUGE"
+        description: "1 if pg_stat_statements exposes jit_* columns / JIT 컬럼 지원 여부(0=미지원 또는 확장 미설치)"
+    - statements_total:
+        usage: "GAUGE"
+        description: "Rows in pg_stat_statements (-1 = unsupported) / statement 엔트리 수"
+    - jit_functions_total:
+        usage: "COUNTER"
+        description: "Sum jit_functions (-1 = unsupported) / JIT 컴파일 함수 수 합계"
+    - jit_seconds_total:
+        usage: "COUNTER"
+        description: "JIT generation+inlining+optimization+emission seconds (deform 제외) / JIT 컴파일 시간 합계(초)"
+    - exec_seconds_total:
+        usage: "COUNTER"
+        description: "Sum total_exec_time over ALL statements (top-20 집계와 통계범위 다름) / 전체 실행시간 합계(초)"
+    - jit_time_ratio:
+        usage: "GAUGE"
+        description: "jit_seconds_total / exec_seconds_total (-1 = unsupported) / JIT 시간 비율"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [보완형] WAL 아카이버 실패 최신성 / archive_mode
+#   현재: postgres_exporter legacy builtin map 이 pg_stat_archiver 를 기본 수집한다
+#         (cmd/postgres_exporter/postgres_exporter.go v0.16.0 의 "pg_stat_archiver":
+#         archived_count=COUNTER, failed_count=COUNTER, last_archive_age=GAUGE).
+#         → archived/failed 누적과 '마지막 성공 경과초'는 **네이티브 중복이므로 만들지 않는다.**
+#   부족: last_failed_time 은 내장 매핑에서 DISCARD 되어 **실패의 최신성**을 알 수 없고,
+#         archive_mode 는 enum vartype 이라 pg_settings 지표에서 제외된다
+#         (cmd/postgres_exporter/pg_setting.go: vartype IN ('bool','integer','real')).
+#         즉 '아카이빙을 애초에 안 하는 구성'과 '아카이빙이 지금 실패 중'을 구분할 수 없다.
+#   신규: archive_mode enum, 마지막 실패 경과초, 현재 실패 상태 플래그, 무이력 플래그.
+#   ⚠️ Aurora PostgreSQL 은 WAL 아카이빙을 사용자 구성으로 노출하지 않으므로 값이
+#      off/무이력일 수 있다. 그 자체를 장애로 해석하지 말 것.
+# ─────────────────────────────────────────────────────────────────────────────
+pg_std_archiver_state:
+  query: |
+    SELECT
+      CASE current_setting('archive_mode')
+        WHEN 'off' THEN 0 WHEN 'on' THEN 1 WHEN 'always' THEN 2 ELSE -1 END AS archive_mode_enum,
+      COALESCE(EXTRACT(EPOCH FROM (now() - last_failed_time)), -1) AS seconds_since_last_failed,
+      CASE WHEN last_failed_time IS NOT NULL
+                AND (last_archived_time IS NULL OR last_failed_time > last_archived_time)
+           THEN 1 ELSE 0 END AS failing_now,
+      CASE WHEN last_archived_time IS NULL AND last_failed_time IS NULL
+           THEN 1 ELSE 0 END AS no_archive_history
+    FROM pg_stat_archiver
+  master: true
+  metrics:
+    - archive_mode_enum:
+        usage: "GAUGE"
+        description: "archive_mode (0=off,1=on,2=always,-1=unknown) / 아카이브 모드 열거값"
+    - seconds_since_last_failed:
+        usage: "GAUGE"
+        description: "Seconds since last failed archive (-1 = never failed) / 마지막 실패 경과초"
+    - failing_now:
+        usage: "GAUGE"
+        description: "1 if last failure is newer than last success / 현재 실패 상태 플래그"
+    - no_archive_history:
+        usage: "GAUGE"
+        description: "1 if neither success nor failure recorded (Aurora/off 가능) / 아카이브 이력 없음"
+
+# pg_stat_io / pg_stat_slru 는 이 파일에 정의하지 않는다.
+#  - legacy custom-metrics/postgresql-custom-queries.yaml 이 이미 수집하고,
+#    scripts/build-pg-queries.py 가 legacy와 3-tier를 하나의 설정으로 합치므로 중복 조회가 된다.
+#  - pg_stat_io 뷰는 PG16+ 에만 있다. 버전 분기는 쿼리 안이 아니라 로딩 단계에서 처리한다.
+# legacy 쿼리에 없는 fsyncs / fsync_time 보강은 PG16+ 확인 후 opt-in으로 사용한다:
+#   optional-pg16-io-fsync.yaml
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [공백형] 유지보수 작업 진행률 — CREATE INDEX / ANALYZE / CLUSTER
+# 매트릭스 PG-072 / PG-073 / PG-074 (e0=X, ep=X, cw=X, custom=X → 자체 수집만 가능)
+#
+# 수집/진단: 기존 pg_deep_autovacuum_progress 는 VACUUM 진행률만 본다. 인덱스 재생성(CREATE INDEX /
+#   REINDEX), 통계 수집(ANALYZE), 재클러스터링(CLUSTER / VACUUM FULL)이 장시간 걸려 락·I/O를 점유하는
+#   상황은 어느 경로에도 없었다. "지금 느린 이유가 유지보수 작업인가"를 1지표로 끊어준다.
+# 버전: pg_stat_progress_create_index / _cluster = PG12+, _analyze = PG13+.
+#   각 뷰를 to_regclass 로 존재 확인 후 query_to_xml 간접 실행 → 미지원 버전에서도 쿼리 전체가
+#   깨지지 않고 *_supported = 0 으로 노출된다.
+# 부하/카디널리티: 세 뷰는 "진행 중 작업 수"만큼의 행(보통 0~수 행)을 가진 메모리 뷰다. 라벨 없음
+#   (pid/relid 를 라벨로 쓰지 않는다). COPY/basebackup 포함 현행 23 수치 정의, standard 캐시(60초).
+# ─────────────────────────────────────────────────────────────────────────────
+pg_std_maintenance_progress:
+  query: |
+    WITH g AS (
+      SELECT to_regclass('pg_catalog.pg_stat_progress_create_index') AS ci,
+             to_regclass('pg_catalog.pg_stat_progress_analyze') AS an,
+             to_regclass('pg_catalog.pg_stat_progress_cluster') AS cl
+    ), x AS (
+      SELECT
+        CASE WHEN (SELECT ci FROM g) IS NOT NULL
+             THEN query_to_xml(
+               'SELECT COUNT(*) AS n,'
+               || ' COALESCE(MAX(CASE WHEN blocks_total > 0'
+               || '   THEN round(blocks_done::numeric / blocks_total, 4) ELSE 0 END), 0) AS pct'
+               || ' FROM pg_stat_progress_create_index', false, true, '')
+        END AS ci,
+        CASE WHEN (SELECT an FROM g) IS NOT NULL
+             THEN query_to_xml(
+               'SELECT COUNT(*) AS n,'
+               || ' COALESCE(MAX(CASE WHEN sample_blks_total > 0'
+               || '   THEN round(sample_blks_scanned::numeric / sample_blks_total, 4) ELSE 0 END), 0) AS pct'
+               || ' FROM pg_stat_progress_analyze', false, true, '')
+        END AS an,
+        CASE WHEN (SELECT cl FROM g) IS NOT NULL
+             THEN query_to_xml(
+               'SELECT COUNT(*) AS n,'
+               || ' COALESCE(MAX(CASE WHEN heap_blks_total > 0'
+               || '   THEN round(heap_blks_scanned::numeric / heap_blks_total, 4) ELSE 0 END), 0) AS pct'
+               || ' FROM pg_stat_progress_cluster', false, true, '')
+        END AS cl,
+        CASE WHEN to_regclass('pg_catalog.pg_stat_progress_copy') IS NOT NULL
+             THEN query_to_xml(
+               'SELECT COUNT(*) AS n, COALESCE(SUM(bytes_processed),0) AS bytes,'
+               || ' COALESCE(SUM(tuples_processed),0) AS tuples,'
+               || ' COUNT(*) FILTER (WHERE type = ''CALLBACK'') AS callback_jobs,'
+               || ' COUNT(*) FILTER (WHERE bytes_total IS NULL OR bytes_total <= 0) AS unknown_total,'
+               || ' COALESCE(MAX(bytes_processed::numeric / NULLIF(bytes_total,0)) FILTER (WHERE bytes_total > 0),-1) AS ratio'
+               || ' FROM pg_stat_progress_copy', false, true, '') END AS cp,
+        CASE WHEN to_regclass('pg_catalog.pg_stat_progress_basebackup') IS NOT NULL
+             THEN query_to_xml(
+               'SELECT COUNT(*) AS n, COALESCE(SUM(backup_streamed),0) AS bytes,'
+               || ' COUNT(*) FILTER (WHERE phase = ''waiting for checkpoint to finish'') AS checkpoint_waiters,'
+               || ' COUNT(*) FILTER (WHERE phase = ''waiting for wal archiving to finish'') AS archive_waiters,'
+               || ' COUNT(*) FILTER (WHERE backup_total IS NULL OR backup_total <= 0) AS unknown_total,'
+               || ' COALESCE(MAX(backup_streamed::numeric / NULLIF(backup_total,0)) FILTER (WHERE backup_total > 0),-1) AS ratio'
+               || ' FROM pg_stat_progress_basebackup', false, true, '') END AS bb
+    )
+    SELECT
+      CASE WHEN ci IS NULL THEN 0 ELSE 1 END AS create_index_supported,
+      COALESCE((xpath('/row/n/text()', ci))[1]::text::bigint, -1) AS create_index_running,
+      COALESCE((xpath('/row/pct/text()', ci))[1]::text::numeric, -1) AS create_index_max_progress_ratio,
+      CASE WHEN an IS NULL THEN 0 ELSE 1 END AS analyze_progress_supported,
+      COALESCE((xpath('/row/n/text()', an))[1]::text::bigint, -1) AS analyze_running,
+      COALESCE((xpath('/row/pct/text()', an))[1]::text::numeric, -1) AS analyze_max_progress_ratio,
+      CASE WHEN cl IS NULL THEN 0 ELSE 1 END AS cluster_supported,
+      COALESCE((xpath('/row/n/text()', cl))[1]::text::bigint, -1) AS cluster_running,
+      COALESCE((xpath('/row/pct/text()', cl))[1]::text::numeric, -1) AS cluster_max_progress_ratio,
+      CASE WHEN cp IS NULL THEN 0 ELSE 1 END AS copy_supported,
+      COALESCE((xpath('/row/n/text()',cp))[1]::text::bigint,-1) AS copy_running,
+      COALESCE((xpath('/row/bytes/text()',cp))[1]::text::numeric,-1) AS copy_bytes_processed,
+      COALESCE((xpath('/row/unknown_total/text()',cp))[1]::text::bigint,-1) AS copy_unknown_total,
+      COALESCE((xpath('/row/ratio/text()',cp))[1]::text::numeric,-1) AS copy_max_progress_ratio,
+      CASE WHEN bb IS NULL THEN 0 ELSE 1 END AS basebackup_supported,
+      COALESCE((xpath('/row/n/text()',bb))[1]::text::bigint,-1) AS basebackup_running,
+      COALESCE((xpath('/row/bytes/text()',bb))[1]::text::numeric,-1) AS basebackup_bytes_streamed,
+      COALESCE((xpath('/row/unknown_total/text()',bb))[1]::text::bigint,-1) AS basebackup_unknown_total,
+      COALESCE((xpath('/row/ratio/text()',bb))[1]::text::numeric,-1) AS basebackup_max_progress_ratio,
+      COALESCE((xpath('/row/tuples/text()',cp))[1]::text::numeric,-1) AS copy_tuples_processed,
+      COALESCE((xpath('/row/callback_jobs/text()',cp))[1]::text::bigint,-1) AS copy_callback_running,
+      COALESCE((xpath('/row/checkpoint_waiters/text()',bb))[1]::text::bigint,-1) AS basebackup_waiting_checkpoint,
+      COALESCE((xpath('/row/archive_waiters/text()',bb))[1]::text::bigint,-1) AS basebackup_waiting_wal_archive
+    FROM x
+  master: true
+  metrics:
+  - create_index_supported:
+      usage: GAUGE
+      description: 1 if pg_stat_progress_create_index exists (PG12+) / CREATE INDEX 진행률 뷰 지원 여부
+  - create_index_running:
+      usage: GAUGE
+      description: Running CREATE INDEX/REINDEX count / 실행 중 인덱스 생성 작업 수
+  - create_index_max_progress_ratio:
+      usage: GAUGE
+      description: Max blocks_done/blocks_total among running index builds (0~1) / 인덱스 생성 최대 진행률
+  - analyze_progress_supported:
+      usage: GAUGE
+      description: 1 if pg_stat_progress_analyze exists (PG13+) / ANALYZE 진행률 뷰 지원 여부
+  - analyze_running:
+      usage: GAUGE
+      description: Running ANALYZE count / 실행 중 통계 수집 작업 수
+  - analyze_max_progress_ratio:
+      usage: GAUGE
+      description: Max sample_blks_scanned/sample_blks_total (0~1) / 통계 수집 최대 진행률
+  - cluster_supported:
+      usage: GAUGE
+      description: 1 if pg_stat_progress_cluster exists (PG12+) / CLUSTER 진행률 뷰 지원 여부
+  - cluster_running:
+      usage: GAUGE
+      description: Running CLUSTER/VACUUM FULL count / 실행 중 재클러스터링 작업 수
+  - cluster_max_progress_ratio:
+      usage: GAUGE
+      description: Max heap_blks_scanned/heap_blks_total (0~1) / 재클러스터링 최대 진행률
+  - copy_supported:
+      usage: GAUGE
+      description: COPY progress view available (PG14+)
+  - copy_running:
+      usage: GAUGE
+      description: Current COPY operations including logical-replication tablesync CALLBACK; short jobs may be missed; -1 if unsupported
+  - copy_bytes_processed:
+      usage: GAUGE
+      description: Bytes processed by currently running jobs, snapshot not cumulative counter; -1 if view unsupported
+  - copy_unknown_total:
+      usage: GAUGE
+      description: COPY jobs without known total bytes; progress is not 0 percent; -1 if view unsupported
+  - copy_max_progress_ratio:
+      usage: GAUGE
+      description: Max bytes_processed/bytes_total among jobs with known total; -1 if unavailable
+  - basebackup_supported:
+      usage: GAUGE
+      description: Physical basebackup progress view available (PG13+)
+  - basebackup_running:
+      usage: GAUGE
+      description: Currently streaming BASE_BACKUP commands, not RDS/Aurora managed snapshot progress; -1 if view unsupported
+  - basebackup_bytes_streamed:
+      usage: GAUGE
+      description: Bytes streamed by currently running base backups, snapshot not cumulative counter; -1 if view unsupported
+  - basebackup_unknown_total:
+      usage: GAUGE
+      description: Backups without known estimated total; -1 if view unsupported
+  - basebackup_max_progress_ratio:
+      usage: GAUGE
+      description: Max streamed/estimated total; estimate can grow with streamed bytes, ratio 1 does not mean complete; -1 if unavailable
+  - copy_tuples_processed:
+      usage: GAUGE
+      description: Tuples processed by current COPY jobs; snapshot GAUGE, not cumulative counter or completion percentage; -1 if unsupported
+  - copy_callback_running:
+      usage: GAUGE
+      description: Current COPY CALLBACK jobs, e.g. logical table synchronization; subset of copy_running, not additive to subscription worker counts; -1 if unsupported
+  - basebackup_waiting_checkpoint:
+      usage: GAUGE
+      description: Current BASE_BACKUP jobs waiting for checkpoint to finish; -1 if unsupported
+  - basebackup_waiting_wal_archive:
+      usage: GAUGE
+      description: Current BASE_BACKUP jobs waiting for WAL archiving to finish; ratio 1 is not completion; -1 if unsupported
+
+# ─────────────────────────────────────────────────────────────────────────────
+# [공백형] 컨트롤파일 기준 체크포인트 지연 / REDO 누적량
+# 매트릭스 PG-031 (e0=X, ep=X / cw=O: RDS 는 CloudWatch 로 대체 가능 → 비관리형·온프레미스용 보완)
+#
+# 수집/진단: pg_stat_checkpointer(PG17+)/pg_stat_bgwriter 의 "체크포인트 횟수"는 누적 카운터라
+#   "마지막 체크포인트가 언제였는지 / 복구 시 재생해야 할 WAL 이 얼마인지"를 못 준다.
+#   pg_control_checkpoint() 는 컨트롤파일 1건 읽기로 checkpoint_time·redo_lsn·timeline 을 준다.
+#   → 장애 복구 시간(RTO) 예측과 체크포인트 지연 경보의 근거.
+# 버전/권한: pg_control_checkpoint() 는 PG9.6+. REL_17_STABLE 의 system_functions.sql 에
+#   pg_control_* 에 대한 REVOKE 가 없어 별도 GRANT 없이 모니터링 역할로 실행 가능하지만,
+#   관리형 서비스(RDS/Aurora)에서 차단될 수 있어 has_function_privilege 로 먼저 확인하고
+#   불가 시 control_available=0 으로만 노출한다(쿼리 실패 없음). 실환경 실행은 미검증.
+# 부하: 컨트롤파일 단건 읽기 + LSN 산술. 라벨 없음(고정 4 시계열), standard 캐시 60초.
+# ─────────────────────────────────────────────────────────────────────────────
+pg_std_checkpoint_control:
+  query: |
+    WITH x AS (
+      SELECT CASE WHEN has_function_privilege(current_user,
+                        'pg_catalog.pg_control_checkpoint()', 'EXECUTE')
+                      AND (to_regprocedure('aurora_version()') IS NULL
+                           OR current_setting('wal_level') = 'logical')
+                  THEN query_to_xml(
+                    'SELECT EXTRACT(EPOCH FROM (now() - checkpoint_time))::numeric AS age,'
+                    || ' timeline_id AS tli,'
+                    || ' pg_wal_lsn_diff(CASE WHEN pg_is_in_recovery()'
+                    || '   THEN pg_last_wal_receive_lsn() ELSE pg_current_wal_lsn() END,'
+                    || '   redo_lsn)::numeric AS redo_bytes'
+                    || ' FROM pg_control_checkpoint()', false, true, '')
+             END AS d
+    )
+    SELECT
+      CASE WHEN d IS NULL THEN 0 ELSE 1 END AS control_available,
+      COALESCE(round((xpath('/row/age/text()', d))[1]::text::numeric, 1), -1) AS seconds_since_checkpoint,
+      COALESCE((xpath('/row/tli/text()', d))[1]::text::bigint, -1) AS timeline_id,
+      COALESCE((xpath('/row/redo_bytes/text()', d))[1]::text::numeric, -1) AS redo_lag_bytes
+    FROM x
+  master: true
+  metrics:
+    - control_available:
+        usage: "GAUGE"
+        description: "1 if pg_control_checkpoint() is executable / 컨트롤파일 조회 권한 여부"
+    - seconds_since_checkpoint:
+        usage: "GAUGE"
+        description: "Seconds since last completed checkpoint (-1 = unavailable) / 마지막 체크포인트 경과초"
+    - timeline_id:
+        usage: "GAUGE"
+        description: "Checkpoint timeline ID (-1 = unavailable) / 체크포인트 타임라인 ID"
+    - redo_lag_bytes:
+        usage: "GAUGE"
+        description: "Bytes between current WAL LSN and checkpoint redo LSN (-1 = unavailable) / REDO 누적 바이트"
+
+# 2026-10-19 PDF + official statistics view gap completion.
+# Read-only aggregates; no identifiers, SQL text, principals or conninfo labels.
+pg_std_subscription_workers:
+  query: |
+    SELECT COUNT(DISTINCT subid) AS subscriptions_observed,
+           COUNT(*) FILTER (WHERE pid IS NOT NULL) AS active_workers,
+           COUNT(*) FILTER (WHERE pid IS NULL AND relid IS NULL) AS main_workers_not_running,
+           COUNT(*) FILTER (WHERE pid IS NOT NULL AND relid IS NOT NULL) AS table_sync_workers,
+           COALESCE(MAX(EXTRACT(EPOCH FROM (clock_timestamp()-last_msg_receipt_time)))
+             FILTER (WHERE pid IS NOT NULL AND relid IS NULL AND COALESCE(to_jsonb(s)->>'worker_type','apply')='apply'
+             AND (to_jsonb(s)->>'leader_pid') IS NULL), -1) AS max_message_receipt_age_seconds,
+           COUNT(*) FILTER (WHERE pid IS NOT NULL AND last_msg_receipt_time IS NULL) AS workers_without_receipt_timestamp
+    FROM pg_stat_subscription s
+  master: true
+  cache_seconds: 60
+  metrics:
+  - subscriptions_observed:
+      usage: GAUGE
+      description: Cluster-wide subscriptions represented in pg_stat_subscription; includes intentionally disabled subscriptions
+  - active_workers:
+      usage: GAUGE
+      description: Running logical subscription workers; not an apply-lag measurement
+  - main_workers_not_running:
+      usage: GAUGE
+      description: Subscription rows with no main worker; disabled subscriptions included, never alert alone
+  - table_sync_workers:
+      usage: GAUGE
+      description: Running initial table synchronization workers
+  - max_message_receipt_age_seconds:
+      usage: GAUGE
+      description: Oldest receipt age among main workers, -1 if unavailable; idle publisher can increase age, NOT apply lag
+  - workers_without_receipt_timestamp:
+      usage: GAUGE
+      description: Running workers with unavailable receipt timestamp; check permissions and worker type
+pg_std_recovery_prefetch:
+  query: |
+    WITH x AS (
+     SELECT CASE WHEN to_regclass('pg_catalog.pg_stat_recovery_prefetch') IS NOT NULL
+                 THEN query_to_xml('SELECT prefetch, hit, skip_init, skip_new, skip_fpw, skip_rep, wal_distance, block_distance, io_depth, stats_reset FROM pg_stat_recovery_prefetch', false, true, '') END AS d
+    )
+    SELECT CASE WHEN to_regclass('pg_catalog.pg_stat_recovery_prefetch') IS NOT NULL THEN 1 ELSE 0 END AS view_supported,
+           pg_is_in_recovery()::int AS in_recovery,
+           CASE WHEN d IS NOT NULL AND pg_is_in_recovery()
+                     AND COALESCE(current_setting('recovery_prefetch',true),'off') <> 'off'
+                THEN 1 ELSE 0 END AS applicable,
+           COALESCE(current_setting('recovery_prefetch',true),'unsupported') AS prefetch_mode,
+           EXTRACT(EPOCH FROM (xpath('/row/stats_reset/text()',d))[1]::text::timestamptz) AS stats_reset_timestamp_seconds,
+           (xpath('/row/prefetch/text()', d))[1]::text::numeric AS prefetch,
+           (xpath('/row/hit/text()', d))[1]::text::numeric AS hit,
+           (xpath('/row/skip_init/text()', d))[1]::text::numeric AS skip_init,
+           (xpath('/row/skip_new/text()', d))[1]::text::numeric AS skip_new,
+           (xpath('/row/skip_fpw/text()', d))[1]::text::numeric AS skip_fpw,
+           (xpath('/row/skip_rep/text()', d))[1]::text::numeric AS skip_rep,
+           (xpath('/row/wal_distance/text()', d))[1]::text::numeric AS wal_distance,
+           (xpath('/row/block_distance/text()', d))[1]::text::numeric AS block_distance,
+           (xpath('/row/io_depth/text()', d))[1]::text::numeric AS io_depth
+    FROM x
+  master: true
+  cache_seconds: 60
+  metrics:
+  - view_supported:
+      usage: GAUGE
+      description: 1 if recovery prefetch view exists (PG15+)
+  - in_recovery:
+      usage: GAUGE
+      description: 1 if server is in recovery; Aurora storage replay has different semantics
+  - applicable:
+      usage: GAUGE
+      description: View exists, in recovery and recovery_prefetch is not off; eligibility only, try/OS no-op and Aurora replay may still do no prefetch; NOT health
+  - prefetch_mode:
+      usage: LABEL
+      description: Exporter-visible recovery_prefetch setting off/on/try or unsupported; no setting is changed
+  - stats_reset_timestamp_seconds:
+      usage: GAUGE
+      description: Last prefetch statistics reset as Unix timestamp; NaN if unavailable; counters preserved after promotion and not evidence of current recovery
+  - prefetch:
+      usage: COUNTER
+      description: Blocks prefetched during WAL recovery; cumulative history may remain after promotion or disabling prefetch
+  - hit:
+      usage: COUNTER
+      description: Recovery prefetch blocks already cached; cumulative history may remain after promotion or disabling prefetch
+  - skip_init:
+      usage: COUNTER
+      description: Prefetch skipped for zero-initialized blocks; cumulative history may remain after promotion or disabling prefetch
+  - skip_new:
+      usage: COUNTER
+      description: Prefetch skipped for blocks not yet existing; cumulative history may remain after promotion or disabling prefetch
+  - skip_fpw:
+      usage: COUNTER
+      description: Prefetch skipped due to full page image; cumulative history may remain after promotion or disabling prefetch
+  - skip_rep:
+      usage: COUNTER
+      description: Prefetch skipped for recently prefetched blocks; cumulative history may remain after promotion or disabling prefetch
+  - wal_distance:
+      usage: GAUGE
+      description: Bytes ahead of replay position scanned for prefetch
+  - block_distance:
+      usage: GAUGE
+      description: Blocks ahead of replay position scanned for prefetch
+  - io_depth:
+      usage: GAUGE
+      description: Prefetch I/O issued but not known complete
+pg_std_connection_security:
+  query: |
+    WITH kinds(backend_type) AS (VALUES ('client backend'::text), ('walsender'::text))
+    SELECT k.backend_type,
+           COUNT(*) FILTER (WHERE a.backend_type='client backend') AS client_connections,
+           COUNT(*) FILTER (WHERE a.backend_type='walsender') AS walsender_connections,
+           COUNT(*) FILTER (WHERE s.ssl IS TRUE) AS tls_connections,
+           COUNT(*) FILTER (WHERE s.ssl IS FALSE) AS non_tls_connections,
+           COUNT(*) FILTER (WHERE a.pid IS NOT NULL AND s.ssl IS NULL) AS tls_visibility_unknown,
+           COUNT(*) FILTER (WHERE s.ssl AND s.version IN ('SSLv2','SSLv3','TLSv1','TLSv1.1')) AS legacy_tls_connections,
+           COUNT(*) FILTER (WHERE g.gss_authenticated IS TRUE) AS gss_authenticated_connections,
+           COUNT(*) FILTER (WHERE g.encrypted IS TRUE) AS gss_encrypted_connections
+    FROM kinds k
+    LEFT JOIN pg_stat_activity a ON a.backend_type=k.backend_type AND a.pid<>pg_backend_pid()
+    LEFT JOIN pg_stat_ssl s ON s.pid=a.pid
+    LEFT JOIN pg_stat_gssapi g ON g.pid=a.pid
+    GROUP BY k.backend_type
+  master: true
+  cache_seconds: 300
+  metrics:
+  - backend_type:
+      usage: LABEL
+      description: client backend or walsender; server-side TLS/GSS only, no outgoing walreceiver TLS inference
+  - client_connections:
+      usage: GAUGE
+      description: Client connections only, excluding this monitor; 0 in walsender rows; local sockets included
+  - walsender_connections:
+      usage: GAUGE
+      description: Incoming physical/logical replication WAL sender connections, excluding client backends
+  - tls_connections:
+      usage: GAUGE
+      description: TLS-encrypted connections within backend_type
+  - non_tls_connections:
+      usage: GAUGE
+      description: Non-TLS connections within backend_type; can be local sockets or GSS encrypted, not automatically insecure
+  - tls_visibility_unknown:
+      usage: GAUGE
+      description: Connections with unknown TLS visibility; do not treat as plaintext
+  - legacy_tls_connections:
+      usage: GAUGE
+      description: Sessions using SSLv2/SSLv3/TLSv1/TLSv1.1
+  - gss_authenticated_connections:
+      usage: GAUGE
+      description: GSSAPI authenticated sessions; no principal or identity labels
+  - gss_encrypted_connections:
+      usage: GAUGE
+      description: GSSAPI encrypted sessions; distinct from TLS
+pg_std_catalog_health:
+  query: |
+    WITH t AS (
+     SELECT COUNT(*) AS tables_observed, COALESCE(SUM(n_live_tup),0) AS live_tuples,
+            COALESCE(SUM(n_dead_tup),0) AS dead_tuples,
+            COALESCE(MAX(n_dead_tup),0) AS max_dead_tuples
+     FROM pg_stat_sys_tables
+    ), i AS (
+     SELECT COALESCE(SUM(idx_scan),0) AS index_scans,
+            COALESCE(SUM(idx_tup_read),0) AS index_tuples_read,
+            COALESCE(SUM(idx_tup_fetch),0) AS index_tuples_fetched FROM pg_stat_sys_indexes
+    ), ti AS (
+     SELECT COALESCE(SUM(heap_blks_read),0) AS heap_blocks_read,
+            COALESCE(SUM(heap_blks_hit),0) AS heap_blocks_hit FROM pg_statio_sys_tables
+    ), ii AS (
+     SELECT COALESCE(SUM(idx_blks_read),0) AS index_blocks_read,
+            COALESCE(SUM(idx_blks_hit),0) AS index_blocks_hit FROM pg_statio_sys_indexes
+    )
+    SELECT current_database() AS database, t.*, i.*, ti.*, ii.* FROM t CROSS JOIN i CROSS JOIN ti CROSS JOIN ii
+  master: false
+  cache_seconds: 300
+  metrics:
+  - database:
+      usage: LABEL
+      description: Connected database; system catalog statistics are database scoped
+  - tables_observed:
+      usage: GAUGE
+      description: System catalog table count
+  - live_tuples:
+      usage: GAUGE
+      description: Estimated live catalog tuples
+  - dead_tuples:
+      usage: GAUGE
+      description: Estimated dead catalog tuples including system TOAST, not physical bloat; overlaps TOAST diagnostics, never sum them
+  - max_dead_tuples:
+      usage: GAUGE
+      description: Largest dead-tuple estimate among system catalogs
+  - index_scans:
+      usage: GAUGE
+      description: Cumulative catalog index scans; can decrease after resets or object changes; PG17 primitive-scan accounting differs, invalidate baselines across major upgrades
+  - index_tuples_read:
+      usage: GAUGE
+      description: Cumulative catalog index entries read
+  - index_tuples_fetched:
+      usage: GAUGE
+      description: Cumulative catalog heap tuples fetched
+  - heap_blocks_read:
+      usage: GAUGE
+      description: Cumulative catalog heap blocks read
+  - heap_blocks_hit:
+      usage: GAUGE
+      description: Cumulative catalog heap buffer hits
+  - index_blocks_read:
+      usage: GAUGE
+      description: Cumulative catalog index blocks read
+  - index_blocks_hit:
+      usage: GAUGE
+      description: Cumulative catalog index buffer hits

@@ -1,0 +1,110 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Exporter Collection Tiers
+#
+# DB 서버 부하를 고려하여 메트릭 수집 스크립트를 3단계로 세분화합니다.
+# 각 Tier의 스크립트와 수집 주기는 운영 환경에 맞게 조정합니다.
+#
+# ⚠️ [A11] 이 파일은 tier 개념·부하 기준을 설명하는 "프레임워크 문서"입니다.
+# 실제 수집 스크립트/주기의 단일 진실 소스(SSOT)는 아래입니다:
+#   - custom-metrics/monitoring-config.yaml       (tier 정의 + 주기 + 등급)
+#   - custom-metrics/{engine}/{realtime,standard,deep}.yaml  (실제 쿼리)
+#   - scripts/deploy-custom-metrics.sh            (배포/주기 조정)
+# tier 매핑: tier_a=realtime(초), tier_b=standard(분), tier_c=deep(시간).
+# AI Agent가 수집 항목을 알아야 할 때는 위 SSOT 파일을 참조합니다(이 파일 아님).
+# ─────────────────────────────────────────────────────────────────────────────
+
+collection_tiers:
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Tier A: 초 단위 수집 (5~15초)
+  #
+  # 특징: DB 부하 거의 없는 경량 메트릭만
+  # 용도: 실시간 이상 탐지, 즉각적인 상태 변화 감지
+  # 부하: 매우 낮음 (global status 카운터 읽기 수준)
+  # ─────────────────────────────────────────────────────────────────────────
+  tier_a:
+    interval: "10s"  # 기본 10초 (5~15초 범위에서 조정)
+    description: "실시간 경량 메트릭 — DB 부하 거의 없음"
+    characteristics:
+      - "SHOW GLOBAL STATUS 기반 카운터 (MySQL)"
+      - "pg_stat_bgwriter, pg_stat_database 누적 카운터 (PostgreSQL)"
+      - "메모리에서 읽는 값만 (디스크 I/O 유발 없음)"
+      - "단순 카운터/게이지 — 집계 연산 없음"
+    scripts:  # A11: 실제 정의는 custom-metrics/{engine}/{tier}.yaml (SSOT)
+      source_of_truth: "custom-metrics/*/realtime.yaml | standard.yaml | deep.yaml"
+    # 대표 수집 항목 (실제 목록은 위 SSOT):
+    # - threads_running, threads_connected
+    # - innodb_rows_read/inserted/updated/deleted (delta)
+    # - innodb_buffer_pool_read_requests, reads
+    # - questions, slow_queries
+    # - pg_stat_database xact_commit/rollback
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Tier B: 분 단위 수집 (1~5분)
+  #
+  # 특징: 약간의 DB 부하가 있을 수 있는 상세 메트릭
+  # 용도: 추세 분석, 중기 패턴 파악, 정밀 진단 보조
+  # 부하: 낮~중간 (information_schema 조회 등)
+  # ─────────────────────────────────────────────────────────────────────────
+  tier_b:
+    interval: "60s"  # 기본 1분 (1~5분 범위에서 조정)
+    description: "상세 메트릭 — 약간의 부하 허용"
+    characteristics:
+      - "information_schema / performance_schema 조회 (MySQL)"
+      - "pg_stat_user_tables, pg_stat_io, pg_locks 집계 (PostgreSQL)"
+      - "인덱스 사용 통계, 테이블별 I/O 패턴"
+      - "Lock 상태 집계, Replication lag"
+    scripts:  # A11: 실제 정의는 custom-metrics/{engine}/standard.yaml (SSOT)
+      source_of_truth: "custom-metrics/*/standard.yaml"
+    # 대표 수집 항목 (실제 목록은 위 SSOT):
+    # - per-table seq_scan, idx_scan counts
+    # - innodb_row_lock_waits, lock_time
+    # - replication lag (seconds_behind_master / replay_lag)
+    # - pg_stat_user_tables n_dead_tup, n_live_tup
+    # - pg_stat_wal wal_bytes delta
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Tier C: 시간 단위 수집 (1시간)
+  #
+  # 특징: DB에 부하를 줄 수 있는 무거운 진단 쿼리
+  # 용도: Bloat 분석, 미사용 인덱스, 테이블 크기 추세
+  # 부하: 중~높음 (전체 스캔 필요할 수 있음)
+  # ─────────────────────────────────────────────────────────────────────────
+  tier_c:
+    interval: "3600s"  # 1시간
+    description: "무거운 진단 쿼리 — 시간 단위로 부하 분산"
+    characteristics:
+      - "information_schema.TABLES 전체 크기 집계 (MySQL)"
+      - "sys.schema_unused_indexes, schema_redundant_indexes (MySQL)"
+      - "pgstattuple 기반 bloat 추정 (PostgreSQL)"
+      - "pg_stat_statements 전체 집계 (top N)"
+      - "DATA_FREE / dead tuple 추세"
+    scripts:  # A11: 실제 정의는 custom-metrics/{engine}/deep.yaml (SSOT)
+      source_of_truth: "custom-metrics/*/deep.yaml"
+    # 대표 수집 항목 (실제 목록은 위 SSOT):
+    # - table sizes (DATA_LENGTH + INDEX_LENGTH) 전체
+    # - unused indexes list
+    # - redundant indexes list
+    # - bloat estimates (table/index)
+    # - pg_stat_statements top 50 by total_exec_time
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 설계 원칙
+# ─────────────────────────────────────────────────────────────────────────────
+design_principles:
+  - "초 단위(Tier A)는 DB 서버에 부하가 거의 없는 메트릭만 포함"
+  - "분 단위(Tier B)로 올라갈수록 약간의 부하 허용하되 서비스 영향 없는 수준"
+  - "시간 단위(Tier C)는 information_schema full scan 등 무거운 쿼리도 허용"
+  - "각 Tier의 구체적 스크립트는 엔진별(MySQL/PostgreSQL)로 별도 정의"
+  - "Exporter custom scripts → Prometheus scrape → AMP 저장 → AI Agent 조회"
+  - "Tier C 메트릭이 충분히 수집되면 Tier 2(DB 직접 접속 진단)를 점점 불필요하게 만듦"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 향후 작업 (별도 논의)
+# ─────────────────────────────────────────────────────────────────────────────
+# [A11] 아래 TODO는 custom-metrics/ 구현으로 대부분 완료됨 (이력 보존용)
+completed_by_custom_metrics:
+  - "엔진별 구체적 수집 스크립트 확정 → custom-metrics/{engine}/{realtime,standard,deep}.yaml"
+  - "각 스크립트의 예상 DB 부하 측정/검증"
+  - "Exporter custom_queries.yaml에 Tier A/B/C 반영"
+  - "Prometheus scrape_interval을 Tier별로 분리 (multi-target 또는 multi-job)"

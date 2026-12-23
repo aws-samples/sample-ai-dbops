@@ -1,0 +1,368 @@
+{
+  "__doc__": "① AWS 기본 모니터링(CloudWatch) Overview — YACE 수집 지표 (cloudwatch.mode!=off 필요)",
+  "annotations": {
+    "list": []
+  },
+  "description": "CloudWatch 지표(RDS/ElastiCache) 대시보드. YACE(cloudwatch-exporter) 수집 기반. mode=off 이면 no-data.",
+  "editable": true,
+  "gnetId": null,
+  "graphTooltip": 0,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "title": "RDS CPU Utilization (%) / CPU 사용률",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "rds:cpu_utilization_percent:max{dimension_DBInstanceIdentifier=~\"$rds_instance\"}",
+          "legendFormat": "{{dimension_DBInstanceIdentifier}}",
+          "refId": "A"
+        }
+      ],
+      "id": 1
+    },
+    {
+      "title": "RDS Freeable Memory / 가용 메모리",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "rds:freeable_memory_bytes:min{dimension_DBInstanceIdentifier=~\"$rds_instance\"}",
+          "legendFormat": "{{dimension_DBInstanceIdentifier}}",
+          "refId": "A"
+        }
+      ],
+      "id": 2
+    },
+    {
+      "title": "RDS Free Storage / 여유 스토리지",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "rds:free_storage_bytes:min{dimension_DBInstanceIdentifier=~\"$rds_instance\"}",
+          "legendFormat": "{{dimension_DBInstanceIdentifier}}",
+          "refId": "A"
+        }
+      ],
+      "id": 3
+    },
+    {
+      "title": "RDS Read/Write Latency / 읽기·쓰기 지연",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "rds:read_latency_seconds:max{dimension_DBInstanceIdentifier=~\"$rds_instance\"}",
+          "legendFormat": "{{dimension_DBInstanceIdentifier}}",
+          "refId": "A"
+        }
+      ],
+      "id": 4
+    },
+    {
+      "title": "RDS Read/Write IOPS",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "iops"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "rds:read_iops:max{dimension_DBInstanceIdentifier=~\"$rds_instance\"}",
+          "legendFormat": "{{dimension_DBInstanceIdentifier}}",
+          "refId": "A"
+        }
+      ],
+      "id": 5
+    },
+    {
+      "title": "RDS Disk Queue Depth / 디스크 큐",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "rds:disk_queue_depth:max{dimension_DBInstanceIdentifier=~\"$rds_instance\"}",
+          "legendFormat": "{{dimension_DBInstanceIdentifier}}",
+          "refId": "A"
+        }
+      ],
+      "id": 6
+    },
+    {
+      "title": "RDS Replica Lag (s) / 복제 지연",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "rds:replica_lag_seconds:max{dimension_DBInstanceIdentifier=~\"$rds_instance\"}",
+          "legendFormat": "{{dimension_DBInstanceIdentifier}}",
+          "refId": "A"
+        }
+      ],
+      "id": 7
+    },
+    {
+      "title": "RDS Burst Balance (%) / 버스트 크레딧",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "rds:burst_balance_percent:min{dimension_DBInstanceIdentifier=~\"$rds_instance\"}",
+          "legendFormat": "{{dimension_DBInstanceIdentifier}}",
+          "refId": "A"
+        }
+      ],
+      "id": 8
+    },
+    {
+      "title": "ElastiCache Engine CPU (%) / 엔진 CPU",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 32
+      },
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "elasticache:engine_cpu_utilization_percent:max{dimension_CacheClusterId=~\"$ec_node\"}",
+          "legendFormat": "{{dimension_CacheClusterId}}",
+          "refId": "A"
+        }
+      ],
+      "id": 9
+    },
+    {
+      "title": "ElastiCache Freeable Memory / 가용 메모리",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 32
+      },
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "elasticache:freeable_memory_bytes:min{dimension_CacheClusterId=~\"$ec_node\"}",
+          "legendFormat": "{{dimension_CacheClusterId}}",
+          "refId": "A"
+        }
+      ],
+      "id": 10
+    },
+    {
+      "title": "ElastiCache Replication Lag (s) / 복제 지연",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 40
+      },
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "elasticache:replication_lag_seconds:max{dimension_CacheClusterId=~\"$ec_node\"}",
+          "legendFormat": "{{dimension_CacheClusterId}}",
+          "refId": "A"
+        }
+      ],
+      "id": 11
+    },
+    {
+      "title": "ElastiCache Swap Usage / 스왑",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 40
+      },
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "elasticache:swap_usage_bytes:max{dimension_CacheClusterId=~\"$ec_node\"}",
+          "legendFormat": "{{dimension_CacheClusterId}}",
+          "refId": "A"
+        }
+      ],
+      "id": 12
+    }
+  ],
+  "schemaVersion": 39,
+  "style": "dark",
+  "tags": [
+    "cloudwatch",
+    "rds",
+    "elasticache",
+    "aws-basic",
+    "workshop"
+  ],
+  "templating": {
+    "list": [
+      {
+        "allValue": ".*",
+        "current": {},
+        "datasource": "${DS_PROMETHEUS}",
+        "definition": "label_values(aws_rds_cpuutilization_average, dimension_DBInstanceIdentifier)",
+        "hide": 0,
+        "includeAll": true,
+        "label": "RDS Instance",
+        "multi": true,
+        "name": "rds_instance",
+        "query": "label_values(aws_rds_cpuutilization_average, dimension_DBInstanceIdentifier)",
+        "refresh": 2,
+        "regex": "",
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "allValue": ".*",
+        "current": {},
+        "datasource": "${DS_PROMETHEUS}",
+        "definition": "label_values(aws_elasticache_cpuutilization_average, dimension_CacheClusterId)",
+        "hide": 0,
+        "includeAll": true,
+        "label": "ElastiCache Node",
+        "multi": true,
+        "name": "ec_node",
+        "query": "label_values(aws_elasticache_cpuutilization_average, dimension_CacheClusterId)",
+        "refresh": 2,
+        "regex": "",
+        "sort": 1,
+        "type": "query"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "",
+  "title": "CloudWatch (AWS Basic Monitoring) Overview",
+  "uid": "cloudwatch-overview-workshop",
+  "version": 1
+}

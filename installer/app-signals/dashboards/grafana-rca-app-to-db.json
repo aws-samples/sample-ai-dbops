@@ -1,0 +1,833 @@
+{
+  "title": "AI DBOps — RCA: App → DB (Application Signals + DB engine metrics)",
+  "uid": "aiops-app-signals-rca",
+  "tags": [
+    "application-signals",
+    "rca",
+    "db-monitoring"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 38,
+  "version": 1,
+  "refresh": "1m",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "description": "Application Signals 골든 지표·의존성(CloudWatch 데이터소스)과 DB 엔진 지표(AMP, HA 정규 시계열 dbha:*)를 한 화면에. 변수 environment·service·cluster·namespace를 맞추고 db_instance를 고른다.",
+  "templating": {
+    "list": [
+      {
+        "name": "cw",
+        "label": "CloudWatch",
+        "type": "datasource",
+        "query": "cloudwatch",
+        "current": {},
+        "hide": 0
+      },
+      {
+        "name": "amp",
+        "label": "AMP",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {
+          "text": "aiops-amp",
+          "value": "aiops-amp"
+        },
+        "hide": 0
+      },
+      {
+        "name": "environment",
+        "label": "Environment (eks:<cluster>/<namespace>)",
+        "type": "textbox",
+        "query": "eks:my-app-eks/my-namespace",
+        "current": {
+          "text": "eks:my-app-eks/my-namespace",
+          "value": "eks:my-app-eks/my-namespace"
+        },
+        "hide": 0
+      },
+      {
+        "name": "service",
+        "type": "textbox",
+        "hide": 0,
+        "label": "Service",
+        "query": "my-service",
+        "current": {
+          "text": "my-service",
+          "value": "my-service"
+        }
+      },
+      {
+        "name": "cluster",
+        "label": "App EKS cluster",
+        "type": "textbox",
+        "query": "my-app-eks",
+        "current": {
+          "text": "my-app-eks",
+          "value": "my-app-eks"
+        },
+        "hide": 0
+      },
+      {
+        "name": "namespace",
+        "type": "textbox",
+        "hide": 0,
+        "label": "Namespace",
+        "query": "my-namespace",
+        "current": {
+          "text": "my-namespace",
+          "value": "my-namespace"
+        }
+      },
+      {
+        "name": "db_instance",
+        "type": "query",
+        "hide": 0,
+        "label": "DB (db_instance)",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${amp}"
+        },
+        "query": {
+          "query": "label_values(up{db_instance!=\"\"}, db_instance)",
+          "refId": "dbi"
+        },
+        "definition": "label_values(up{db_instance!=\"\"}, db_instance)",
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "refresh": 2,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "① 골든 지표 — Application Signals (지연·트래픽·오류)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "서비스 지연 p99",
+      "description": "Application Signals 서비스 지표 [Environment, Service]. RCA는 진입 서비스($service)의 지연·Fault에서 시작합니다.",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "${cw}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "${cw}"
+          },
+          "queryMode": "Metrics",
+          "namespace": "ApplicationSignals",
+          "metricName": "Latency",
+          "dimensions": {
+            "Environment": "$environment",
+            "Service": "$service"
+          },
+          "statistic": "p99",
+          "period": "60",
+          "region": "default",
+          "matchExact": true,
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "expression": "",
+          "label": "$service"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "요청 수 (분당)",
+      "description": "총 응답 수 = SampleCount(Latency) (AWS 문서 기준)",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "${cw}"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 1,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "${cw}"
+          },
+          "queryMode": "Metrics",
+          "namespace": "ApplicationSignals",
+          "metricName": "Latency",
+          "dimensions": {
+            "Environment": "$environment",
+            "Service": "$service"
+          },
+          "statistic": "SampleCount",
+          "period": "60",
+          "region": "default",
+          "matchExact": true,
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "expression": "",
+          "label": "$service"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Fault (5xx·span 오류, 분당)",
+      "description": "",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "${cw}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 1,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "${cw}"
+          },
+          "queryMode": "Metrics",
+          "namespace": "ApplicationSignals",
+          "metricName": "Fault",
+          "dimensions": {
+            "Environment": "$environment",
+            "Service": "$service"
+          },
+          "statistic": "Sum",
+          "period": "60",
+          "region": "default",
+          "matchExact": true,
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "expression": "",
+          "label": "$service"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "row",
+      "title": "② 의존성 — 어느 호출이 느려졌나 (서비스 → DB·서비스)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "의존성(원격 호출 전체) 지연 p99",
+      "description": "의존성 지표 [Environment, Service, RemoteService]. RemoteService는 span의 db.system 값(mysql·postgresql·mssql·redis)",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "${cw}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 10,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "${cw}"
+          },
+          "queryMode": "Metrics",
+          "namespace": "ApplicationSignals",
+          "metricName": "Latency",
+          "dimensions": {
+            "Environment": "$environment",
+            "Service": "$service",
+            "RemoteService": "*"
+          },
+          "statistic": "p99",
+          "period": "60",
+          "region": "default",
+          "matchExact": false,
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "expression": "",
+          "label": "${PROP('Dim.RemoteService')}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "의존성(원격 호출 전체) Fault (분당)",
+      "description": "",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "${cw}"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 10,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "${cw}"
+          },
+          "queryMode": "Metrics",
+          "namespace": "ApplicationSignals",
+          "metricName": "Fault",
+          "dimensions": {
+            "Environment": "$environment",
+            "Service": "$service",
+            "RemoteService": "*"
+          },
+          "statistic": "Sum",
+          "period": "60",
+          "region": "default",
+          "matchExact": false,
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "expression": "",
+          "label": "${PROP('Dim.RemoteService')}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "row",
+      "title": "③ DB 엔진 — 왜 느려졌나 (AMP, 이 저장소 exporter 지표)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "MySQL 행 잠금",
+      "description": "mysql-lock 시나리오에서 오릅니다",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${amp}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 19,
+        "w": 6,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${amp}"
+          },
+          "expr": "sum by (db_instance) (dbha:mysql_global_status_innodb_row_lock_waits:rate5m{db_instance=~\"$db_instance\"})",
+          "legendFormat": "row lock waits/s {{db_instance}}",
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${amp}"
+          },
+          "expr": "max by (db_instance) (dbha:mysql_global_status_innodb_row_lock_current_waits:max{db_instance=~\"$db_instance\"})",
+          "legendFormat": "current lock waits {{db_instance}}",
+          "range": true
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${amp}"
+          },
+          "expr": "max by (db_instance) (dbha:mysql_global_status_threads_running:max{db_instance=~\"$db_instance\"})",
+          "legendFormat": "threads running {{db_instance}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "PostgreSQL 순차 스캔·세션",
+      "description": "pg-slow-query(전체 스캔)에서 seq scan rows가 오릅니다",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${amp}"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 19,
+        "w": 6,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${amp}"
+          },
+          "expr": "sum by (db_instance) (max without(pod, node, container, endpoint, pod_template_hash) (rate(pg_stat_user_tables_seq_tup_read{db_instance=~\"$db_instance\"}[5m])))",
+          "legendFormat": "seq tup read/s {{db_instance}}",
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${amp}"
+          },
+          "expr": "sum by (db_instance) (dbha:pg_stat_activity_count:max{db_instance=~\"$db_instance\",state=\"active\"})",
+          "legendFormat": "active sessions {{db_instance}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "SQL Server 차단·처리량",
+      "description": "suspended·LCK 대기는 custom-metrics 모듈(mssql-custom-collectors.yaml)을 적용해야 나옵니다",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${amp}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 19,
+        "w": 6,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${amp}"
+          },
+          "expr": "max by (db_instance) (dbha:sqlserver_rt_blocking_sessions_blocked_count:max{db_instance=~\"$db_instance\"})",
+          "legendFormat": "blocked sessions {{db_instance}}",
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${amp}"
+          },
+          "expr": "sum by (db_instance) (dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{db_instance=~\"$db_instance\",wait_type=~\"LCK_M_.*\"})",
+          "legendFormat": "LCK wait ms/s {{db_instance}}",
+          "range": true
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${amp}"
+          },
+          "expr": "sum by (db_instance) (dbha:mssql_batch_requests:max{db_instance=~\"$db_instance\"})",
+          "legendFormat": "batch requests/s {{db_instance}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Valkey 적중률·미스",
+      "description": "cache-stampede에서 적중률이 떨어지고 미스가 오릅니다",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${amp}"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 19,
+        "w": 6,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${amp}"
+          },
+          "expr": "sum by (db_instance) (dbha:redis_keyspace_hits_total:rate5m{db_instance=~\"$db_instance\"}) / (sum by (db_instance) (dbha:redis_keyspace_hits_total:rate5m{db_instance=~\"$db_instance\"}) + sum by (db_instance) (dbha:redis_keyspace_misses_total:rate5m{db_instance=~\"$db_instance\"}))",
+          "legendFormat": "hit ratio {{db_instance}}",
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${amp}"
+          },
+          "expr": "sum by (db_instance) (dbha:redis_keyspace_misses_total:rate5m{db_instance=~\"$db_instance\"})",
+          "legendFormat": "misses/s {{db_instance}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 14,
+      "type": "row",
+      "title": "④ 포화 — 앱 자체가 원인인가 (DB 의존성은 그대로인데 지연이 늘 때)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 27,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Python 프로세스 CPU (Application Signals 런타임 지표)",
+      "description": "앱 자체 CPU 포화 확인용. Python 서비스만 런타임 CPU 지표가 있습니다(다른 언어는 Container Insights Pod CPU)",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "${cw}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "${cw}"
+          },
+          "queryMode": "Metrics",
+          "namespace": "ApplicationSignals",
+          "metricName": "PythonProcessCpuUtilization",
+          "dimensions": {
+            "Environment": "$environment",
+            "Service": "$service"
+          },
+          "statistic": "Average",
+          "period": "60",
+          "region": "default",
+          "matchExact": true,
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "expression": "",
+          "label": "$service"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Pod CPU (Container Insights)",
+      "description": "",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "${cw}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 28,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "cloudwatch",
+            "uid": "${cw}"
+          },
+          "queryMode": "Metrics",
+          "namespace": "ContainerInsights",
+          "metricName": "pod_cpu_utilization",
+          "dimensions": {
+            "ClusterName": "$cluster",
+            "Namespace": "$namespace",
+            "PodName": "$service"
+          },
+          "statistic": "Average",
+          "period": "60",
+          "region": "default",
+          "matchExact": true,
+          "metricQueryType": 0,
+          "metricEditorMode": 0,
+          "id": "",
+          "expression": "",
+          "label": "$service"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 8
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    }
+  ]
+}

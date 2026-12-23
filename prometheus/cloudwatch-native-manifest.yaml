@@ -1,0 +1,226 @@
+# [PY/WS CloudWatch] RDS native/full 지표 매니페스트 — render-cloudwatch-metrics.py 가 읽는 단일 진실원천
+# deploy-all.sh 가 --namespace/--mode/--scope/--engines 로 필터링해 YACE metrics 조각을 렌더한다.
+version: 1
+note: WS deploy-all.sh RDS CloudWatch(YACE) 렌더 소스. render-cloudwatch-metrics.py가 읽는다. native=기본 exporter가 못 주는 CloudWatch
+  고유 지표(필수), full=native+중복 선별(opt-in).
+namespaces:
+  AWS/RDS:
+    instance:
+    - name: CPUUtilization
+      statistics:
+      - Average
+      - Maximum
+      modes:
+      - native
+      - full
+      engines: all
+    - name: FreeableMemory
+      statistics:
+      - Average
+      - Minimum
+      modes:
+      - native
+      - full
+      engines: all
+    - name: SwapUsage
+      statistics:
+      - Average
+      - Maximum
+      modes:
+      - native
+      - full
+      engines: all
+    - name: FreeStorageSpace
+      statistics:
+      - Average
+      - Minimum
+      modes:
+      - native
+      - full
+      engines: all
+    - name: ReadIOPS
+      statistics:
+      - Average
+      - Maximum
+      modes:
+      - native
+      - full
+      engines: all
+    - name: WriteIOPS
+      statistics:
+      - Average
+      - Maximum
+      modes:
+      - native
+      - full
+      engines: all
+    - name: ReadLatency
+      statistics:
+      - Average
+      - Maximum
+      modes:
+      - native
+      - full
+      engines: all
+    - name: WriteLatency
+      statistics:
+      - Average
+      - Maximum
+      modes:
+      - native
+      - full
+      engines: all
+    - name: ReadThroughput
+      statistics:
+      - Average
+      modes:
+      - native
+      - full
+      engines: all
+    - name: WriteThroughput
+      statistics:
+      - Average
+      modes:
+      - native
+      - full
+      engines: all
+    - name: DiskQueueDepth
+      statistics:
+      - Average
+      - Maximum
+      modes:
+      - native
+      - full
+      engines: all
+    - name: NetworkReceiveThroughput
+      statistics:
+      - Average
+      modes:
+      - native
+      - full
+      engines: all
+    - name: NetworkTransmitThroughput
+      statistics:
+      - Average
+      modes:
+      - native
+      - full
+      engines: all
+    - name: EBSByteBalance%
+      statistics:
+      - Average
+      - Minimum
+      modes:
+      - native
+      - full
+      engines: all
+    - name: EBSIOBalance%
+      statistics:
+      - Average
+      - Minimum
+      modes:
+      - native
+      - full
+      engines: all
+    - name: DatabaseConnections
+      statistics:
+      - Average
+      - Maximum
+      modes:
+      - full
+      engines: all
+    - name: CPUCreditUsage
+      statistics:
+      - Average
+      modes:
+      - native
+      - full
+      engines: all
+    - name: CPUCreditBalance
+      statistics:
+      - Average
+      - Minimum
+      modes:
+      - native
+      - full
+      engines: all
+    - name: MaximumUsedTransactionIDs
+      statistics:
+      - Average
+      - Maximum
+      modes:
+      - native
+      - full
+      engines: aurora-postgresql
+    - name: TransactionLogsDiskUsage
+      statistics:
+      - Average
+      - Maximum
+      modes:
+      - native
+      - full
+      engines: aurora-postgresql
+    - name: OldestReplicationSlotLag
+      statistics:
+      - Average
+      - Maximum
+      modes:
+      - native
+      - full
+      engines: aurora-postgresql
+    - name: ReplicationSlotDiskUsage
+      statistics:
+      - Average
+      - Maximum
+      modes:
+      - native
+      - full
+      engines: aurora-postgresql
+    - name: BinLogDiskUsage
+      statistics:
+      - Average
+      - Maximum
+      modes:
+      - native
+      - full
+      engines: aurora-mysql
+    cluster:
+    - name: AuroraReplicaLag
+      statistics:
+      - Average
+      - Maximum
+      modes:
+      - native
+      - full
+      engines: aurora-mysql,aurora-postgresql
+    - name: AuroraReplicaLagMaximum
+      statistics:
+      - Maximum
+      modes:
+      - native
+      - full
+      engines: aurora-mysql,aurora-postgresql
+    - name: VolumeBytesUsed
+      statistics:
+      - Average
+      - Maximum
+      modes:
+      - native
+      - full
+      engines: aurora-mysql,aurora-postgresql
+    - name: VolumeReadIOPs
+      statistics:
+      - Sum
+      - Average
+      modes:
+      - native
+      - full
+      engines: aurora-mysql,aurora-postgresql
+    - name: VolumeWriteIOPs
+      statistics:
+      - Sum
+      - Average
+      modes:
+      - native
+      - full
+      engines: aurora-mysql,aurora-postgresql

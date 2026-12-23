@@ -1,0 +1,6 @@
+{"version": 1, "namespace": "shop", "target_prefix": "svc-",
+ "services": [
+  {"name": "order-api", "entry": true, "depends_on": ["inventory-service", "payment-service"],
+   "stores": ["Aurora MySQL (database shop)", "Valkey (keys product:*)"]},
+  {"name": "inventory-service", "depends_on": [], "stores": ["Aurora PostgreSQL (database inventory)"]},
+  {"name": "payment-service", "depends_on": [], "stores": ["RDS SQL Server (database payments)"]}]}

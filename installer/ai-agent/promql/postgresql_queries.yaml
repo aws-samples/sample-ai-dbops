@@ -1,0 +1,205 @@
+# ─────────────────────────────────────────────────────────────────────
+# PostgreSQL PromQL Queries
+# ─────────────────────────────────────────────────────────────────────
+#
+# postgres_exporter 기반 메트릭 쿼리 정의.
+# {{instance}} 플레이스홀더는 런타임에 인스턴스 식별자로 치환됩니다.
+# ─────────────────────────────────────────────────────────────────────
+
+metrics:
+  # ─── Cache & Buffer ──────────────────────────────────────────────
+
+  # AUDIT M05: 아래 cache_hit_ratio 는 통계 리셋 이후 누적(lifetime) 비율. 최근 변화는 cache_hit_ratio_5m 사용.
+  cache_hit_ratio_5m:
+    query: |
+      sum(rate(pg_stat_database_blks_hit{instance="{{instance}}"}[5m]))
+      / clamp_min(sum(rate(pg_stat_database_blks_hit{instance="{{instance}}"}[5m]))
+                + sum(rate(pg_stat_database_blks_read{instance="{{instance}}"}[5m])), 1) * 100
+    description: "Buffer cache 히트율 — 최근 5분, 전체 DB 합산 (%)"
+    unit: percent
+    threshold: 95.0
+    direction: below
+
+  cache_hit_ratio:
+    query: |
+      sum(pg_stat_database_blks_hit{instance="{{instance}}"})
+      / (sum(pg_stat_database_blks_hit{instance="{{instance}}"})
+         + sum(pg_stat_database_blks_read{instance="{{instance}}"}) > 0)
+      * 100
+    description: "버퍼 캐시 히트율 (%)"
+    unit: percent
+    threshold: 95.0
+    direction: lower_is_worse
+
+  shared_buffers_usage:
+    query: |
+      pg_settings_shared_buffers_bytes{instance="{{instance}}"}
+    description: "shared_buffers 설정값 (bytes)"
+    unit: bytes
+
+  # ─── Dead Tuples & Bloat ────────────────────────────────────────
+
+  dead_tuples_total:
+    query: |
+      sum(pg_stat_user_tables_n_dead_tup{instance="{{instance}}"})
+    description: "전체 테이블의 dead tuple 합계"
+    unit: count
+    threshold: 1000000
+
+  dead_tuples_ratio:
+    query: |
+      sum(pg_stat_user_tables_n_dead_tup{instance="{{instance}}"})
+      / (sum(pg_stat_user_tables_n_live_tup{instance="{{instance}}"}) + 1)
+      * 100
+    description: "dead tuple 비율 (%)"
+    unit: percent
+    threshold: 10.0
+
+  # ─── Sequential Scans ───────────────────────────────────────────
+
+  seq_scan_rate:
+    query: |
+      sum(rate(pg_stat_user_tables_seq_scan{instance="{{instance}}"}[5m]))
+    description: "Sequential scan 초당 발생률"
+    unit: count/sec
+    threshold: 100.0
+
+  seq_scan_rows_rate:
+    query: |
+      sum(rate(pg_stat_user_tables_seq_tup_read{instance="{{instance}}"}[5m]))
+    description: "Seq scan으로 읽힌 행 수 (초당)"
+    unit: count/sec
+    threshold: 100000.0
+
+  # ─── Transactions ────────────────────────────────────────────────
+
+  xid_age:
+    query: |
+      pg_database_xid_age{instance="{{instance}}"}
+    description: "트랜잭션 ID 나이 (XID wraparound 위험)"
+    unit: count
+    threshold: 500000000
+
+  committed_transactions_rate:
+    query: |
+      rate(pg_stat_database_xact_commit{instance="{{instance}}"}[5m])
+    description: "초당 커밋된 트랜잭션 수"
+    unit: count/sec
+
+  rollback_rate:
+    query: |
+      rate(pg_stat_database_xact_rollback{instance="{{instance}}"}[5m])
+    description: "초당 롤백된 트랜잭션 수"
+    unit: count/sec
+    threshold: 10.0
+
+  # ─── Locks ───────────────────────────────────────────────────────
+
+  locks_count:
+    query: |
+      sum(pg_locks_count{instance="{{instance}}", mode=~".*Exclusive.*"})
+    description: "Exclusive 잠금 수"
+    unit: count
+    threshold: 10
+
+  locks_waiting:
+    # 기본 postgres_exporter locks 컬렉터는 granted 구분이 없어 granted="f" 는 항구 NO_DATA.
+    # 커스텀 쿼리(custom-metrics/postgresql/standard.yaml: pg_std_lock_counts)의 waiting_count 사용.
+    query: |
+      sum(pg_std_lock_counts_waiting_count{instance="{{instance}}"})
+    description: "대기 중인 잠금 수"
+    unit: count
+    threshold: 5
+
+  # ─── WAL ─────────────────────────────────────────────────────────
+
+  wal_size_bytes:
+    # postgres_exporter 기본 미제공. custom-metrics/postgresql-*-custom-queries.yaml의
+    # 커스텀 쿼리(SELECT sum(size) FROM pg_ls_waldir())로 노출되는 pg_wal_directory_size_bytes 사용.
+    query: |
+      pg_wal_directory_size_bytes{instance="{{instance}}"}
+    description: "WAL 디렉토리 크기"
+    unit: bytes
+    threshold: 5368709120  # 5 GB
+
+  wal_write_rate:
+    query: |
+      rate(pg_stat_wal_wal_bytes{instance="{{instance}}"}[5m])
+    description: "WAL 쓰기 속도 (bytes/sec)"
+    unit: bytes/sec
+
+  # ─── Replication ────────────────────────────────────────────────
+
+  replication_lag_seconds:
+    query: |
+      pg_stat_replication_replay_lag_seconds{instance="{{instance}}"}
+    description: "복제 지연 시간 (초)"
+    unit: seconds
+    threshold: 5.0
+
+  replication_lag_bytes:
+    query: |
+      pg_stat_replication_pg_wal_lsn_diff{instance="{{instance}}"}
+    description: "복제 지연 (bytes)"
+    unit: bytes
+    threshold: 104857600  # 100 MB
+
+  # ─── Connections ────────────────────────────────────────────────
+
+  active_connections:
+    query: |
+      sum(pg_stat_activity_count{instance="{{instance}}", state="active"})
+    description: "현재 active 연결 수"
+    unit: count
+    threshold: 100
+
+  idle_in_transaction:
+    query: |
+      sum(pg_stat_activity_count{instance="{{instance}}", state="idle in transaction"})
+    description: "idle in transaction 상태 연결 수"
+    unit: count
+    threshold: 10
+
+  # ─── Autovacuum ─────────────────────────────────────────────────
+
+  autovacuum_running:
+    # pg_stat_activity 세션 쿼리는 backend_type='client backend' 라 autovacuum 워커를 구조적으로 제외 → NO_DATA.
+    # 커스텀 쿼리(pg_std_autovacuum_worker_queue)의 active_workers 사용.
+    query: |
+      pg_std_autovacuum_worker_queue_active_workers{instance="{{instance}}"}
+    description: "현재 실행 중인 autovacuum 워커 수"
+    unit: count
+
+  tables_needing_vacuum:
+    query: |
+      count(pg_stat_user_tables_n_dead_tup{instance="{{instance}}"} > 10000)
+    description: "VACUUM이 필요한 테이블 수 (dead > 10K)"
+    unit: count
+    threshold: 5
+
+# ─── Range Query 템플릿 (시계열 조회용) ─────────────────────────────
+
+range_queries:
+  cpu_trend:
+    query: |
+      pg_process_cpu_seconds_total{instance="{{instance}}"}
+    description: "CPU 사용 추이"
+    default_range: 1h
+    default_step: 60s
+
+  cache_hit_trend:
+    query: |
+      pg_stat_database_blks_hit{instance="{{instance}}"}
+      / (pg_stat_database_blks_hit{instance="{{instance}}"}
+         + pg_stat_database_blks_read{instance="{{instance}}"})
+      * 100
+    description: "캐시 히트율 추이"
+    default_range: 6h
+    default_step: 300s
+
+  dead_tuples_trend:
+    query: |
+      sum(pg_stat_user_tables_n_dead_tup{instance="{{instance}}"})
+    description: "Dead tuple 증가 추이"
+    default_range: 24h
+    default_step: 600s

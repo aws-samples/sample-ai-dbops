@@ -1,0 +1,24 @@
+{
+  "files": {
+    "checks/mysql_readonly.sql": {
+      "sha256": "08006ab43cfe8fd85bea763248ff7a3350e27b0da60e69abad60c3c66d254a16",
+      "bytes": 983
+    },
+    "checks/postgresql_readonly.sql": {
+      "sha256": "52ba3fe1b53ffe4030bdb6316afffe1ed8f29badf1672a8da2ae58730455548d",
+      "bytes": 831
+    },
+    "integrity/verify_package.py": {
+      "sha256": "702d24064db4caf291d25c2cbf9797ec0b35db63eee219041838a378cb2b43e5",
+      "bytes": 1351
+    },
+    "loadgen.py": {
+      "sha256": "fbf5d391adf0e5f9e6de8d32322b10816b1d86d44a20de940a91767b9c898b13",
+      "bytes": 23206
+    },
+    "run-bounded.sh": {
+      "sha256": "fb327d1452570a3319590a63d224060c5b17ff720b8c1c20b2d3838ffdf9dc49",
+      "bytes": 3758
+    }
+  }
+}

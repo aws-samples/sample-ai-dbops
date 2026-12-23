@@ -1,0 +1,219 @@
+# =============================================================================
+# AMP Alerting Rules - MySQL / Aurora MySQL
+# Amazon Managed Prometheus 알림 규칙
+# =============================================================================
+# 적용: aws amp put-rule-groups-namespace \
+#        --workspace-id ${AMP_WORKSPACE_ID} \
+#        --name mysql-alerts \
+#        --data fileb://mysql-alerts.yaml
+# =============================================================================
+# SNS 대상:
+#   - warning → monitoring-production-warning
+#   - critical → monitoring-production-critical
+# =============================================================================
+
+groups:
+  - name: mysql_alerts
+    rules:
+      # -----------------------------------------------------------------------
+      # 1. 연결 사용률 80% 초과 / High Connection Utilization (>80%)
+      # -----------------------------------------------------------------------
+      - alert: MySQLHighConnectionUsage
+        expr: |
+          mysql:connection_utilization:max > 80
+        for: 5m
+        labels:
+          severity: warning
+          service: mysql
+          team: dba
+        annotations:
+          summary: "MySQL 연결 사용률 80% 초과 (instance: {{ $labels.instance }})"
+          description: |
+            MySQL 인스턴스 {{ $labels.instance }}의 연결 사용률이 {{ $value | printf "%.1f" }}%입니다.
+            max_connections 증설 또는 커넥션 풀 설정 검토가 필요합니다.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경
+
+      # -----------------------------------------------------------------------
+      # 2. Slow Query 급증 / Slow Query Spike
+      # -----------------------------------------------------------------------
+      - alert: MySQLSlowQuerySpike
+        expr: |
+          mysql:slow_queries_rate:max > 0.5
+        for: 3m
+        labels:
+          severity: warning
+          service: mysql
+          team: dba
+        annotations:
+          summary: "MySQL Slow Query 급증 (instance: {{ $labels.instance }})"
+          description: |
+            MySQL 인스턴스 {{ $labels.instance }}에서 초당 {{ $value | printf "%.2f" }}개의
+            Slow Query가 발생 중입니다. 쿼리 실행 계획 및 인덱스 확인이 필요합니다.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경
+
+      # -----------------------------------------------------------------------
+      # 3. 복제 지연 5초 초과 / Replication Lag > 5s
+      # -----------------------------------------------------------------------
+      - alert: MySQLReplicationLagCritical
+        expr: |
+          mysql:replication_lag_seconds:max > 5
+        for: 2m
+        labels:
+          severity: critical
+          service: mysql
+          team: dba
+        annotations:
+          summary: "MySQL(RDS binlog 복제) 복제 지연 5초 초과 (instance: {{ $labels.instance }})"
+          description: |
+            RDS MySQL Read Replica {{ $labels.instance }}의 binlog 복제 지연이 {{ $value | printf "%.1f" }}초입니다.
+            ⚠️ Aurora MySQL은 이 메트릭이 동작하지 않음 → 아래 MySQLAuroraReplicaLagCritical 알림 사용.
+            즉시 복제 상태 확인 및 원인 분석이 필요합니다.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경
+
+      # -----------------------------------------------------------------------
+      # 3-A. Aurora MySQL Reader 복제 지연 / Aurora Replica Lag (CloudWatch 기반)
+      # -----------------------------------------------------------------------
+      - alert: MySQLAuroraReplicaLagCritical
+        expr: |
+          mysql:aurora_replica_lag_seconds:max > 1
+        for: 2m
+        labels:
+          severity: critical
+          service: mysql
+          team: dba
+        annotations:
+          summary: "Aurora MySQL Reader 복제 지연 1초 초과 (instance: {{ $labels.instance }})"
+          description: |
+            Aurora MySQL Reader {{ $labels.instance }}의 복제 지연(CloudWatch AuroraReplicaLag)이
+            {{ $value | printf "%.2f" }}초입니다. 공유 스토리지 복제 지연이 비정상적으로 큽니다.
+            Reader 부하, 커넥션 폭주, 스토리지 이슈 여부를 확인하세요.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경
+      # -----------------------------------------------------------------------
+      # 4. InnoDB Deadlock 발생 / InnoDB Deadlocks Detected
+      # -----------------------------------------------------------------------
+      - alert: MySQLInnoDBDeadlocks
+        expr: |
+          mysql:innodb_deadlocks_rate:max > 0
+        for: 1m
+        labels:
+          severity: warning
+          service: mysql
+          team: dba
+        annotations:
+          summary: "MySQL InnoDB Deadlock 감지 (instance: {{ $labels.instance }})"
+          description: |
+            MySQL 인스턴스 {{ $labels.instance }}에서 Deadlock이 발생하고 있습니다.
+            초당 {{ $value | printf "%.3f" }}건의 Deadlock이 감지됩니다.
+            트랜잭션 격리 수준 및 쿼리 순서 검토가 필요합니다.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경
+
+      # -----------------------------------------------------------------------
+      # 5. Buffer Pool Hit Ratio 저하 / Low Buffer Pool Hit Ratio
+      # -----------------------------------------------------------------------
+      - alert: MySQLBufferPoolHitRatioLow
+        # 임계값과 description 권장값(>99%)을 일치시킴 (InnoDB 운영 기준 99%)
+        expr: |
+          mysql:innodb_buffer_pool_hit_ratio:max < 99
+        for: 10m
+        labels:
+          severity: warning
+          service: mysql
+          team: dba
+        annotations:
+          summary: "MySQL Buffer Pool Hit Ratio 저하 (instance: {{ $labels.instance }})"
+          description: |
+            MySQL 인스턴스 {{ $labels.instance }}의 InnoDB Buffer Pool Hit Ratio가
+            {{ $value | printf "%.1f" }}%로 낮습니다 (권장: >99%).
+            Buffer Pool 크기 증설 또는 워크로드 패턴 분석이 필요합니다.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경
+
+      # -----------------------------------------------------------------------
+      # 6. MySQL Exporter 다운 / Exporter Down
+      # -----------------------------------------------------------------------
+      - alert: MySQLExporterDown
+        expr: |
+          up{job=~".*mysql.*"} == 0
+        for: 3m
+        labels:
+          severity: critical
+          service: mysql
+          team: platform
+        annotations:
+          summary: "MySQL Exporter 다운 (instance: {{ $labels.instance }})"
+          description: |
+            MySQL Exporter {{ $labels.instance }}가 3분 이상 메트릭을 수집하지 못하고 있습니다.
+            모니터링 사각지대가 발생할 수 있으므로 즉시 Exporter 상태를 확인하세요.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경
+
+  # AUDIT C01: sql_exporter 사이드카 커스텀 심층 지표 기반 경보 (db_instance 라벨 → AI 사건 연결)
+  - name: mysql_custom_deep_alerts
+    rules:
+      - alert: MySQLRowLockWaitLong
+        expr: |
+          # HA: canonical dedup+gate 시리즈 사용(raw per-replica 집계 제거).
+          max by (account_id, region, db_instance) (
+            dbha:mysql_rt_innodb_lock_waits_max_wait_seconds:max
+          ) > 30
+        for: 2m
+        labels: { severity: warning, service: mysql, team: dba }
+        annotations:
+          summary: "MySQL 행 잠금 대기 30초 초과 ({{ $labels.db_instance }})"
+          description: "최대 대기 {{ $value }}초. 블로킹 체인(data_lock_waits)·idle in transaction 확인."
+      - alert: MySQLHistoryListLengthHigh
+        expr: |
+          # HA: canonical dedup+gate 시리즈 사용.
+          max by (account_id, region, db_instance) (
+            dbha:mysql_std_innodb_undo_history_history_length:max
+          ) > 1000000
+        for: 15m
+        labels: { severity: warning, service: mysql, team: dba }
+        annotations:
+          summary: "MySQL History List Length 100만 초과 ({{ $labels.db_instance }})"
+          description: "HLL={{ $value }}. 장기 트랜잭션/ReadView 보유 세션 확인."
+      - alert: MySQLCustomMetricsMissing
+        expr: |
+          # HA: dbha:exporter_live(90s gate) + 계정/리전 보존.
+          (max by (account_id, region, db_instance) (dbha:exporter_live{job="mysql"}) == 1)
+          unless on(account_id, region, db_instance)
+          (max by (account_id, region, db_instance) (dbha:exporter_live{job="mysql-sqlexporter"}) == 1)
+        for: 10m
+        labels: { severity: warning, service: mysql, team: platform }
+        annotations:
+          summary: "MySQL 커스텀 심층 메트릭 수집 중단 ({{ $labels.db_instance }})"
+          description: "기본 exporter 는 정상이나 sql_exporter 사이드카(9399)가 수집되지 않음 — 심층 근거 결측."
+
+      # [GAP-EXPANSION 2026-10-14] 메타데이터 락 대기 적체 (DDL/FLUSH TABLES)
+      - alert: MySQLMetadataLockPending
+        expr: |
+          # HA: alert-only raw leaf(canonical 없음) → query-time liveness/freshness gate 후 dedup.
+          max by (account_id, region, db_instance) (
+            mysql_rt_metadata_lock_pending_max_pending_seconds
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+            and ((time() - timestamp(mysql_rt_metadata_lock_pending_max_pending_seconds)) <= 90)
+          ) > 30
+        for: 1m
+        labels: { severity: critical, service: mysql, team: dba }
+        annotations:
+          summary: "MySQL 메타데이터 락 대기 적체 ({{ $labels.db_instance }})"
+          description: "MDL 대기 {{ $value }}초. DDL/FLUSH TABLES 등 메타데이터 락 보유 세션 확인 필요."
+
+      # [GAP-EXPANSION 2026-10-14] 락 대기 체인 (블로커가 스스로도 대기 중)
+      - alert: MySQLLockWaitChainDetected
+        expr: |
+          # HA: alert-only raw leaf(canonical 없음) → query-time liveness/freshness gate 후 dedup.
+          max by (account_id, region, db_instance) (
+            mysql_rt_lock_wait_edges_chained_blockers
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+            and ((time() - timestamp(mysql_rt_lock_wait_edges_chained_blockers)) <= 90)
+          ) > 0
+        for: 1m
+        labels: { severity: warning, service: mysql, team: dba }
+        annotations:
+          summary: "MySQL 락 대기 체인 감지 ({{ $labels.db_instance }})"
+          description: "스스로도 대기 중인 블로커 {{ $value }}개 (체인 깊이 2 이상 신호). data_lock_waits 로 상세 확인."

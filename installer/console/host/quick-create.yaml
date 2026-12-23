@@ -1,0 +1,1342 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'DB monitoring installer: CloudFront HTTPS and exact viewer IPv4 allowlist; API Gateway VPC link to
+  private EC2. Open the output URL and select the target VPC and subnets in the web wizard. No separate login service.'
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    arch: CloudFront -> HTTP API -> VPC link -> Cloud Map registered private EC2 -> deployment scripts
+    must:
+    - Exact viewer IPv4, private origin proof and per-request CSRF token checks are enforced. No user directory.
+    - Viewer traffic uses HTTPS; the origin has no public address or public ingress.
+    - Artifact bytes must match the release SHA256 before execution.
+    - This installer creates no application databases.
+    ref:
+    - at: console/QUICK_START.md
+      has: installation and release process
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+    - Label:
+        default: 1. Console access
+      Parameters:
+      - AllowedClientIPv4
+      - AdditionalClientIPv4s
+      - DomainName
+      - CertificateArn
+    - Label:
+        default: 2. Console host network (choose the EKS target in the web wizard)
+      Parameters:
+      - NetworkMode
+      - ExistingVpcId
+      - ExistingPrivateSubnet1
+      - ExistingPrivateSubnet2
+    - Label:
+        default: 3. Advanced settings
+      Parameters:
+      - VpcCidr
+      - InstanceType
+      - InstallerImageId
+      - DeployPolicyArn
+      - ArtifactUrl
+      - ArtifactSha256
+    ParameterLabels:
+      NetworkMode:
+        default: NetworkMode
+      ExistingVpcId:
+        default: ExistingVpcId
+      ExistingPrivateSubnet1:
+        default: ExistingPrivateSubnet1
+      ExistingPrivateSubnet2:
+        default: ExistingPrivateSubnet2
+      ArtifactUrl:
+        default: ArtifactUrl
+      ArtifactSha256:
+        default: ArtifactSha256
+      AllowedClientIPv4:
+        default: AllowedClientIPv4
+      AdditionalClientIPv4s:
+        default: AdditionalClientIPv4s (optional)
+      DomainName:
+        default: DomainName (optional)
+      CertificateArn:
+        default: CertificateArn (optional)
+Parameters:
+  NetworkMode:
+    Type: String
+    Default: New
+    AllowedValues:
+    - New
+    - Existing
+  ExistingVpcId:
+    Type: String
+    Default: ''
+    AllowedPattern: ^$|^vpc-([0-9a-f]{8}|[0-9a-f]{17})$
+  ExistingPrivateSubnet1:
+    Type: String
+    Default: ''
+    AllowedPattern: ^$|^subnet-([0-9a-f]{8}|[0-9a-f]{17})$
+  ExistingPrivateSubnet2:
+    Type: String
+    Default: ''
+    AllowedPattern: ^$|^subnet-([0-9a-f]{8}|[0-9a-f]{17})$
+  VpcCidr:
+    Type: String
+    Default: 10.76.0.0/16
+    AllowedPattern: ^10\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.0\.0/16$
+    Description: Used only for a new VPC. Choose a range that does not overlap connected networks.
+  InstanceType:
+    Type: String
+    Default: t3.large
+    AllowedValues:
+    - t3.large
+    - t3.xlarge
+    - m6i.large
+    - m6i.xlarge
+  InstallerImageId:
+    Type: String
+    Default: ''
+    AllowedPattern: ^$|^ami-([0-9a-f]{8}|[0-9a-f]{17})$
+    Description: Optional AMI for a new install; leave empty to select current AL2023.
+      The initial AMI stays pinned for the lifetime of this stack.
+  DeployPolicyArn:
+    Type: String
+    Default: arn:aws:iam::aws:policy/AdministratorAccess
+    AllowedPattern: ^arn:aws:iam::(aws|\d{12}):policy/[A-Za-z0-9+=,.@_/-]+$
+    Description: Installer host deployment authority. Default AdministratorAccess creates EKS, IAM and monitoring
+      resources. Anyone at AllowedClientIPv4 can use this authority through the console.
+  ArtifactUrl:
+    Type: String
+    AllowedPattern: ^https://[A-Za-z0-9.-]+/[A-Za-z0-9/_.~-]+\.tgz$
+    Description: Filled by the release builder; a fixed, publicly downloadable code-only release.
+  ArtifactSha256:
+    Type: String
+    AllowedPattern: ^[0-9a-f]{64}$
+    Description: Filled by the release builder; mismatch aborts installation.
+  AllowedClientIPv4:
+    Type: String
+    AllowedPattern: ^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$
+    Description: Your primary public IPv4 address, without /32. Only explicitly listed addresses can use the
+      installer. No login service is created.
+  AdditionalClientIPv4s:
+    Type: String
+    Default: ''
+    MaxLength: 255
+    AllowedPattern: ^$|^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:,(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){0,15}$
+    Description: Optional additional trusted public IPv4 addresses, separated by commas without spaces or CIDR
+      suffixes. Use for a controlled network with multiple outbound IPs. Leave empty for a single address.
+  DomainName:
+    Type: String
+    Default: ''
+    MaxLength: 253
+    AllowedPattern: ^$|^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$
+    Description: Optional own domain name of the installer, in lower case (example installer.example.com). With
+      it, viewers need TLS 1.2 or later; point its DNS record to the DistributionDomainName output. Leave empty
+      to use the CloudFront address.
+  CertificateArn:
+    Type: String
+    Default: ''
+    AllowedPattern: ^$|^arn:aws[a-z-]*:acm:us-east-1:[0-9]{12}:certificate/[0-9a-f-]{36}$
+    Description: Only with DomainName. ARN of an issued us-east-1 ACM certificate that covers DomainName.
+Rules:
+  CustomDomainInputs:
+    Assertions:
+    - Assert:
+        Fn::Or:
+        - Fn::And:
+          - Fn::Equals:
+            - Ref: DomainName
+            - ''
+          - Fn::Equals:
+            - Ref: CertificateArn
+            - ''
+        - Fn::And:
+          - Fn::Not:
+            - Fn::Equals:
+              - Ref: DomainName
+              - ''
+          - Fn::Not:
+            - Fn::Equals:
+              - Ref: CertificateArn
+              - ''
+      AssertDescription: DomainName and CertificateArn must be set together (us-east-1 ACM certificate), or both
+        left empty.
+  ExistingNetworkInputs:
+    RuleCondition:
+      Fn::Equals:
+      - Ref: NetworkMode
+      - Existing
+    Assertions:
+    - Assert:
+        Fn::Not:
+        - Fn::Equals:
+          - Ref: ExistingVpcId
+          - ''
+      AssertDescription: Existing mode requires a VPC ID.
+    - Assert:
+        Fn::And:
+        - Fn::Not:
+          - Fn::Equals:
+            - Ref: ExistingPrivateSubnet1
+            - ''
+        - Fn::Not:
+          - Fn::Equals:
+            - Ref: ExistingPrivateSubnet2
+            - ''
+        - Fn::Not:
+          - Fn::Equals:
+            - Ref: ExistingPrivateSubnet1
+            - Ref: ExistingPrivateSubnet2
+      AssertDescription: Existing mode requires two different private subnets.
+Conditions:
+  CreateNetwork:
+    Fn::Equals:
+    - Ref: NetworkMode
+    - New
+  CustomDomain:
+    Fn::And:
+    - Fn::Not:
+      - Fn::Equals:
+        - Ref: DomainName
+        - ''
+    - Fn::Not:
+      - Fn::Equals:
+        - Ref: CertificateArn
+        - ''
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Condition: CreateNetwork
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      CidrBlock:
+        Ref: VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+      - Key: Name
+        Value:
+          Fn::Sub: ${AWS::StackName}-vpc
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Condition: CreateNetwork
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Condition: CreateNetwork
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      VpcId:
+        Ref: Vpc
+      InternetGatewayId:
+        Ref: InternetGateway
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Condition: CreateNetwork
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      VpcId:
+        Ref: Vpc
+      CidrBlock:
+        Fn::Select:
+        - 0
+        - Fn::Cidr:
+          - Ref: VpcCidr
+          - 3
+          - 8
+      AvailabilityZone:
+        Fn::Select:
+        - 0
+        - Fn::GetAZs: ''
+      MapPublicIpOnLaunch: false
+      Tags:
+      - Key: Name
+        Value:
+          Fn::Sub: ${AWS::StackName}-nat-subnet
+  PublicRoutes:
+    Type: AWS::EC2::RouteTable
+    Condition: CreateNetwork
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      VpcId:
+        Ref: Vpc
+  PublicRouteAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: CreateNetwork
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      SubnetId:
+        Ref: PublicSubnet
+      RouteTableId:
+        Ref: PublicRoutes
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    Condition: CreateNetwork
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId:
+        Ref: PublicRoutes
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId:
+        Ref: InternetGateway
+  NatAddress:
+    Type: AWS::EC2::EIP
+    Condition: CreateNetwork
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    DependsOn: GatewayAttachment
+    Properties:
+      Domain: vpc
+  NatGateway:
+    Type: AWS::EC2::NatGateway
+    Condition: CreateNetwork
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      AllocationId:
+        Fn::GetAtt:
+        - NatAddress
+        - AllocationId
+      SubnetId:
+        Ref: PublicSubnet
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: one outbound gateway keeps the installer network small
+        must:
+        - Private installer and new EKS nodes need outbound package and API access.
+        - Retain the entire shared network if the installer is removed after EKS deployment.
+  PrivateSubnet1:
+    Type: AWS::EC2::Subnet
+    Condition: CreateNetwork
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      VpcId:
+        Ref: Vpc
+      CidrBlock:
+        Fn::Select:
+        - 1
+        - Fn::Cidr:
+          - Ref: VpcCidr
+          - 3
+          - 8
+      AvailabilityZone:
+        Fn::Select:
+        - 0
+        - Fn::GetAZs: ''
+      MapPublicIpOnLaunch: false
+      Tags:
+      - Key: Name
+        Value:
+          Fn::Sub: ${AWS::StackName}-private-1
+      - Key: kubernetes.io/role/internal-elb
+        Value: '1'
+  PrivateSubnet2:
+    Type: AWS::EC2::Subnet
+    Condition: CreateNetwork
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      VpcId:
+        Ref: Vpc
+      CidrBlock:
+        Fn::Select:
+        - 2
+        - Fn::Cidr:
+          - Ref: VpcCidr
+          - 3
+          - 8
+      AvailabilityZone:
+        Fn::Select:
+        - 1
+        - Fn::GetAZs: ''
+      MapPublicIpOnLaunch: false
+      Tags:
+      - Key: Name
+        Value:
+          Fn::Sub: ${AWS::StackName}-private-2
+      - Key: kubernetes.io/role/internal-elb
+        Value: '1'
+  PrivateRoutes:
+    Type: AWS::EC2::RouteTable
+    Condition: CreateNetwork
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      VpcId:
+        Ref: Vpc
+  PrivateRouteAssociation1:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: CreateNetwork
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      SubnetId:
+        Ref: PrivateSubnet1
+      RouteTableId:
+        Ref: PrivateRoutes
+  PrivateRouteAssociation2:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: CreateNetwork
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      SubnetId:
+        Ref: PrivateSubnet2
+      RouteTableId:
+        Ref: PrivateRoutes
+  PrivateDefaultRoute:
+    Type: AWS::EC2::Route
+    Condition: CreateNetwork
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      RouteTableId:
+        Ref: PrivateRoutes
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId:
+        Ref: NatGateway
+  LookupRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: lambda.amazonaws.com
+          Action: sts:AssumeRole
+      Policies:
+      - PolicyName: DescribeInstallerNetwork
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action:
+            - ec2:DescribeSubnets
+            Resource: '*'
+          - Effect: Allow
+            Action: ssm:GetParameter
+            Resource:
+              Fn::Sub: arn:${AWS::Partition}:ssm:${AWS::Region}::parameter/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+          - Effect: Allow
+            Action:
+            - logs:CreateLogStream
+            - logs:PutLogEvents
+            Resource:
+              Fn::Sub: ${LookupLogs.Arn}:*
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Validate network selections and resolve the initial installer AMI once.
+        must:
+        - Read-only EC2 subnet metadata; do not alter VPC public access blocking.
+        - Resolve only the public AL2023 x86_64 AMI parameter.
+  LookupLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+  NetworkLookup:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.12
+      Handler: index.handler
+      Role:
+        Fn::GetAtt:
+        - LookupRole
+        - Arn
+      Timeout: 45
+      LoggingConfig:
+        LogGroup:
+          Ref: LookupLogs
+      Code:
+        ZipFile: |
+          import boto3
+          import cfnresponse
+          import re
+          from botocore.config import Config
+          ec2 = boto3.client("ec2", config=Config(connect_timeout=5, read_timeout=10, retries={"max_attempts": 2}))
+          ssm = boto3.client("ssm", config=Config(connect_timeout=5, read_timeout=10, retries={"max_attempts": 2}))
+          def handler(event, context):
+              physical = event.get("PhysicalResourceId", "installer-network-check")
+              if event["RequestType"] == "Delete":
+                  cfnresponse.send(event, context, cfnresponse.SUCCESS, {}, physical)
+                  return
+              try:
+                  p = event["ResourceProperties"]
+                  if event["ResourceType"] == "Custom::InstallerImage":
+                      image = physical if event["RequestType"] == "Update" else p.get("InitialImageId")
+                      if not image:
+                          image = ssm.get_parameter(Name="/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64")["Parameter"]["Value"]
+                      if not re.fullmatch(r"ami-([0-9a-f]{8}|[0-9a-f]{17})", image):
+                          raise ValueError("Invalid pinned installer AMI.")
+                      cfnresponse.send(event, context, cfnresponse.SUCCESS, {"ImageId": image}, image)
+                      return
+                  subnets = ec2.describe_subnets(SubnetIds=[p["Subnet1"], p["Subnet2"]])["Subnets"]
+                  if len(subnets) != 2 or any(s["VpcId"] != p["VpcId"] for s in subnets):
+                      raise ValueError("Select two subnets in the selected VPC.")
+                  if len({s["AvailabilityZone"] for s in subnets}) != 2:
+                      raise ValueError("The private subnets must be in different Availability Zones.")
+                  cfnresponse.send(event, context, cfnresponse.SUCCESS, {"Ready": True}, physical)
+              except Exception as error:
+                  cfnresponse.send(event, context, cfnresponse.FAILED, {}, physical, reason=str(error)[:500])
+  PinnedHostImage:
+    Type: Custom::InstallerImage
+    Properties:
+      ServiceToken:
+        Fn::GetAtt:
+        - NetworkLookup
+        - Arn
+      ServiceTimeout: 90
+      InitialImageId:
+        Ref: InstallerImageId
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Preserve the stateful installer host during IP and configuration updates.
+        must:
+        - Resolve latest AMI only at creation; return the physical AMI ID on updates.
+  OriginNetwork:
+    Type: Custom::InstallerNetwork
+    Properties:
+      ServiceToken:
+        Fn::GetAtt:
+        - NetworkLookup
+        - Arn
+      ServiceTimeout: 90
+      VpcId:
+        Fn::If:
+        - CreateNetwork
+        - Ref: Vpc
+        - Ref: ExistingVpcId
+      Subnet1:
+        Fn::If:
+        - CreateNetwork
+        - Ref: PrivateSubnet1
+        - Ref: ExistingPrivateSubnet1
+      Subnet2:
+        Fn::If:
+        - CreateNetwork
+        - Ref: PrivateSubnet2
+        - Ref: ExistingPrivateSubnet2
+      NetworkReady:
+        Fn::If:
+        - CreateNetwork
+        - Fn::Join:
+          - '-'
+          - - Ref: GatewayAttachment
+            - Ref: PrivateDefaultRoute
+            - Ref: PublicDefaultRoute
+            - Ref: PrivateRouteAssociation1
+        - Ref: ExistingVpcId
+  OriginSecretKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description:
+        Fn::Sub: ${AWS::StackName} installer origin secret encryption key
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+        - Sid: AllowAccountAdministration
+          Effect: Allow
+          Principal:
+            AWS:
+              Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+          Action: kms:*
+          Resource: '*'
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Customer managed key for the origin proof secret; IAM policies grant its use.
+        must:
+        - The host role decrypts only through Secrets Manager.
+  OriginSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: CloudFront origin proof for this installer only
+      KmsKeyId:
+        Ref: OriginSecretKey
+      GenerateSecretString:
+        PasswordLength: 48
+        ExcludePunctuation: true
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: BFF rejects requests not forwarded by this distribution
+        must:
+        - Never return this value to the browser or log it.
+  HostRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Principal:
+            Service: ec2.amazonaws.com
+          Action: sts:AssumeRole
+      ManagedPolicyArns:
+      - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      - Ref: DeployPolicyArn
+      Policies:
+      - PolicyName: InstallerConfiguration
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+          - Effect: Allow
+            Action: ssm:GetParameter
+            Resource:
+              Fn::Sub: arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/dbmon-installer/${AWS::StackName}/config
+          - Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource:
+              Ref: OriginSecret
+          - Effect: Allow
+            Action: kms:Decrypt
+            Resource:
+              Fn::GetAtt:
+              - OriginSecretKey
+              - Arn
+            Condition:
+              StringEquals:
+                kms:ViaService:
+                  Fn::Sub: secretsmanager.${AWS::Region}.amazonaws.com
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: existing deploy.sh and add-ons run with the host role, never browser AWS keys
+        must:
+        - DeployPolicyArn is the authority available to users of the allowed public IP.
+        - Default deployment policy preserves the existing installer permission model; scope before production use.
+  HostProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+      - Ref: HostRole
+  HostSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Only API Gateway VPC link traffic reaches the installer
+      VpcId:
+        Fn::If:
+        - CreateNetwork
+        - Ref: Vpc
+        - Ref: ExistingVpcId
+      SecurityGroupIngress:
+      - IpProtocol: tcp
+        FromPort: 8800
+        ToPort: 8800
+        SourceSecurityGroupId:
+          Ref: VpcLinkSecurityGroup
+      SecurityGroupEgress:
+      - IpProtocol: '-1'
+        CidrIp: 0.0.0.0/0
+        Description: AWS APIs, packages, and selected DB endpoints
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks:
+          - W1030
+      com.aws.cloudformation.Context:
+        why: Private EC2 accepts only VPC link connections and separately verifies CloudFront origin proof.
+        must:
+        - Keep origin-secret verification in the BFF in addition to this network control.
+  ReadyHandle:
+    Type: AWS::CloudFormation::WaitConditionHandle
+  ConsoleHost:
+    Type: AWS::EC2::Instance
+    CreationPolicy:
+      ResourceSignal:
+        Timeout: PT30M
+    Properties:
+      ImageId:
+        Fn::GetAtt:
+        - PinnedHostImage
+        - ImageId
+      InstanceType:
+        Ref: InstanceType
+      NetworkInterfaces:
+      - DeviceIndex: '0'
+        AssociatePublicIpAddress: false
+        DeleteOnTermination: true
+        SubnetId:
+          Fn::If:
+          - CreateNetwork
+          - Ref: PrivateSubnet1
+          - Ref: ExistingPrivateSubnet1
+        GroupSet:
+        - Ref: HostSecurityGroup
+      IamInstanceProfile:
+        Ref: HostProfile
+      MetadataOptions:
+        HttpTokens: required
+        HttpEndpoint: enabled
+        HttpPutResponseHopLimit: 1
+      BlockDeviceMappings:
+      - DeviceName: /dev/xvda
+        Ebs:
+          VolumeSize: 40
+          VolumeType: gp3
+          Encrypted: true
+          DeleteOnTermination: true
+      Tags:
+      - Key: Name
+        Value:
+          Fn::Sub: ${AWS::StackName}-installer
+      UserData:
+        Fn::Base64:
+          Fn::Sub: |
+            #!/bin/bash
+            set -euo pipefail
+            umask 077
+            exec > /var/log/dbmon-console-setup.log 2>&1
+            export AWS_REGION='${AWS::Region}'
+            signal_failure() {
+              /opt/aws/bin/cfn-signal -e 1 --stack '${AWS::StackName}' --resource ConsoleHost --region "$AWS_REGION" || true
+            }
+            trap signal_failure ERR
+            dnf install -y git jq gettext postgresql15 python3-pip tar gzip bzip2 unzip openssl nodejs npm redis6 aws-cfn-bootstrap
+            install -d -m 755 /opt/dbmon
+            curl --proto '=https' --tlsv1.2 -fSL --retry 3 '${ArtifactUrl}' -o /tmp/dbmon-release.tgz
+            printf '%s  %s\n' '${ArtifactSha256}' /tmp/dbmon-release.tgz | sha256sum --check -
+            tar --no-same-owner -xzf /tmp/dbmon-release.tgz -C /opt/dbmon
+            pip3 install -r /opt/dbmon/console/requirements.txt
+            # MySQL client: pinned PyMySQL wheel (hash verified, no dependencies) plus the release dbops-mysql script.
+            pip3 install --only-binary=:all: --require-hashes --no-deps -r /opt/dbmon/scripts/requirements-mysql.txt
+            test -f /opt/dbmon/scripts/dbops-mysql.py
+            { printf '#!/usr/bin/python3\n'; sed '1{/^#!/d}' /opt/dbmon/scripts/dbops-mysql.py; } > /usr/local/bin/dbops-mysql
+            chmod 755 /usr/local/bin/dbops-mysql
+            KUBECTL_VERSION=$(curl --proto '=https' --tlsv1.2 -fsSL https://dl.k8s.io/release/stable.txt)
+            [[ "$KUBECTL_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            curl --proto '=https' --tlsv1.2 -fSL "https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64/kubectl" -o /usr/local/bin/kubectl
+            chmod 755 /usr/local/bin/kubectl
+            curl --proto '=https' --tlsv1.2 -fSL https://github.com/eksctl-io/eksctl/releases/latest/download/eksctl_Linux_amd64.tar.gz | tar xz -C /usr/local/bin
+            curl --proto '=https' --tlsv1.2 -fSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+            curl --proto '=https' --tlsv1.2 -fSL https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 -o /usr/local/bin/yq
+            chmod 755 /usr/local/bin/yq
+            curl --proto '=https' --tlsv1.2 -fSL https://github.com/microsoft/go-sqlcmd/releases/download/v1.10.0/sqlcmd-linux-amd64.tar.bz2 | tar xj -C /usr/local/bin sqlcmd
+            ln -sf /usr/bin/redis6-cli /usr/local/bin/redis-cli
+            cd /opt/dbmon/console/web
+            npm ci --no-audit --no-fund
+            npm run build
+            chmod 755 /opt/dbmon/console/run.sh /opt/dbmon/console/host/quick-start.sh
+            cat > /etc/systemd/system/dbmon-console.service <<'UNIT'
+            [Unit]
+            Description=IP-restricted DB monitoring installer
+            After=network-online.target
+            [Service]
+            Environment=HOME=/root
+            Environment=AWS_REGION=${AWS::Region}
+            Environment=INSTALLER_CONFIG_PARAMETER=/dbmon-installer/${AWS::StackName}/config
+            Environment=INSTALLER_ORIGIN_SECRET_ARN=${OriginSecret}
+            Environment=PATH=/usr/local/bin:/usr/bin:/bin
+            ExecStart="/opt/dbmon/console/host/quick-start.sh"
+            WorkingDirectory=/opt/dbmon
+            Restart=on-failure
+            RestartSec=15
+            UMask=0077
+            [Install]
+            WantedBy=multi-user.target
+            UNIT
+            systemctl daemon-reload
+            systemctl enable --now dbmon-console
+            /opt/aws/bin/cfn-signal -e 0 --stack '${AWS::StackName}' --resource ConsoleHost --region "$AWS_REGION"
+            trap - ERR
+            # CloudFront depends on the host; runtime config arrives after the distribution.
+            # WaitCondition gates CREATE_COMPLETE on the configured BFF becoming ready.
+            ready=1
+            for attempt in $(seq 1 240); do
+              if python3 - <<'PY'
+            import json, urllib.request
+            from pathlib import Path
+            p = Path("/etc/dbmon-console/public.json")
+            if not p.exists():
+                raise SystemExit(1)
+            c = json.loads(p.read_text())
+            r = urllib.request.Request("http://127.0.0.1:8800/console-session",
+                headers={"Host": "127.0.0.1:8800", "X-Installer-Viewer-Host": c["public_origin"].split("://")[1], "X-Installer-Origin": c["origin_secret"]})
+            try:
+                with urllib.request.urlopen(r, timeout=5) as response:
+                    data = json.load(response)
+                    assert data["mode"] == "cloudfront" and len(data["token"]) >= 32
+            except Exception:
+                raise SystemExit(1)
+            PY
+              then ready=0; break; fi
+              sleep 15
+            done
+            /opt/aws/bin/cfn-signal -e "$ready" '${ReadyHandle}'
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks:
+          - W1030
+      com.aws.cloudformation.Context:
+        why: Run existing CLI/Helm deployment engine behind an IP-restricted private origin.
+        must:
+        - Bootstrap must not reference the distribution or client directly; that creates a dependency cycle.
+        - Initial signal means packages installed; ReadyCondition separately checks the configured BFF.
+        - Do not enable shell tracing when handling authentication configuration.
+    DependsOn: OriginNetwork
+  NoCache:
+    Type: AWS::CloudFront::CachePolicy
+    Properties:
+      CachePolicyConfig:
+        Name:
+          Fn::Sub:
+          - dbmon-${Suffix}-no-cache
+          - Suffix:
+              Fn::Select:
+              - 2
+              - Fn::Split:
+                - /
+                - Ref: AWS::StackId
+        MinTTL: 0
+        DefaultTTL: 0
+        MaxTTL: 0
+        ParametersInCacheKeyAndForwardedToOrigin:
+          EnableAcceptEncodingGzip: false
+          EnableAcceptEncodingBrotli: false
+          CookiesConfig:
+            CookieBehavior: none
+          HeadersConfig:
+            HeaderBehavior: none
+          QueryStringsConfig:
+            QueryStringBehavior: none
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Never cache bootstrap tokens or AWS API responses.
+        must:
+        - All TTLs stay zero.
+  ViewerRequest:
+    Type: AWS::CloudFront::OriginRequestPolicy
+    Properties:
+      OriginRequestPolicyConfig:
+        Name:
+          Fn::Sub:
+          - dbmon-${Suffix}-viewer
+          - Suffix:
+              Fn::Select:
+              - 2
+              - Fn::Split:
+                - /
+                - Ref: AWS::StackId
+        CookiesConfig:
+          CookieBehavior: none
+        HeadersConfig:
+          HeaderBehavior: allExcept
+          Headers:
+          - Host
+        QueryStringsConfig:
+          QueryStringBehavior: all
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: API Gateway needs its origin Host; forward viewer host separately after the edge function overwrites
+          it.
+        must:
+        - Origin proof is added by CloudFront and cannot be supplied by the viewer.
+  AccessLogBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+        - ServerSideEncryptionByDefault:
+            SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+        - ObjectOwnership: BucketOwnerPreferred
+      VersioningConfiguration:
+        Status: Enabled
+      LoggingConfiguration:
+        LogFilePrefix: s3-access/self/
+      LifecycleConfiguration:
+        Rules:
+        - Id: expire-access-logs
+          Status: Enabled
+          ExpirationInDays: 90
+          NoncurrentVersionExpiration:
+            NoncurrentDays: 1
+          AbortIncompleteMultipartUpload:
+            DaysAfterInitiation: 1
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: CloudFront standard access logs of the installer distribution.
+        must:
+        - CloudFront standard logs are delivered with ACLs, so ownership is BucketOwnerPreferred; keep all public access blocks.
+        - Own access logs go to s3-access/self/ in this bucket (no destination name = itself); the unfiltered lifecycle rule expires every object after 90 days. It remains after the stack is deleted.
+  AccessLogBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket:
+        Ref: AccessLogBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Sid: DenyInsecureTransport
+          Effect: Deny
+          Principal: '*'
+          Action: s3:*
+          Resource:
+          - Fn::GetAtt:
+            - AccessLogBucket
+            - Arn
+          - Fn::Sub: ${AccessLogBucket.Arn}/*
+          Condition:
+            Bool:
+              aws:SecureTransport: false
+        - Sid: AllowS3ServerAccessLogs
+          Effect: Allow
+          Principal:
+            Service: logging.s3.amazonaws.com
+          Action: s3:PutObject
+          Resource:
+            Fn::Sub: ${AccessLogBucket.Arn}/s3-access/*
+          Condition:
+            StringEquals:
+              aws:SourceAccount:
+                Ref: AWS::AccountId
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment:
+          Fn::Sub: ${AWS::StackName} IP-restricted installer
+        Logging:
+          Bucket:
+            Fn::GetAtt:
+            - AccessLogBucket
+            - DomainName
+          Prefix: cloudfront/
+          IncludeCookies: false
+        HttpVersion: http2and3
+        IPV6Enabled: false
+        PriceClass: PriceClass_200
+        # Own domain: ACM certificate (SNI) and TLSv1.2_2021 or later. Without it the CloudFront default
+        # certificate is used, and CloudFront then applies its default policy whatever MinimumProtocolVersion says.
+        Aliases:
+          Fn::If:
+          - CustomDomain
+          - - Ref: DomainName
+          - Ref: AWS::NoValue
+        ViewerCertificate:
+          CloudFrontDefaultCertificate:
+            Fn::If:
+            - CustomDomain
+            - Ref: AWS::NoValue
+            - true
+          AcmCertificateArn:
+            Fn::If:
+            - CustomDomain
+            - Ref: CertificateArn
+            - Ref: AWS::NoValue
+          SslSupportMethod:
+            Fn::If:
+            - CustomDomain
+            - sni-only
+            - Ref: AWS::NoValue
+          MinimumProtocolVersion: TLSv1.2_2021
+        Origins:
+        - Id: installer
+          DomainName:
+            Fn::Select:
+            - 2
+            - Fn::Split:
+              - /
+              - Fn::GetAtt:
+                - HttpApi
+                - ApiEndpoint
+          OriginCustomHeaders:
+          - HeaderName: X-Installer-Origin
+            HeaderValue:
+              Fn::Sub: '{{resolve:secretsmanager:${OriginSecret}:SecretString}}'
+          CustomOriginConfig:
+            HTTPPort: 80
+            HTTPSPort: 443
+            OriginProtocolPolicy: https-only
+            OriginSSLProtocols:
+            - TLSv1.2
+            OriginReadTimeout: 35
+        DefaultCacheBehavior:
+          TargetOriginId: installer
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods:
+          - GET
+          - HEAD
+          - OPTIONS
+          - PUT
+          - PATCH
+          - POST
+          - DELETE
+          CachedMethods:
+          - GET
+          - HEAD
+          CachePolicyId:
+            Ref: NoCache
+          OriginRequestPolicyId:
+            Ref: ViewerRequest
+          Compress: true
+          FunctionAssociations:
+          - EventType: viewer-request
+            FunctionARN:
+              Fn::GetAtt:
+              - ViewerGate
+              - FunctionARN
+          ResponseHeadersPolicyId:
+            Ref: ResponseHeaders
+        CustomErrorResponses:
+        - ErrorCode: 400
+          ErrorCachingMinTTL: 0
+        - ErrorCode: 403
+          ErrorCachingMinTTL: 0
+        - ErrorCode: 404
+          ErrorCachingMinTTL: 0
+        - ErrorCode: 405
+          ErrorCachingMinTTL: 0
+        - ErrorCode: 414
+          ErrorCachingMinTTL: 0
+        - ErrorCode: 416
+          ErrorCachingMinTTL: 0
+        - ErrorCode: 500
+          ErrorCachingMinTTL: 0
+        - ErrorCode: 501
+          ErrorCachingMinTTL: 0
+        - ErrorCode: 502
+          ErrorCachingMinTTL: 0
+        - ErrorCode: 503
+          ErrorCachingMinTTL: 0
+        - ErrorCode: 504
+          ErrorCachingMinTTL: 0
+    DependsOn: ApiStage
+  ConsoleConfig:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name:
+        Fn::Sub: /dbmon-installer/${AWS::StackName}/config
+      Type: String
+      Value:
+        Fn::Sub:
+        - '{"public_origin":"https://${PublicHost}","region":"${AWS::Region}","account_id":"${AWS::AccountId}","vpc_id":"${VpcId}","private_subnet_ids":["${Subnet1}","${Subnet2}"]}'
+        - PublicHost:
+            Fn::If:
+            - CustomDomain
+            - Ref: DomainName
+            - Fn::GetAtt:
+              - Distribution
+              - DomainName
+          VpcId:
+            Fn::If:
+            - CreateNetwork
+            - Ref: Vpc
+            - Ref: ExistingVpcId
+          Subnet1:
+            Fn::If:
+            - CreateNetwork
+            - Ref: PrivateSubnet1
+            - Ref: ExistingPrivateSubnet1
+          Subnet2:
+            Fn::If:
+            - CreateNetwork
+            - Ref: PrivateSubnet2
+            - Ref: ExistingPrivateSubnet2
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Deliver the CloudFront URL and initial wizard defaults after the distribution exists, breaking the
+          bootstrap dependency cycle.
+        must:
+        - No credentials or origin secret in this String parameter.
+  ReadyCondition:
+    Type: AWS::CloudFormation::WaitCondition
+    DependsOn: ConsoleConfig
+    Properties:
+      Handle:
+        Ref: ReadyHandle
+      Timeout: '3600'
+      Count: 1
+  ViewerGate:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name:
+        Fn::Sub: ${AWS::StackName}-viewer-ip
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Allow explicit operator public IPv4 addresses; no forwarded-header trust
+        Runtime: cloudfront-js-2.0
+      FunctionCode:
+        Fn::Sub: |
+          function handler(event) {
+            var allowed = '${AllowedClientIPv4},${AdditionalClientIPv4s}'.split(',');
+            if (!event.viewer.ip || allowed.indexOf(event.viewer.ip) === -1) {
+              return {statusCode: 403, statusDescription: 'Forbidden',
+                headers: {'cache-control': {value: 'no-store'},
+                  'content-type': {value: 'text/plain; charset=utf-8'},
+                  'x-content-type-options': {value: 'nosniff'}},
+                body: '접속이 허용되지 않았습니다.\n현재 접속 IP: ' + event.viewer.ip +
+                  '\n\nCloudFormation에서 설치 콘솔 스택을 선택하고 업데이트 → 현재 템플릿 사용으로 이동하세요.' +
+                  '\nAllowedClientIPv4를 현재 공인 IPv4로 변경하거나, AdditionalClientIPv4s에 신뢰하는 추가 주소를 입력하세요.' +
+                  '\nUPDATE_COMPLETE가 되면 이 페이지를 새로고침하세요.'};
+            }
+            event.request.headers['x-installer-viewer-host'] = {value: event.request.headers.host.value};
+            return event.request;
+          }
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Authorize exact listed viewer IPs, including controlled multi-egress networks, independently of
+          user-supplied HTTP headers.
+        must:
+        - No user directory or login server; access is shared by anyone behind the allowed public IP.
+        - Additional IPs default to empty; never accept CIDRs, wildcard matches or forwarded headers as authorization.
+  ResponseHeaders:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name:
+          Fn::Sub: ${AWS::StackName}-security
+        SecurityHeadersConfig:
+          StrictTransportSecurity:
+            AccessControlMaxAgeSec: 31536000
+            Override: true
+          ContentTypeOptions:
+            Override: true
+          FrameOptions:
+            FrameOption: DENY
+            Override: true
+          ReferrerPolicy:
+            ReferrerPolicy: no-referrer
+            Override: true
+          ContentSecurityPolicy:
+            ContentSecurityPolicy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src
+              'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none';
+              form-action 'none'
+            Override: true
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Keep administrative pages HTTPS-only and prevent framing and cross-origin script access.
+        must:
+        - No user directory or login server; access is shared by anyone behind the allowed public IP.
+  VpcLinkSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: API Gateway private egress to installer
+      VpcId:
+        Fn::If:
+        - CreateNetwork
+        - Ref: Vpc
+        - Ref: ExistingVpcId
+      SecurityGroupEgress:
+      - IpProtocol: tcp
+        FromPort: 8800
+        ToPort: 8800
+        CidrIp: 0.0.0.0/0
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: VPC link ENIs initiate only installer HTTP connections.
+        must:
+        - No inbound rules or public ENIs.
+      cfn-lint:
+        config:
+          ignore_checks:
+          - W1030
+  ApiVpcLink:
+    Type: AWS::ApiGatewayV2::VpcLink
+    Properties:
+      Name:
+        Fn::Sub: ${AWS::StackName}-link
+      SecurityGroupIds:
+      - Ref: VpcLinkSecurityGroup
+      SubnetIds:
+      - Fn::If:
+        - CreateNetwork
+        - Ref: PrivateSubnet1
+        - Ref: ExistingPrivateSubnet1
+      - Fn::If:
+        - CreateNetwork
+        - Ref: PrivateSubnet2
+        - Ref: ExistingPrivateSubnet2
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Private API connectivity compatible with account VPC public access blocking.
+        must:
+        - Do not replace this with public EC2 ingress or disable VPC BPA.
+  DiscoveryNamespace:
+    Type: AWS::ServiceDiscovery::HttpNamespace
+    Properties:
+      Name:
+        Fn::Sub: ${AWS::StackName}-private
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: API Gateway discovers the private installer IP without a load balancer.
+        must:
+        - No public DNS zone.
+  DiscoveryService:
+    Type: AWS::ServiceDiscovery::Service
+    Properties:
+      Name: installer
+      NamespaceId:
+        Ref: DiscoveryNamespace
+      Type: HTTP
+      HealthCheckCustomConfig:
+        FailureThreshold: 1
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Single installer endpoint for the VPC integration.
+        must:
+        - ReadyCondition verifies the BFF before stack completion.
+  DiscoveryInstance:
+    Type: AWS::ServiceDiscovery::Instance
+    Properties:
+      ServiceId:
+        Ref: DiscoveryService
+      InstanceId:
+        Ref: ConsoleHost
+      InstanceAttributes:
+        AWS_INSTANCE_IPV4:
+          Fn::GetAtt:
+          - ConsoleHost
+          - PrivateIp
+        AWS_INSTANCE_PORT: '8800'
+        AWS_INIT_HEALTH_STATUS: HEALTHY
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Register only the instance created by this stack.
+        must:
+        - Never register a public endpoint or another account resource.
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name:
+        Fn::Sub: ${AWS::StackName}-origin
+      ProtocolType: HTTP
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: HTTPS origin for CloudFront, with private VPC integration.
+        must:
+        - The BFF rejects direct API calls without CloudFront proof; no separate login service.
+  ApiIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    DependsOn: DiscoveryInstance
+    Properties:
+      ApiId:
+        Ref: HttpApi
+      IntegrationType: HTTP_PROXY
+      IntegrationMethod: ANY
+      ConnectionType: VPC_LINK
+      ConnectionId:
+        Ref: ApiVpcLink
+      IntegrationUri:
+        Fn::GetAtt:
+        - DiscoveryService
+        - Arn
+      PayloadFormatVersion: '1.0'
+      RequestParameters:
+        overwrite:path: $request.path
+      TimeoutInMillis: 30000
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Forward original paths to the private BFF.
+        must:
+        - Long deployments run as background jobs, not within a 30-second request.
+  ApiRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId:
+        Ref: HttpApi
+      RouteKey: $default
+      Target:
+        Fn::Join:
+        - /
+        - - integrations
+          - Ref: ApiIntegration
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: BFF serves static pages and guarded APIs on the same origin.
+        must:
+        - No CORS or alternate unguarded admin route.
+  ApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Retain request outcomes for installer troubleshooting.
+        must:
+        - No request bodies, tokens or origin headers in access logs.
+  ApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    DependsOn: ApiRoute
+    Properties:
+      ApiId:
+        Ref: HttpApi
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
+      AccessLogSettings:
+        DestinationArn:
+          Fn::GetAtt:
+          - ApiLogs
+          - Arn
+        Format: '{"requestId":"$context.requestId","route":"$context.routeKey","status":"$context.status","integrationStatus":"$context.integrationStatus"}'
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Auto-deploy the private integration and bound API request rate.
+        must:
+        - Only non-sensitive request metadata is logged.
+Outputs:
+  ConsoleUrl:
+    Description: After CREATE_COMPLETE, open this HTTPS URL from AllowedClientIPv4. No additional login is required.
+    Value:
+      Fn::Sub:
+      - https://${PublicHost}/
+      - PublicHost:
+          Fn::If:
+          - CustomDomain
+          - Ref: DomainName
+          - Fn::GetAtt:
+            - Distribution
+            - DomainName
+  InstanceId:
+    Description: Installer instance for SSM diagnostics; not the EKS workload.
+    Value:
+      Ref: ConsoleHost
+  VpcId:
+    Description: Network prefilled in the installation wizard.
+    Value:
+      Fn::If:
+      - CreateNetwork
+      - Ref: Vpc
+      - Ref: ExistingVpcId
+  PrivateSubnetIds:
+    Description: Private subnets prefilled in the installation wizard.
+    Value:
+      Fn::Join:
+      - ','
+      - - Fn::If:
+          - CreateNetwork
+          - Ref: PrivateSubnet1
+          - Ref: ExistingPrivateSubnet1
+        - Fn::If:
+          - CreateNetwork
+          - Ref: PrivateSubnet2
+          - Ref: ExistingPrivateSubnet2
+  DistributionId:
+    Description: Distribution for diagnostics and invalidation.
+    Value:
+      Ref: Distribution
+  DistributionDomainName:
+    Description: CloudFront domain. With DomainName, point that name's DNS record (CNAME or Route 53 alias) here.
+    Value:
+      Fn::GetAtt:
+      - Distribution
+      - DomainName

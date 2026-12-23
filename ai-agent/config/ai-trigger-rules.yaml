@@ -1,0 +1,56 @@
+# Thresholds below are examples ONLY, never enabled automatically.
+# Explicit one-server selectors must include account/region labels in shared workspaces.
+version: 1
+enabled: false
+poll_seconds: 5
+ingestion_delay_seconds: 30
+replay_seconds: 120  # requery overlap; lateness beyond this bounded window is not guaranteed
+context_lookback_seconds: 300  # raise explicitly for hourly metrics; query cost increases
+backlog_seconds: 300
+late_data_notice_seconds: 1800  # late_data 알림 최소 간격(허용 300~86400); 억제된 건수는 다음 알림에 합산
+max_workers: 4
+max_prompt_signals: 100
+summary_seconds: 3600  # configurable implementation default for unchanged-result summaries
+targets: []
+# HA-01 (exporter 이중화) 작성 규약 — 아래 예시는 정규(dbha:) 계열을 쓴다.
+#   두 익스포터가 같은 DB 를 중복 수집하므로, 원시 계열에 bare sum(...) 을 쓰면
+#   두 레플리카 값이 더해진다(이중 계산). 정규 계열은 레플리카 라벨
+#   (pod/node/container/endpoint/pod_template_hash) 을 제거한 뒤 **최대값**으로
+#   하나의 논리 계열을 만든다(평균이 아니다 — 차트/판정에는 최대가 의미 있다).
+#   - gauge          : dbha:<RAW>:max
+#   - counter 증가율  : dbha:<RAW>:rate5m   (레플리카별 rate 계산 후 max — 순서 중요)
+#   - 소스 시각      : dbha:<RAW>:observed_at  (유닉스초, 살아있는 소스의 최소 원본 샘플 시각)
+#   timestamp_query 는 평가 시각이 아니라 이 observed_at 을 읽어야 한다. 두 익스포터가
+#   모두 죽으면 정규 계열은 빈 벡터이고(0 이 아니다), 한 쪽만 죽으면 생존 쪽 현재값이 남는다.
+#   context_selector 는 정규 계열로 좁혀 레플리카별 중복 키가 생기지 않게 한다.
+#   counter 를 bare dbha:<RAW>:max 로 읽으면 그것은 '증가율'이 아니라 누적 스냅샷이다.
+# targets:
+#   - server_id: "123456789012/ap-northeast-2/db-prod-1"
+#     db_identifier: db-prod-1
+#     # ha_canonical: true 는 이 대상의 query/timestamp_query/context_selector 가 dbha:
+#     # 정규 계열만 읽도록 **설정 적재 시점에** 강제한다(raw 이중계산·평가시각 신선도 금지).
+#     # 생략/false 면 기존 자유 질의 의미를 그대로 둔다(묵시적 변경 없음).
+#     ha_canonical: true
+#     # 셀렉터/질의는 account_id·region 까지 좁힌다. 좁히지 않으면 다른 계정의 동명 DB
+#     # (instance="db-prod-1") 가 같은 워크스페이스에 있을 때 컨텍스트·판정에 섞인다.
+#     context_selector: '{__name__=~"dbha:.*:max",account_id="123456789012",region="ap-northeast-2",instance="db-prod-1"}'
+#     metrics:
+#       - id: qps
+#         # 집계에는 신원 라벨을 반드시 남긴다. bare max(...) 는 account/region/DB 정체성을
+#         # 지워 서로 다른 DB 를 한 값으로 접기 때문에 검증에서 거부된다.
+#         query: 'max by (account_id, region, namespace, job, instance, db_instance, db_engine) (dbha:mysql_global_status_queries:rate5m{account_id="123456789012",region="ap-northeast-2",instance="db-prod-1"})'
+#         timestamp_query: 'min by (account_id, region, instance) (dbha:mysql_global_status_queries:observed_at{account_id="123456789012",region="ap-northeast-2",instance="db-prod-1"})'
+#         max_age_seconds: 120
+#         comparison: previous_1m_average
+#         rule:
+#           min: 100
+#           absolute: 5000
+#           increase_percent: 30
+#           decrease_percent: 30
+#           cooldown_seconds: 3600
+#           max: 8000
+# CPU percent examples: min=10, absolute=50, increase_percent=30, max=70.
+# Pick actual metric names/units and thresholds for the target. No baseline_min gate.
+# A metric whose comparison baseline is missing or 0 produces no normal LLM trigger
+# at all (the absolute branch is skipped too); only the independent max SNS alert
+# still fires on a valid current value.

@@ -1,0 +1,148 @@
+{
+  "Version": "2012-10-17",
+  "_comment": [
+    "AI DBOps Tier 1 트리거 서비스(trigger.service) 의 최소 권한 정책.",
+    "RENDER_* 토큰은 setup/deploy-trigger.sh 의 Python 렌더러가 실제 ARN 으로 치환한다",
+    "(문자열 전체가 토큰과 정확히 일치할 때만 치환. 부분 치환·sed·envsubst 를 쓰지 않는다).",
+    "밑줄(_)로 시작하는 키는 렌더링 시 제거되므로 IAM 에 전달되지 않는다.",
+    "이 정책은 스크립트가 생성·연결하지 않는다. 운영자가 TRIGGER_ROLE_ARN 역할에 미리 연결하고,",
+    "스크립트는 simulate-principal-policy 로 핵심 액션만 읽기 검증한다.",
+    "서비스는 report_only 다: DB 접속·DB 변경·Secrets Manager·승인 테이블 권한이 전혀 없다.",
+    "sts:GetCallerIdentity 는 모든 주체에게 기본 허용되어 별도 문장을 두지 않는다.",
+    "AMP/SNS 가 고객 관리 KMS 키를 쓰는 경우 해당 키의 kms:Decrypt/GenerateDataKey 를 별도로 추가해야 한다."
+  ],
+  "Statement": [
+    {
+      "Sid": "AMPQueryOnly",
+      "_comment": "Tier 1 평가용 읽기 질의만. aps:RemoteWrite 는 수집기 권한이며 여기엔 없다.",
+      "Effect": "Allow",
+      "Action": [
+        "aps:QueryMetrics",
+        "aps:GetLabels",
+        "aps:GetSeries",
+        "aps:GetMetricMetadata",
+        "aps:DescribeWorkspace"
+      ],
+      "Resource": "RENDER_AMP_WORKSPACE_ARN"
+    },
+    {
+      "Sid": "AgentCoreRuntimeInvoke",
+      "_comment": "지정된 Harness(AgentCore Runtime) 하나만 호출. 엔드포인트 하위 ARN 포함.",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock-agentcore:InvokeAgentRuntime"
+      ],
+      "Resource": [
+        "RENDER_HARNESS_ARN",
+        "RENDER_HARNESS_ARN_CHILDREN"
+      ]
+    },
+    {
+      "Sid": "AgentCoreRuntimeDescribe",
+      "_comment": [
+        "원격 실행 모드 재확인용 읽기 권한(bedrock-agentcore-control, agentRuntimeId=HARNESS_ID 의 마지막 경로).",
+        "InvokeAgentRuntime(qualifier=DEFAULT) 이 실행하는 리버전은 DEFAULT 엔드포인트의 liveVersion 이므로,",
+        "GetAgentRuntimeEndpoint(endpointName=DEFAULT) → liveVersion 확인 → GetAgentRuntime(agentRuntimeVersion=liveVersion) 순서가 필수다",
+        "(버전 인자 없는 GetAgentRuntime 은 DEFAULT 가 실제 실행하지 않는 리버전 구성을 돌려줄 수 있다).",
+        "이 Pod 의 OPERATION_MODE 는 원격 런타임/게이트웨이 도구에 전파되지 않으므로,",
+        "기동 시점뿐 아니라 분석 직전에도 런타임 환경의 report_only 유지를 확인하고 변경 시 차단한다.",
+        "MCP 게이트웨이 도구 환경은 API 로 확인할 수 없어 배포 시 운영자 승인(TRIGGER_REMOTE_READONLY_ACK)으로 보완한다."
+      ],
+      "Effect": "Allow",
+      "Action": [
+        "bedrock-agentcore:GetAgentRuntime",
+        "bedrock-agentcore:GetAgentRuntimeEndpoint"
+      ],
+      "Resource": [
+        "RENDER_HARNESS_ARN",
+        "RENDER_HARNESS_ARN_CHILDREN"
+      ]
+    },
+    {
+      "Sid": "ReportSNSPublish",
+      "_comment": "리포트·운영 경고 발행 토픽 하나만.",
+      "Effect": "Allow",
+      "Action": [
+        "sns:Publish"
+      ],
+      "Resource": "RENDER_REPORT_TOPIC_ARN"
+    },
+    {
+      "Sid": "CrossReviewBedrockInvoke",
+      "_comment": "CROSS_REVIEW_ENABLED=true 일 때만 사용(aiops_common.cross_review → Bedrock Converse). false 로 운영하면 이 문장을 제거해도 된다.",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ],
+      "Resource": [
+        "RENDER_CROSS_REVIEW_MODEL_RESOURCES"
+      ]
+    },
+    {
+      "Sid": "TargetContextDescribe",
+      "_comment": "aiops_common.build_target_context 의 대상 식별용 읽기. Describe* 는 리소스 수준 제한을 지원하지 않아 Resource:* 가 불가피하다(읽기 전용).",
+      "Effect": "Allow",
+      "Action": [
+        "rds:DescribeDBInstances",
+        "rds:DescribeDBClusters",
+        "rds:ListTagsForResource",
+        "elasticache:DescribeCacheClusters",
+        "elasticache:DescribeReplicationGroups",
+        "elasticache:ListTagsForResource",
+        "dynamodb:DescribeTable",
+        "dynamodb:ListTagsOfResource"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DBLogsRead",
+      "_comment": [
+        "db_logs 패키지의 CloudWatch Logs 읽기 전용 권한. 이미 내보내진 로그만 조회한다.",
+        "FilterLogEvents: 시간창 기반 조회. DescribeLogStreams: Aurora 멤버 스트림 한정(필수).",
+        "의도적으로 넣지 않는 것 — logs:GetLogEvents(코드가 쓰지 않음), logs:Unmask(마스킹 해제 금지),",
+        "logs:StartQuery/GetQueryResults/StopQuery(Insights: 이 자동 경로는 쓰지 않는다. 기존 레거시 도구가",
+        "Insights 를 쓰는 경우 그 권한은 이 정책 범위 밖이며 해당 역할에서 따로 관리한다),",
+        "logs:DescribeLogGroups(그룹 부재는 ResourceNotFoundException 으로 판별하므로 불필요),",
+        "그리고 로그 생산을 바꾸는 어떤 권한도 없다(rds:ModifyDBInstance/ModifyDBParameterGroup,",
+        "rds:DownloadDBLogFilePortion, elasticache:ModifyCacheCluster/ModifyReplicationGroup 등).",
+        "RENDER_DB_LOG_GROUP_RESOURCES 는 setup/deploy-trigger.sh 렌더러가",
+        "db_logs.config.log_group_resources(config, account, region) 결과로 채운다.",
+        "즉 자원 목록은 '실제 설정에서 유도'되며 이름 규칙을 추측해 만들지 않는다:",
+        "  - 자동 경로가 쓰는 관리형 접두어(/aws/rds/* 등)",
+        "  - servers[].log_groups[].log_group 에 명시된 그룹 이름(ElastiCache 로그 전송 대상처럼",
+        "    이름이 임의인 경우가 여기에 해당한다. 명시하지 않으면 읽을 권한이 생기지 않는다)",
+        "  - servers[].cloudtrail_log_group 매핑(선택)",
+        "ElastiCache 주의: LogDeliveryConfigurations 의 대상 그룹명은 임의다. 자동 발견만으로는",
+        "권한이 생기지 않으며(발견은 되지만 조회는 AccessDenied), 관리형 접두어 밖의 대상은",
+        "반드시 설정에 명시해야 한다. 그 때문에 전역 logs:* / Resource:* 를 쓰지 않는다.",
+        "enabled:false 또는 자원 목록이 비면 렌더러가 이 문장을 통째로 제거한다",
+        "(다시 켤 때는 재렌더링·재배포가 필요하다).",
+        "대상 식별용 rds/elasticache Describe* 는 아래 TargetContextDescribe 로 이미 허용된다.",
+        "sts:GetCallerIdentity(계정 검증 필수)는 모든 주체에 기본 허용이라 문장을 두지 않는다."
+      ],
+      "Effect": "Allow",
+      "Action": [
+        "logs:FilterLogEvents",
+        "logs:DescribeLogStreams"
+      ],
+      "Resource": [
+        "RENDER_DB_LOG_GROUP_RESOURCES"
+      ]
+    },
+    {
+      "Sid": "ConfigBucketRead",
+      "_optional_env": "DB_CONFIG_BUCKET",
+      "_comment": "수동 등록 대상(manual_targets.yaml) 조회가 필요할 때만. DB_CONFIG_BUCKET 미설정 시 렌더러가 이 문장을 제거한다.",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:ListBucket"
+      ],
+      "Resource": [
+        "RENDER_CONFIG_BUCKET_ARN",
+        "RENDER_CONFIG_BUCKET_OBJECTS_ARN"
+      ]
+    }
+  ]
+}

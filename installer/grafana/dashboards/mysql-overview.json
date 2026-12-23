@@ -1,0 +1,295 @@
+{
+  "__doc__": "MySQL / Aurora MySQL Overview Dashboard - 프로덕션 모니터링 플랫폼",
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": "-- Grafana --",
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "MySQL/Aurora MySQL 상세 모니터링 대시보드 - 연결, 쿼리, InnoDB, 복제 지연",
+  "editable": true,
+  "gnetId": null,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "title": "Connection Count / 연결 수",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "id": 1,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false
+          },
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "mysql:connections:max{instance=~\"$instance\"}",
+          "legendFormat": "Connected Threads",
+          "refId": "A"
+        },
+        {
+          "expr": "dbha:mysql_global_variables_max_connections:max{instance=~\"$instance\"}",
+          "legendFormat": "Max Connections",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "title": "Connection Utilization (%) / 연결 사용률",
+      "type": "gauge",
+      "gridPos": { "h": 8, "w": 6, "x": 12, "y": 0 },
+      "id": 2,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 60 },
+              { "color": "red", "value": 80 }
+            ]
+          },
+          "unit": "percent",
+          "max": 100
+        }
+      },
+      "targets": [
+        {
+          "expr": "mysql:connection_utilization:max{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "Threads Running / 실행 중 스레드",
+      "type": "stat",
+      "gridPos": { "h": 8, "w": 6, "x": 18, "y": 0 },
+      "id": 3,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "thresholds": {
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 50 },
+              { "color": "red", "value": 100 }
+            ]
+          },
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "mysql:threads_running:max{instance=~\"$instance\"}",
+          "legendFormat": "Running",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "QPS (Queries Per Second) / 초당 쿼리 수",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "id": 4,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "lineWidth": 2, "fillOpacity": 10 },
+          "unit": "ops"
+        }
+      },
+      "targets": [
+        {
+          "expr": "mysql:queries_per_second:max{instance=~\"$instance\"}",
+          "legendFormat": "Queries/sec",
+          "refId": "A"
+        },
+        {
+          "expr": "db:mysql_questions_rate{instance=~\"$instance\"}",
+          "legendFormat": "Questions/sec",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "title": "Slow Queries / 슬로우 쿼리",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "id": 5,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "fixed", "fixedColor": "red" },
+          "custom": { "lineWidth": 2, "fillOpacity": 20 },
+          "unit": "ops"
+        }
+      },
+      "targets": [
+        {
+          "expr": "mysql:slow_queries_rate:max{instance=~\"$instance\"}",
+          "legendFormat": "Slow Queries/sec",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "InnoDB Buffer Pool Hit Ratio (%) / 버퍼 풀 적중률",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "id": 6,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "fixed", "fixedColor": "green" },
+          "custom": { "lineWidth": 2, "fillOpacity": 15 },
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "thresholds": {
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "yellow", "value": 90 },
+              { "color": "green", "value": 99 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "mysql:innodb_buffer_pool_hit_ratio:max{instance=~\"$instance\"}",
+          "legendFormat": "Hit Ratio %",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "InnoDB Buffer Pool Pages / 버퍼 풀 페이지",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "id": 7,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "palette-classic" },
+          "custom": { "lineWidth": 2, "fillOpacity": 10, "stacking": { "mode": "normal" } },
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "mysql:innodb_buffer_pool_pages_data:max{instance=~\"$instance\"}",
+          "legendFormat": "Data Pages",
+          "refId": "A"
+        },
+        {
+          "expr": "dbha:mysql_global_status_innodb_buffer_pool_pages_free:max{instance=~\"$instance\"}",
+          "legendFormat": "Free Pages",
+          "refId": "B"
+        },
+        {
+          "expr": "dbha:mysql_global_status_innodb_buffer_pool_pages_dirty:max{instance=~\"$instance\"}",
+          "legendFormat": "Dirty Pages",
+          "refId": "C"
+        }
+      ]
+    },
+    {
+      "title": "Replication Lag (Aurora Readers) / 복제 지연",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
+      "id": 8,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "fixed", "fixedColor": "orange" },
+          "custom": { "lineWidth": 2, "fillOpacity": 10 },
+          "unit": "s",
+          "thresholds": {
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 1 },
+              { "color": "red", "value": 5 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "mysql:replication_lag_seconds:max{instance=~\"$instance\"}",
+          "legendFormat": "Lag (seconds)",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "InnoDB Deadlocks / 교착 상태",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
+      "id": 9,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "fixed", "fixedColor": "red" },
+          "custom": { "lineWidth": 2, "fillOpacity": 20, "drawStyle": "bars" },
+          "unit": "ops"
+        }
+      },
+      "targets": [
+        {
+          "expr": "mysql:innodb_deadlocks_rate:max{instance=~\"$instance\"}",
+          "legendFormat": "Deadlocks/sec",
+          "refId": "A"
+        }
+      ]
+    }
+  ],
+  "schemaVersion": 38,
+  "style": "dark",
+  "tags": ["mysql", "aurora", "database", "production"],
+  "templating": {
+    "list": [
+      {
+        "allValue": ".*",
+        "current": {},
+        "datasource": "${DS_PROMETHEUS}",
+        "definition": "label_values(dbha:mysql_up:max, instance)",
+        "hide": 0,
+        "includeAll": true,
+        "label": "Instance",
+        "multi": true,
+        "name": "instance",
+        "query": "label_values(dbha:mysql_up:max, instance)",
+        "refresh": 2,
+        "regex": "",
+        "sort": 1,
+        "type": "query"
+      }
+    ]
+  },
+  "time": { "from": "now-1h", "to": "now" },
+  "timepicker": {},
+  "timezone": "Asia/Seoul",
+  "title": "MySQL / Aurora MySQL Overview",
+  "uid": "mysql-overview-prod",
+  "version": 1
+}

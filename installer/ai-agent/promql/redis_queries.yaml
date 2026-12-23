@@ -1,0 +1,200 @@
+# ─────────────────────────────────────────────────────────────────────
+# Redis PromQL Queries
+# ─────────────────────────────────────────────────────────────────────
+#
+# redis_exporter 기반 메트릭 쿼리 정의.
+# {{instance}} 플레이스홀더는 런타임에 인스턴스 식별자로 치환됩니다.
+# ─────────────────────────────────────────────────────────────────────
+
+metrics:
+  # ─── Memory ────────────────────────────────────────────────────
+
+  memory_used_bytes:
+    query: |
+      redis_memory_used_bytes{instance="{{instance}}"}
+    description: "사용 중인 메모리 (bytes)"
+    unit: bytes
+    threshold: 10737418240  # 10 GB
+
+  memory_used_pct:
+    query: |
+      redis_memory_used_bytes{instance="{{instance}}"}
+      / (redis_memory_max_bytes{instance="{{instance}}"} > 0)
+      * 100
+    description: "메모리 사용률 (%) — maxmemory 대비"
+    unit: percent
+    threshold: 80.0
+
+  memory_fragmentation_ratio:
+    query: |
+      redis_memory_used_rss_bytes{instance="{{instance}}"}
+      / redis_memory_used_bytes{instance="{{instance}}"}
+    description: "메모리 Fragmentation Ratio (RSS/Used)"
+    unit: ratio
+    threshold: 1.5
+
+  memory_rss_bytes:
+    query: |
+      redis_memory_used_rss_bytes{instance="{{instance}}"}
+    description: "RSS 메모리 (OS 할당, bytes)"
+    unit: bytes
+
+  evicted_keys_rate:
+    query: |
+      rate(redis_evicted_keys_total{instance="{{instance}}"}[5m])
+    description: "초당 Eviction 발생률"
+    unit: count/sec
+    threshold: 10.0
+
+  # ─── Connections ───────────────────────────────────────────────
+
+  connected_clients:
+    query: |
+      redis_connected_clients{instance="{{instance}}"}
+    description: "현재 연결된 클라이언트 수"
+    unit: count
+    threshold: 5000
+
+  blocked_clients:
+    query: |
+      redis_blocked_clients{instance="{{instance}}"}
+    description: "블록된 클라이언트 수 (BLPOP 등)"
+    unit: count
+    threshold: 10
+
+  rejected_connections_rate:
+    query: |
+      rate(redis_rejected_connections_total{instance="{{instance}}"}[5m])
+    description: "초당 거부된 연결 수"
+    unit: count/sec
+    threshold: 1.0
+
+  # ─── Operations ────────────────────────────────────────────────
+
+  instantaneous_ops_per_sec:
+    query: |
+      redis_instantaneous_ops_per_sec{instance="{{instance}}"}
+    description: "초당 명령 처리량 (ops/sec)"
+    unit: count/sec
+    threshold: 100000
+
+  commands_processed_rate:
+    query: |
+      rate(redis_commands_processed_total{instance="{{instance}}"}[5m])
+    description: "5분 평균 초당 명령 처리량"
+    unit: count/sec
+
+  keyspace_hits_rate:
+    query: |
+      rate(redis_keyspace_hits_total{instance="{{instance}}"}[5m])
+    description: "초당 키스페이스 히트 수"
+    unit: count/sec
+
+  keyspace_misses_rate:
+    query: |
+      rate(redis_keyspace_misses_total{instance="{{instance}}"}[5m])
+    description: "초당 키스페이스 미스 수"
+    unit: count/sec
+
+  keyspace_hit_ratio:
+    query: |
+      rate(redis_keyspace_hits_total{instance="{{instance}}"}[5m])
+      / (rate(redis_keyspace_hits_total{instance="{{instance}}"}[5m])
+         + rate(redis_keyspace_misses_total{instance="{{instance}}"}[5m]))
+      * 100
+    description: "키스페이스 히트율 (%)"
+    unit: percent
+    threshold: 90.0
+    direction: lower_is_worse
+
+  # ─── Slowlog ───────────────────────────────────────────────────
+
+  slowlog_length:
+    query: |
+      redis_slowlog_length{instance="{{instance}}"}
+    description: "Slowlog 항목 수"
+    unit: count
+    threshold: 10
+
+  slowlog_last_id:
+    query: |
+      redis_slowlog_last_id{instance="{{instance}}"}
+    description: "마지막 Slowlog ID (증가 추이로 빈도 확인)"
+    unit: count
+
+  # ─── Replication ───────────────────────────────────────────────
+
+  replication_offset_diff:
+    query: |
+      redis_master_repl_offset{instance="{{instance}}"}
+      - redis_slave_repl_offset{instance="{{instance}}"}
+    description: "복제 오프셋 차이 (bytes)"
+    unit: bytes
+    threshold: 1048576  # 1 MB
+
+  connected_slaves:
+    query: |
+      redis_connected_slaves{instance="{{instance}}"}
+    description: "연결된 Replica 수"
+    unit: count
+
+  # ─── Persistence ───────────────────────────────────────────────
+
+  rdb_last_bgsave_duration:
+    query: |
+      redis_rdb_last_bgsave_duration_sec{instance="{{instance}}"}
+    description: "마지막 RDB 백그라운드 저장 소요 시간 (초)"
+    unit: seconds
+    threshold: 60
+
+  aof_rewrite_duration:
+    query: |
+      redis_aof_last_rewrite_duration_sec{instance="{{instance}}"}
+    description: "마지막 AOF rewrite 소요 시간 (초)"
+    unit: seconds
+    threshold: 120
+
+  # ─── CPU ────────────────────────────────────────────────────────
+
+  cpu_sys_rate:
+    query: |
+      rate(redis_cpu_sys_seconds_total{instance="{{instance}}"}[5m])
+    description: "Redis 시스템 CPU 사용률"
+    unit: ratio
+
+  cpu_user_rate:
+    query: |
+      rate(redis_cpu_user_seconds_total{instance="{{instance}}"}[5m])
+    description: "Redis 유저 CPU 사용률"
+    unit: ratio
+
+# ─── Range Query 템플릿 ──────────────────────────────────────────
+
+range_queries:
+  memory_trend:
+    query: |
+      redis_memory_used_bytes{instance="{{instance}}"}
+    description: "메모리 사용량 추이"
+    default_range: 6h
+    default_step: 300s
+
+  ops_trend:
+    query: |
+      redis_instantaneous_ops_per_sec{instance="{{instance}}"}
+    description: "Ops/sec 추이"
+    default_range: 1h
+    default_step: 60s
+
+  evictions_trend:
+    query: |
+      rate(redis_evicted_keys_total{instance="{{instance}}"}[5m])
+    description: "Eviction 추이"
+    default_range: 6h
+    default_step: 300s
+
+  connections_trend:
+    query: |
+      redis_connected_clients{instance="{{instance}}"}
+    description: "연결 수 추이"
+    default_range: 6h
+    default_step: 300s

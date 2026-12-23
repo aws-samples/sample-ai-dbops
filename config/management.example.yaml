@@ -1,0 +1,115 @@
+# ─────────────────────────────────────────────────────────────────────
+# DBOps 중앙 관리 콘솔 + 수동 AI 진단: 기본 구성의 배포 설정 예시
+# ─────────────────────────────────────────────────────────────────────
+# 이 파일을 '저장소 루트의 management.yaml' 로 복사한 뒤 값을 채우세요.
+#   cp config/management.example.yaml management.yaml
+# 루트 훅(scripts/lib/management-default.sh)의 기본 경로가 ${SCRIPT_DIR}/management.yaml 이기 때문입니다.
+# 다른 경로에 두려면 MANAGEMENT_CONFIG=<경로> 로 지정하세요. Git 에 커밋하지 마세요(계정·대상 식별자 포함).
+# 이 도구는 기본값을 추측하지 않습니다(다른 계정·클러스터에 배포되는 사고를 막기 위해).
+# 비밀값은 이 파일에 넣지 않습니다 — 초기 관리자 비밀번호는 apply 중 화면 입력(에코 없음)으로만 받습니다.
+# ─────────────────────────────────────────────────────────────────────
+
+# 공통 양식의 아래 값은 Workshop 예시입니다. Production에서는 edition: production,
+# namespace: db-monitoring, ownership_tags의 environment: production으로 바꾸고 대상 DB도 교체하세요.
+# workshop | production: 소스 트리와 기본 네임스페이스가 여기서 갈립니다
+edition: workshop
+
+account_id: "111122223333"
+region: ap-northeast-2
+
+# 기존 모니터링 네임스페이스(만들지 않고 사용). workshop=observability, production=db-monitoring
+# managed/eks 모두 상위 NAMESPACE는 이 namespace와 대조합니다. prometheus_namespace는 eks 전용입니다.
+namespace: observability
+
+# 지표 백엔드 선택(managed|eks). 적지 않으면 managed 입니다.
+#   managed : Amazon Managed Service for Prometheus(AMP) 를 질의합니다 → amp_workspace_id 필수
+#   eks     : 클러스터 안 Prometheus 를 질의합니다 → prometheus_namespace 필수, amp_workspace_id 는 쓰지 않습니다
+# 상위 배포(deploy.sh)가 이미 백엔드를 골랐다면 그 선택과 같아야 합니다 — 다르면 설치기가
+# upstream_selection_mismatch 로 exit 30 하며, 어느 한쪽을 임의로 선택하지 않습니다.
+metrics_backend: managed
+
+# eks 선택에서만 씁니다(managed 면 적지 마세요). service/port 는 생략하면 prometheus-server:80 입니다.
+# prometheus_namespace: observability
+# prometheus_service: prometheus-server
+# prometheus_port: 80
+
+# 실제 배포 대상 클러스터명으로 반드시 바꾸세요. 아래 dbops-workshop은 자리표시자입니다.
+# Workshop 기본: ${WORKSHOP_NAME}-eks = integrated-db-monitoring-eks. WORKSHOP_NAME 변경 시 함께 변경합니다.
+# Production: config.yaml의 eks.cluster_name과 일치시킵니다(제공 config 기본 db-monitoring-eks).
+# 상위 배포가 전달하는 클러스터명과 다르면 설치기는 의도적으로 중단합니다.
+eks_cluster_name: dbops-workshop
+# 기존 AMP 워크스페이스 ID(만들지 않고 사용)
+amp_workspace_id: ws-00000000-0000-0000-0000-000000000000
+
+# 콘솔 전용 ServiceAccount 이름(없으면 생성, 있으면 소유 레이블 확인 후 갱신)
+service_account: dbops-console
+# IRSA 역할 ARN. --create-iam 을 주지 않으면 미리 만들어 둬야 합니다
+# (신뢰정책은 system:serviceaccount:<namespace>:<service_account> 로 한정)
+role_arn: arn:aws:iam::111122223333:role/dbops-console-irsa
+
+# PVC 용 StorageClass(기존). 프로비저너의 CSI 드라이버 설치 여부까지 사전 점검합니다
+storage_class: gp3
+state_storage: 5Gi
+
+# 이미지: 둘 중 하나. digest 참조만 허용(태그 참조 금지)
+ecr_repository: dbops-console
+image: ""   # 예: 111122223333.dkr.ecr.ap-northeast-2.amazonaws.com/dbops-console@sha256:<64hex>
+
+# 소유권 태그/레이블. 기존 리소스를 갱신할 때 '우리 것' 인지 이 값으로 판단합니다
+ownership_tags:
+  dbops.aws/component: management-console
+  dbops.aws/environment: workshop
+
+# 수동 AI 진단. 모델은 기본값을 추측하지 않습니다
+manual_ai:
+  enabled: true
+  # ↓ 자리표시자(빈 값)입니다. 그대로 두면 설정 검증에서 exit 30 으로 '의도적으로' 멈춥니다.
+  #   추측된 모델로 배포가 진행되는 쪽이 더 위험하기 때문입니다.
+  model_id: ""   # 예: anthropic.claude-3-5-sonnet-20241022-v2:0 또는 추론 프로파일 ARN
+  # enabled: false 로 끄려면 이유를 함께 적고, 실행 시 --allow-no-model 을 주세요
+  # (그 배포는 '완료' 가 아니라 '수동 AI 미구성(exit 60)' 으로 보고됩니다)
+  disabled_reason: ""
+
+# 읽기 전용으로 존재만 확인할 RDS 식별자(비워 두면 확인 생략)
+verify_rds_identifiers: []
+
+# 런타임 진단 설정(/state/diagnosis.json 으로 전달).
+# 설치기는 이 블록을 '실제' 진단 백엔드(central-console/dbops_console/diagnosis.py)의
+# DiagnosisConfig 로 검증합니다 — 백엔드가 거부하는 설정이면 배포 전에 멈춥니다.
+#   · account_id / region / amp_workspace_id / model_id 는 위 설정에서 자동 주입됩니다(여기에 쓰지 마세요)
+#   · target 은 id / engine / labels 세 키만 허용하며 id 는 중복 없는 필수 값입니다
+#   · DB 축 레이블은 db_instance 입니다(db_identifier 는 메트릭 레이블이 아니라 거부됩니다)
+#   · DynamoDB 대상만 table_name 을 쓰고, 그 외 엔진에서는 금지입니다
+#   · 레이블 값은 실제 AMP 계열의 값과 같아야 합니다(형식만 검사하며 존재 확인은 AMP 질의 영역)
+#   · label_allowlist 는 비워 두세요 — targets 에서 자동 생성합니다(직접 쓰면 모든 값을 빠짐없이 넣어야 함)
+# manual_ai.enabled: true 면 targets 가 최소 1개 필요합니다(없으면 exit 30).
+diagnosis:
+  targets:
+    - id: workshop-pg
+      engine: postgresql        # mysql | postgresql | redis | sqlserver | oracle | dynamodb
+      labels:
+        db_instance: ""         # 실제 AMP 레이블 값(RDS 식별자). 비우면 검증에서 멈춥니다
+  # 기본값: freshness_seconds 120, verify_account true (설치기가 명시적으로 기록합니다)
+  # freshness_seconds: 120
+  # verify_account: true
+
+# 자동 분석(임계치 트리거)·실행 이력 연결 값. 콘솔은 이 중 3개를 씁니다:
+#   console_execution_region(없으면 aws_region), aiops_approval_table, aiops_execution_journal_log_group
+# 리전과 승인 테이블이 '둘 다' 있어야 콘솔이 --execution-region/--approval-table 로 기동하고
+# UI 에 실행 이력·승인 대기가 표시됩니다. 하나만 있으면 설정 검증에서 멈춥니다(한쪽만 설정된 상태로
+# '승인 요청 0건' 을 보여주면 '승인 없음' 으로 오독되기 때문입니다).
+# 블록 전체를 지우면 실행 이력은 UI 에서 '확인 불가' 로 표시됩니다(0건 성공이 아닙니다).
+automatic_analysis: {}
+#   aws_region: ap-northeast-2
+#   console_execution_region: ap-northeast-2
+#   aiops_approval_table: ""                                  # 기본값 없음 — 실제 테이블 이름 필수
+#   aiops_execution_journal_log_group: /aiops/action-executions
+
+# 신규 설치 경로: 클러스터/AMP/역할/이미지를 아직 만들지 않았다면
+#   bootstrap: true 로 두고 해당 값에 DEFERRED 를 넣어 plan(오프라인)까지 진행할 수 있습니다.
+#   apply 는 --eks-cluster-name / --amp-workspace-id / --role-arn / --image 로
+#   실제 값을 받아야만 실행됩니다(그 시점에 강검증).
+bootstrap: false
+
+# 기존 모니터링 네임스페이스가 아닌 곳에 의도적으로 배포할 때만 true
+allow_foreign_namespace: false

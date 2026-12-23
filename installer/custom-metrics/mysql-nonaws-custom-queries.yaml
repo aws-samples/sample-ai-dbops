@@ -1,0 +1,435 @@
+# =============================================================================
+# MySQL 커스텀 쿼리 — Non-AWS 환경 전용 (EC2/온프레미스)
+# =============================================================================
+# CloudWatch Database Insights가 없는 환경에서 PI가 제공하는 핵심 메트릭을
+# Exporter 커스텀 쿼리로 보완하기 위한 설정.
+#
+# AWS 환경 (Aurora MySQL / RDS MySQL)에서는 Database Insights가 아래 메트릭을
+# 이미 제공하므로, 이 파일은 불필요합니다.
+#
+# 대상 환경:
+#   - EC2 자체 설치 MySQL
+#   - 온프레미스 MySQL
+#   - 타 클라우드 (GCP Cloud SQL, Azure Database for MySQL 등)
+#
+# 이 파일은 쿼리 원본 형식이며 공식 mysqld_exporter가 직접 읽지 않습니다.
+# sql_exporter용 파일: mysql/sql-exporter/nonaws.yaml (수동 opt-in, 기본 배포 제외).
+#
+# 사전 요구사항:
+#   - performance_schema = ON (my.cnf)
+#   - setup_consumers의 events_waits_current / events_statements_current 활성화 확인
+#   - 필요한 setup_instruments의 ENABLED/TIMED 확인 (이 설정 파일은 DB 설정을 변경하지 않음)
+#   - GRANT SELECT ON performance_schema.* TO 'exporter'@'%';
+#
+# 아래 HR/MR는 원본 분류 주석이며 쿼리별 실행 주기를 설정하지 않습니다.
+# nonaws.yaml은 수동 활성화 시 collector 전체 min_interval=30s입니다.
+# PFS/INNODB_TRX/INNODB_METRICS/sys 뷰 권한과 instrument·consumer 상태를 먼저 확인하세요.
+# 미계측/권한 부재를 정상 0으로 해석하지 말고 scrape 상태와 함께 판단하세요.
+# =============================================================================
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# [GAP 1] DB Load (AAS) — Average Active Sessions
+# ═══════════════════════════════════════════════════════════════════════════════
+# CloudWatch PI 대응: db.load.avg (AAS)
+# Exporter 기본 수집: mysql_global_status_threads_running (순간값만)
+# 활성 세션 순간 스냅샷이며 PI AAS와 동등하지 않음. 시계열 평균은 별도 계산.
+# ═══════════════════════════════════════════════════════════════════════════════
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# [HR] 활성 세션 수 by Wait State (AAS 근사치)
+# Processlist 상태별 순간값. CPU 사용 여부를 추론하지 않음.
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_active_sessions_by_state:
+  query: |
+    SELECT
+      COALESCE(NULLIF(PROCESSLIST_STATE, ''), 'active_unclassified') AS wait_state,
+      COUNT(*) AS session_count
+    FROM performance_schema.threads
+    WHERE TYPE = 'FOREGROUND'
+      AND PROCESSLIST_ID IS NOT NULL
+      AND PROCESSLIST_ID != CONNECTION_ID()
+      AND PROCESSLIST_COMMAND != 'Sleep'
+    GROUP BY COALESCE(NULLIF(PROCESSLIST_STATE, ''), 'active_unclassified')
+  metrics:
+    - wait_state:
+        usage: "LABEL"
+        description: "Processlist 상태; 상태 미상은 CPU 사용을 입증하지 않음"
+    - session_count:
+        usage: "GAUGE"
+        description: "해당 상태의 활성 세션 수 (AAS 근사치)"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# [HR] 총 활성 세션 수 (단일 값)
+# Grafana 단일 패널 및 알람 임계치 용도
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_active_sessions_total:
+  query: |
+    SELECT COUNT(*) AS active_sessions
+    FROM performance_schema.threads
+    WHERE TYPE = 'FOREGROUND'
+      AND PROCESSLIST_ID IS NOT NULL
+      AND PROCESSLIST_ID != CONNECTION_ID()
+      AND PROCESSLIST_COMMAND != 'Sleep'
+  metrics:
+    - active_sessions:
+        usage: "GAUGE"
+        description: "현재 활성 세션 총 수 (Sleep 제외)"
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# [GAP 2] Wait Event 실시간 분류
+# ═══════════════════════════════════════════════════════════════════════════════
+# CloudWatch PI 대응: Wait Event 8개 카테고리 (CPU, io/file, io/table, lock,
+#                     synch/cond, synch/mutex, synch/rwlock, idle)
+# Exporter 기본 수집: 없음 (row lock wait만 부분적)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# [HR] Wait Event 누적 통계 (Top 30)
+# performance_schema.events_waits_summary_global_by_event_name
+# Counter이므로 rate() 계산 가능
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_wait_events_total:
+  query: |
+    SELECT
+      SUBSTRING_INDEX(EVENT_NAME, '/', 3) AS wait_category,
+      EVENT_NAME AS wait_event,
+      COUNT_STAR AS total_count,
+      SUM_TIMER_WAIT / 1000000000000 AS total_wait_seconds,
+      AVG_TIMER_WAIT / 1000000000000 AS avg_wait_seconds,
+      MAX_TIMER_WAIT / 1000000000000 AS max_wait_seconds
+    FROM performance_schema.events_waits_summary_global_by_event_name
+    WHERE EVENT_NAME != 'idle'
+      AND COUNT_STAR > 0
+    ORDER BY SUM_TIMER_WAIT DESC
+    LIMIT 30
+  metrics:
+    - wait_category:
+        usage: "LABEL"
+        description: "Wait Event 카테고리 (io/file, synch/mutex, lock 등)"
+    - wait_event:
+        usage: "LABEL"
+        description: "개별 Wait Event 이름"
+    - total_count:
+        usage: "COUNTER"
+        description: "해당 Wait Event 발생 총 횟수"
+    - total_wait_seconds:
+        usage: "COUNTER"
+        description: "해당 Wait Event 총 대기 시간 (초)"
+    - avg_wait_seconds:
+        usage: "GAUGE"
+        description: "해당 Wait Event 평균 대기 시간 (초)"
+    - max_wait_seconds:
+        usage: "GAUGE"
+        description: "해당 Wait Event 최대 대기 시간 (초)"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# [HR] Wait Event 카테고리별 집계 (Grafana 대시보드 파이 차트용)
+# 누적 wait time이며 활성 세션 샘플 기반 DB Load 분해와 동등하지 않음.
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_wait_events_by_category:
+  query: |
+    SELECT
+      SUBSTRING_INDEX(EVENT_NAME, '/', 3) AS wait_category,
+      SUM(COUNT_STAR) AS total_count,
+      SUM(SUM_TIMER_WAIT) / 1000000000000 AS total_wait_seconds
+    FROM performance_schema.events_waits_summary_global_by_event_name
+    WHERE EVENT_NAME != 'idle'
+      AND COUNT_STAR > 0
+    GROUP BY SUBSTRING_INDEX(EVENT_NAME, '/', 3)
+    ORDER BY total_wait_seconds DESC
+  metrics:
+    - wait_category:
+        usage: "LABEL"
+        description: "Wait Event 카테고리"
+    - total_count:
+        usage: "COUNTER"
+        description: "카테고리별 총 발생 횟수"
+    - total_wait_seconds:
+        usage: "COUNTER"
+        description: "카테고리별 총 대기 시간 (초)"
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# [GAP 3] Top SQL 식별
+# ═══════════════════════════════════════════════════════════════════════════════
+# CloudWatch PI 대응: Top SQL by DB Load, sql_tokenized, 실행 통계
+# Exporter 기본 수집: 없음
+# ═══════════════════════════════════════════════════════════════════════════════
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# [MR] Top SQL by 총 실행 시간 (Top 20)
+# events_statements_summary_by_digest에서 수집
+# ⚠️ DIGEST_TEXT는 label cardinality 폭발 방지를 위해 수집하지 않음
+#    → digest hash만 label로 사용, SQL 텍스트는 별도 로그에서 매핑
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_top_sql_by_time:
+  query: |
+    SELECT
+      DIGEST AS sql_digest,
+      SCHEMA_NAME AS schema_name,
+      COUNT_STAR AS exec_count,
+      SUM_TIMER_WAIT / 1000000000000 AS total_time_seconds,
+      AVG_TIMER_WAIT / 1000000000000 AS avg_time_seconds,
+      SUM_ROWS_EXAMINED AS rows_examined,
+      SUM_ROWS_SENT AS rows_sent,
+      SUM_CREATED_TMP_TABLES AS tmp_tables,
+      SUM_CREATED_TMP_DISK_TABLES AS tmp_disk_tables,
+      SUM_NO_INDEX_USED AS full_scans,
+      SUM_SELECT_FULL_JOIN AS full_joins
+    FROM performance_schema.events_statements_summary_by_digest
+    WHERE SCHEMA_NAME IS NOT NULL
+      AND DIGEST IS NOT NULL
+    ORDER BY SUM_TIMER_WAIT DESC
+    LIMIT 20
+  metrics:
+    - sql_digest:
+        usage: "LABEL"
+        description: "정규화된 SQL 다이제스트 해시"
+    - schema_name:
+        usage: "LABEL"
+        description: "스키마(데이터베이스) 이름"
+    - exec_count:
+        usage: "COUNTER"
+        description: "실행 횟수"
+    - total_time_seconds:
+        usage: "COUNTER"
+        description: "총 실행 시간 (초)"
+    - avg_time_seconds:
+        usage: "GAUGE"
+        description: "평균 실행 시간 (초)"
+    - rows_examined:
+        usage: "COUNTER"
+        description: "스캔한 총 행 수"
+    - rows_sent:
+        usage: "COUNTER"
+        description: "반환한 총 행 수"
+    - tmp_tables:
+        usage: "COUNTER"
+        description: "임시 테이블 생성 횟수"
+    - tmp_disk_tables:
+        usage: "COUNTER"
+        description: "디스크 임시 테이블 생성 횟수"
+    - full_scans:
+        usage: "COUNTER"
+        description: "인덱스 미사용 풀 스캔 횟수"
+    - full_joins:
+        usage: "COUNTER"
+        description: "풀 조인 횟수"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# [MR] Top SQL by rows_examined (비효율 쿼리 감지)
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_top_sql_by_rows:
+  query: |
+    SELECT
+      DIGEST AS sql_digest,
+      SCHEMA_NAME AS schema_name,
+      COUNT_STAR AS exec_count,
+      SUM_ROWS_EXAMINED AS rows_examined,
+      SUM_ROWS_SENT AS rows_sent,
+      CASE WHEN SUM_ROWS_SENT > 0
+        THEN ROUND(SUM_ROWS_EXAMINED / SUM_ROWS_SENT, 1)
+        ELSE 0 END AS examine_to_sent_ratio,
+      SUM_TIMER_WAIT / 1000000000000 AS total_time_seconds
+    FROM performance_schema.events_statements_summary_by_digest
+    WHERE SCHEMA_NAME IS NOT NULL
+      AND DIGEST IS NOT NULL
+      AND SUM_ROWS_EXAMINED > 0
+    ORDER BY SUM_ROWS_EXAMINED DESC
+    LIMIT 20
+  metrics:
+    - sql_digest:
+        usage: "LABEL"
+        description: "SQL 다이제스트"
+    - schema_name:
+        usage: "LABEL"
+        description: "스키마 이름"
+    - exec_count:
+        usage: "COUNTER"
+        description: "실행 횟수"
+    - rows_examined:
+        usage: "COUNTER"
+        description: "스캔한 총 행 수"
+    - rows_sent:
+        usage: "COUNTER"
+        description: "반환한 총 행 수"
+    - examine_to_sent_ratio:
+        usage: "GAUGE"
+        description: "스캔/반환 비율 (높을수록 비효율)"
+    - total_time_seconds:
+        usage: "COUNTER"
+        description: "총 실행 시간 (초)"
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# [GAP 4] PI Native Counter 중 Exporter 미수집 항목
+# ═══════════════════════════════════════════════════════════════════════════════
+# PI가 제공하지만 mysqld_exporter 기본 수집에서 빠지는 카운터
+# ═══════════════════════════════════════════════════════════════════════════════
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# InnoDB history length only. Memory sizes come from PFS numeric byte counters below.
+# Old adaptive_hash_memory/innodb_mem_dictionary names are not INNODB_METRICS names.
+mysql_innodb_memory_breakdown:
+  query: |
+    SELECT `COUNT` AS undo_history_length
+    FROM information_schema.innodb_metrics
+    WHERE NAME = 'trx_rseg_history_len'
+  metrics:
+    - undo_history_length:
+        usage: "GAUGE"
+        description: "Undo history length (not bytes); purge lag signal"
+
+---
+mysql_innodb_memory_by_instrument:
+  query: |
+    SELECT EVENT_NAME AS instrument_name,
+           CURRENT_NUMBER_OF_BYTES_USED AS current_bytes,
+           HIGH_NUMBER_OF_BYTES_USED AS high_bytes
+    FROM performance_schema.memory_summary_global_by_event_name
+    WHERE EVENT_NAME LIKE 'memory/innodb/%'
+      AND (CURRENT_NUMBER_OF_BYTES_USED > 0 OR HIGH_NUMBER_OF_BYTES_USED > 0)
+    ORDER BY CURRENT_NUMBER_OF_BYTES_USED DESC
+    LIMIT 20
+  metrics:
+    - instrument_name:
+        usage: "LABEL"
+        description: "InnoDB memory instrument, top 20 only; instrumentation must be enabled"
+    - current_bytes:
+        usage: "GAUGE"
+        description: "Currently allocated instrumented memory (bytes)"
+    - high_bytes:
+        usage: "GAUGE"
+        description: "Instrumented memory high-water mark (bytes)"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# [HR] 활성 트랜잭션 수 (PI: db.Transactions.active_transactions)
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_active_transactions:
+  query: |
+    SELECT COUNT(*) AS active_transactions
+    FROM information_schema.innodb_trx
+    WHERE trx_state = 'RUNNING'
+  metrics:
+    - active_transactions:
+        usage: "GAUGE"
+        description: "현재 실행 중인 InnoDB 트랜잭션 수"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# [HR] 활성 트랜잭션 상태 분포 (self-managed 가이드 §1 보강)
+# §3.1 '활성 트랜잭션 상세/상태 분포' — RUNNING 외 LOCK WAIT/ROLLING BACK 등
+# 상태별 분해 + 최장 트랜잭션 나이로 LOCK WAIT 다수·롱런 조기 감지
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_active_transactions_by_state:
+  query: |
+    SELECT
+      trx_state AS state,
+      COUNT(*) AS tx_count,
+      COALESCE(MAX(TIMESTAMPDIFF(SECOND, trx_started, NOW())), 0) AS max_age_seconds
+    FROM information_schema.innodb_trx
+    GROUP BY trx_state
+  metrics:
+    - state:
+        usage: "LABEL"
+        description: "트랜잭션 상태 (RUNNING / LOCK WAIT / ROLLING BACK / COMMITTING)"
+    - tx_count:
+        usage: "GAUGE"
+        description: "해당 상태의 트랜잭션 수"
+    - max_age_seconds:
+        usage: "GAUGE"
+        description: "해당 상태에서 가장 오래된 트랜잭션의 나이 (초) — LOCK WAIT 상태가 길게 지속되면 블로킹 체인 의심"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# [HR] Long-Running 트랜잭션 (PI에는 없지만 진단에 필수)
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_long_running_transactions:
+  query: |
+    SELECT
+      COALESCE(MAX(TIMESTAMPDIFF(SECOND, trx_started, NOW())), 0) AS max_duration_seconds,
+      COUNT(*) AS count
+    FROM information_schema.innodb_trx
+    WHERE trx_started < NOW() - INTERVAL 60 SECOND
+  metrics:
+    - max_duration_seconds:
+        usage: "GAUGE"
+        description: "가장 오래된 Long-Running 트랜잭션 지속 시간 (초)"
+    - count:
+        usage: "GAUGE"
+        description: "60초 이상 실행 중인 트랜잭션 수"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# [MR] Stages (실행 단계별) 누적 통계
+# PI의 Wait Event 세분화에 대응
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_stages_summary:
+  query: |
+    SELECT
+      EVENT_NAME AS stage_name,
+      COUNT_STAR AS total_count,
+      SUM_TIMER_WAIT / 1000000000000 AS total_time_seconds,
+      AVG_TIMER_WAIT / 1000000000000 AS avg_time_seconds
+    FROM performance_schema.events_stages_summary_global_by_event_name
+    WHERE COUNT_STAR > 0
+    ORDER BY SUM_TIMER_WAIT DESC
+    LIMIT 20
+  metrics:
+    - stage_name:
+        usage: "LABEL"
+        description: "실행 단계 이름 (stage/sql/Sending data, stage/innodb/... 등)"
+    - total_count:
+        usage: "COUNTER"
+        description: "해당 단계 실행 총 횟수"
+    - total_time_seconds:
+        usage: "COUNTER"
+        description: "해당 단계 총 소요 시간 (초)"
+    - avg_time_seconds:
+        usage: "GAUGE"
+        description: "해당 단계 평균 소요 시간 (초)"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# [MR] 미완료 Wait Event 집계 (세션 상세는 optional SQL)
+# PI의 실시간 세션 모니터링 대응
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_current_waits:
+  query: |
+    SELECT
+      SUBSTRING_INDEX(ew.EVENT_NAME, '/', 3) AS wait_category,
+      ew.EVENT_NAME AS wait_event,
+      COUNT(*) AS waiting_sessions,
+      COALESCE(ROUND(AVG(ew.TIMER_WAIT / 1000000000), 1), 0) AS avg_wait_ms
+    FROM performance_schema.events_waits_current ew
+    JOIN performance_schema.threads t ON ew.THREAD_ID = t.THREAD_ID
+    WHERE t.TYPE = 'FOREGROUND'
+      AND ew.EVENT_NAME != 'idle'
+      AND ew.END_EVENT_ID IS NULL
+      AND t.PROCESSLIST_ID IS NOT NULL
+      AND t.PROCESSLIST_ID != CONNECTION_ID()
+      AND t.PROCESSLIST_COMMAND != 'Sleep'
+    GROUP BY ew.EVENT_NAME
+    ORDER BY waiting_sessions DESC
+    LIMIT 20
+  metrics:
+    - wait_category:
+        usage: "LABEL"
+        description: "Wait 카테고리"
+    - wait_event:
+        usage: "LABEL"
+        description: "Wait Event 이름"
+    - waiting_sessions:
+        usage: "GAUGE"
+        description: "현재 이 Wait Event를 대기 중인 세션 수"
+    - avg_wait_ms:
+        usage: "GAUGE"
+        description: "평균 대기 시간 (밀리초)"
+
+# 세션별 Wait/SQL/메모리 상세: mysql/optional-session-diagnostics.sql (온디맨드 전용).

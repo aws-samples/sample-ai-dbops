@@ -1,0 +1,135 @@
+# =============================================================================
+# [EXPORTER-HA 경고] 이 파일은 참조용(reference-only)이며 어떤 배포 스크립트도
+# kubectl apply 하지 않는다. 실제 배포 매니페스트는 deploy.sh 내부 히어독이
+# 생성한다. 아래 내용의 prometheus.io/* 어노테이션과 단일 replica 구성은
+# 현재 운영 계약(endpoints 기반 전용 job + replicas 2 + required anti-affinity)과
+# 일치하지 않는다. 수정할 경우 deploy.sh 를 수정해야 한다.
+# =============================================================================
+# =============================================================================
+# Redis Exporter Deployment
+# Redis 익스포터 배포 매니페스트
+# -----------------------------------------------------------------------------
+# ElastiCache Redis / MemoryDB / 자체 호스팅 Redis의 메트릭을 수집하는 Prometheus 익스포터
+# deploy.sh에 의해 envsubst로 플레이스홀더가 치환됩니다.
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  # 배포 이름 - config.yaml의 exporter 이름으로 치환
+  name: ${EXPORTER_NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    app: ${EXPORTER_NAME}
+    component: database-exporter
+    exporter-type: redis
+    managed-by: deploy-sh
+spec:
+  # 기본 1 replica, HA 모드에서는 2 replicas (deploy.sh가 조정)
+  replicas: ${REPLICAS:-1}
+  selector:
+    matchLabels:
+      app: ${EXPORTER_NAME}
+  # 롤링 업데이트 전략 - 무중단 배포 보장
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: ${EXPORTER_NAME}
+        component: database-exporter
+        exporter-type: redis
+      annotations:
+        # Prometheus 자동 스크래핑 설정
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9121"
+        prometheus.io/path: "/metrics"
+    spec:
+      # HA 모드: Pod Anti-Affinity로 동일 노드 배치 방지
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    - key: app
+                      operator: In
+                      values:
+                        - ${EXPORTER_NAME}
+                topologyKey: kubernetes.io/hostname
+      # 서비스 계정 (IRSA 사용 시 필요)
+      serviceAccountName: ${EXPORTER_NAME}
+      # 보안 컨텍스트 - 최소 권한 원칙
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        fsGroup: 65534
+      containers:
+        - name: redis-exporter
+          image: oliver006/redis_exporter:v1.62.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: metrics
+              containerPort: 9121
+              protocol: TCP
+          env:
+            # Redis 접속 주소 - Secret에서 주입
+            # 형식: redis://host:port 또는 rediss://host:port (TLS)
+            - name: REDIS_ADDR
+              valueFrom:
+                secretKeyRef:
+                  name: ${EXPORTER_NAME}-secret
+                  key: REDIS_ADDR
+            # Redis 비밀번호 - 선택사항 (AUTH 설정된 경우에만 필요)
+            # ElastiCache AUTH token 또는 Redis password
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ${EXPORTER_NAME}-secret
+                  key: REDIS_PASSWORD
+                  # 비밀번호가 설정되지 않은 Redis의 경우 optional로 처리
+                  optional: true
+            # 대상 엔드포인트 (참조용 환경변수)
+            - name: DB_ENDPOINT
+              value: "${DB_ENDPOINT}"
+            - name: DB_PORT
+              value: "${DB_PORT}"
+            # TLS 활성화 (ElastiCache in-transit encryption)
+            - name: REDIS_EXPORTER_IS_TLS
+              value: "${REDIS_TLS_ENABLED:-false}"
+            # 클러스터 모드 지원 여부
+            - name: REDIS_EXPORTER_IS_CLUSTER
+              value: "${REDIS_CLUSTER_MODE:-false}"
+          # 리소스 요청/제한 - Redis 익스포터는 가볍게 설정
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          # Liveness Probe - 컨테이너 생존 확인
+          # redis_exporter는 /health를 노출하지 않음(/ 와 /metrics만 노출) → tcpSocket으로 프로세스 생존만 확인
+          livenessProbe:
+            tcpSocket:
+              port: metrics
+            initialDelaySeconds: 15
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          # Readiness Probe - 트래픽 수신 준비 확인 (실제 메트릭 엔드포인트로 확인)
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+      # 종료 시 graceful shutdown 대기 시간
+      terminationGracePeriodSeconds: 30
+      dnsPolicy: ClusterFirst
+      restartPolicy: Always

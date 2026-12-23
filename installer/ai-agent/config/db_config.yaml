@@ -1,0 +1,91 @@
+# ─────────────────────────────────────────────────────────────────────
+# DB Operations Agent - Database Configuration (PRODUCTION)
+#
+# AI Agent 진단/액션 도구가 읽는 설정 파일.
+# ai-agent/tools/*.py 는 아래 스키마를 전제로 한다:
+#   - config["credentials"]["readonly"|"action"]["secret_arn"]        (PostgreSQL)
+#   - config["credentials"]["mysql"]["readonly"|"action"]["secret_arn"] (MySQL)
+#   - config["connection"]["connect_timeout_sec"|"statement_timeout_ms"]
+#
+# Secrets Manager secret 에는 host/port/username/password/dbname 을 담는다
+# (RDS 관리형 secret 형식과 호환). 실제 배포 시 ARN/username 을 환경에 맞게 수정.
+# ─────────────────────────────────────────────────────────────────────
+
+database:
+  region: "ap-northeast-2"      # 배포 리전 (ARN 들의 리전도 함께 변경)
+
+# ─── 자격증명 (Secrets Manager ARN) ───────────────────────────────────
+# readonly: 진단 전용 (SELECT, pg_monitor / MySQL SELECT·PROCESS)
+# action  : 제한적 쓰기 (CREATE INDEX, VACUUM, ANALYZE / ALTER·INDEX)
+credentials:
+  # PostgreSQL (Aurora/RDS)
+  readonly:
+    secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:aiops-pg-readonly-XXXXXX"
+    username: "dbagent_readonly"
+    description: "PostgreSQL 읽기 전용 진단 사용자 (pg_monitor)"
+  action:
+    secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:aiops-pg-action-XXXXXX"
+    username: "dbagent_action"
+    description: "PostgreSQL Action 사용자 (pg_maintain + CREATE)"
+
+  # MySQL (Aurora/RDS)
+  mysql:
+    readonly:
+      secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:aiops-mysql-readonly-XXXXXX"
+      username: "dbagent_readonly"
+      description: "MySQL 읽기 전용 진단 사용자 (SELECT, PROCESS, REFERENCES)"
+    action:
+      secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:aiops-mysql-action-XXXXXX"
+      username: "dbagent_action"
+      description: "MySQL Action 사용자 (ALTER, INDEX, CREATE, PROCESS)"
+
+
+# ─── 대상별 credential 매핑 (AUDIT A02 — 필수) ─────────────────────────
+# 알람/점검 대상 DB 식별자 → 접속 credential. 여기 없는 DB 에는 접속하지 않는다(fallback 없음).
+#   endpoints: Secret 의 host 가 이 목록에 있어야 접속 허용 (오접속 방지)
+#   aliases  : 클러스터 ↔ 멤버 인스턴스 등 같은 DB 를 가리키는 다른 식별자
+# 단일 DB 레거시 모드는 Runtime 환경변수 ALLOW_LEGACY_SINGLE_TARGET=true 일 때만 위 credentials 사용.
+targets:
+  example-aurora-pg-cluster:
+    engine: postgresql
+    endpoints:
+      - "example-aurora-pg-cluster.cluster-xxxxxxxxxxxx.ap-northeast-2.rds.amazonaws.com"
+    aliases: ["example-aurora-pg-instance-1", "example-aurora-pg-instance-2"]
+    readonly:
+      secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:aiops/example-pg/readonly"
+    action:
+      secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:aiops/example-pg/action"
+  example-aurora-mysql-cluster:
+    engine: mysql
+    endpoints:
+      - "example-aurora-mysql-cluster.cluster-xxxxxxxxxxxx.ap-northeast-2.rds.amazonaws.com"
+    aliases: []
+    readonly:
+      secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:aiops/example-mysql/readonly"
+    action:
+      secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:aiops/example-mysql/action"
+
+# ─── 연결 설정 ────────────────────────────────────────────────────────
+connection:
+  statement_timeout_ms: 10000   # 진단 쿼리 타임아웃 10초
+  connect_timeout_sec: 5        # 연결 타임아웃 5초
+  max_retries: 2
+  pool_size: 1
+
+# ─── AWS 서비스 연동 ──────────────────────────────────────────────────
+aws:
+  region: "ap-northeast-2"
+  secrets_manager_cache_ttl_seconds: 300
+
+# ─── 태그 기반 자동 탐지 (선택적) ─────────────────────────────────────
+auto_discovery:
+  enabled: false
+  tag_key: "aiops:managed"
+  tag_value: "true"
+
+# ─────────────────────────────────────────────────────────────────────
+# 참고: 모니터링 대상 인스턴스 엔드포인트/PI resource id 는
+#   운영 config.yaml (databases.*) 및 CloudWatch 디스커버리에서 관리한다.
+#   SQL Server/Oracle/Redis/DynamoDB 진단 도구는 CloudWatch 기반이라
+#   DB 직접 접속 credential 이 필요 없다(이 파일에 섹션 불필요).
+# ─────────────────────────────────────────────────────────────────────

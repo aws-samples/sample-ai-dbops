@@ -1,0 +1,106 @@
+# ⚠️ 아래 예시의 계정 ID(123456789012)·리전(ap-northeast-2)·ARN 은 예시입니다.
+# 실제 대상 DB의 Secrets Manager ARN(본인 계정 ID/리전)으로 반드시 교체하세요.
+# ─────────────────────────────────────────────────────────────────────────────
+# Manual Exporter Registration
+#
+# Auto-Discovery CronJob이 감지하지 못하는 외부 DB 서버를
+# 수동으로 모니터링에 추가하는 방법입니다.
+#
+# 대상:
+#   - EC2에 직접 설치한 MySQL/PostgreSQL
+#   - 온프레미스 DB (VPN/DirectConnect로 접근 가능)
+#   - 다른 AWS 계정의 RDS (Cross-Account)
+#   - 다른 VPC의 RDS (Peering/PrivateLink)
+#   - Aurora가 아닌 일반 RDS
+#
+# 구조:
+#   EKS Pod (Exporter) → 대상 DB 서버
+#   EKS Pod (Prometheus) → EKS Pod (Exporter) scrape
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 사용법
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# 1. 이 파일(manual_targets.yaml)에 대상 DB 정보를 추가
+# 2. 실행: kubectl apply -k manual-exporters/ 또는 scripts/add-manual-target.sh
+# 3. Prometheus가 자동으로 새 Exporter를 scrape 시작
+#
+# 네트워크 요구사항:
+#   - EKS 노드 → 대상 DB의 포트(3306/5432)로 TCP 접근 가능해야 함
+#   - Security Group / Firewall 규칙 사전 설정 필요
+# ─────────────────────────────────────────────────────────────────────────────
+
+targets:
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # 예시 1: EC2에 설치된 PostgreSQL
+  # ─────────────────────────────────────────────────────────────────────────
+  - name: "ec2-pg-analytics"
+    engine: "postgresql"
+    host: "10.0.5.100"              # Private IP 또는 DNS
+    port: 5432
+    database: "analytics"
+    # Secrets Manager에 credential 저장 (권장)
+    secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:ec2-pg-analytics-xxxxx"
+    # 또는 직접 지정 (비권장, 테스트용)
+    # username: "exporter_user"
+    # password_env: "EC2_PG_ANALYTICS_PWD"  # 환경변수 참조
+    labels:
+      environment: "production"
+      team: "data-analytics"
+      location: "ec2"
+    exporter_options:
+      # postgres_exporter 추가 옵션
+      disable_default_metrics: false
+      disable_settings_metrics: false
+      auto_discover_databases: false
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # 예시 2: 온프레미스 MySQL (VPN 경유)
+  # ─────────────────────────────────────────────────────────────────────────
+  - name: "onprem-mysql-erp"
+    engine: "mysql"
+    host: "192.168.1.50"            # 온프레미스 Private IP (VPN 경유)
+    port: 3306
+    database: "erp_db"
+    secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:onprem-mysql-erp-xxxxx"
+    labels:
+      environment: "production"
+      team: "erp"
+      location: "on-premises"
+    exporter_options:
+      # mysqld_exporter 추가 옵션
+      collect_info_schema_innodb_metrics: true
+      collect_perf_schema_eventsstatements: true
+      collect_perf_schema_indexiowaits: true
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # 예시 3: 다른 VPC의 RDS PostgreSQL (Peering)
+  # ─────────────────────────────────────────────────────────────────────────
+  - name: "rds-pg-payments"
+    engine: "postgresql"
+    host: "payments-db.xxxxxxxxxxxx.ap-northeast-2.rds.amazonaws.com"
+    port: 5432
+    database: "payments"
+    secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:rds-pg-payments-xxxxx"
+    labels:
+      environment: "production"
+      team: "payments"
+      location: "rds-other-vpc"
+    exporter_options:
+      disable_default_metrics: false
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # 새 대상 추가 시 아래에 이어서 작성
+  # ─────────────────────────────────────────────────────────────────────────
+  # - name: "my-new-db"
+  #   engine: "mysql"  # "mysql" 또는 "postgresql"
+  #   host: "x.x.x.x"
+  #   port: 3306
+  #   database: "mydb"
+  #   secret_arn: "arn:aws:secretsmanager:..."
+  #   labels:
+  #     environment: "staging"
+  #     team: "my-team"
+  #     location: "ec2"

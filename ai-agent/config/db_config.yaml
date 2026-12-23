@@ -1,0 +1,90 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# DB Operations Agent - Database Configuration
+#
+# Aurora PostgreSQL 연결 및 자격증명 설정.
+# 실제 배포 시 secret_arn 값을 환경에 맞게 수정하세요.
+# ─────────────────────────────────────────────────────────────────────────────
+
+database:
+  engine: aurora-postgresql
+  identifier: "my-aurora-cluster"           # Aurora 클러스터 식별자
+  region: "ap-northeast-2"                  # ⚠️ 본인 배포 리전으로 변경하세요 (아래 ARN들의 리전도 함께 변경)
+  dbi_resource_id: "db-XXXXXXXXXXXXXXXX"    # PI에서 사용하는 DBI Resource ID
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 자격증명 (Secrets Manager ARN)
+#
+# 두 가지 역할을 분리하여 최소 권한 원칙을 적용합니다:
+# - readonly: 진단 전용 (SELECT, pg_monitor)
+# - action: 제한적 쓰기 (CREATE INDEX, VACUUM, ANALYZE)
+# ─────────────────────────────────────────────────────────────────────────────
+credentials:
+  readonly:
+    secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:aiops/db-readonly-AbCdEf"
+    username: "dbagent_readonly"
+    description: "읽기 전용 진단 사용자 (pg_monitor 권한)"
+  action:
+    secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:aiops/db-action-GhIjKl"
+    username: "dbagent_action"
+    description: "Action 사용자 (pg_maintain + CREATE 권한)"
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Aurora MySQL 자격증명
+  # ─────────────────────────────────────────────────────────────────────────────
+  mysql:
+    readonly:
+      secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:aiops-mysql-readonly-XXXXXX"
+      username: "dbagent_readonly"
+      description: "읽기 전용 진단 사용자 (SELECT, PROCESS, REFERENCES 권한)"
+    action:
+      secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:aiops-mysql-action-XXXXXX"
+      username: "dbagent_action"
+      description: "Action 사용자 (ALTER, INDEX, CREATE, DROP, PROCESS, SUPER 권한)"
+
+  mysql_cluster:
+    identifier: "YOUR-AURORA-MYSQL-CLUSTER-ID"
+    # region: "us-west-2"  # TODO: Use AWS_REGION env var or deploy-time config
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 연결 설정
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ─── 대상별 credential 매핑 (AUDIT A02 — 필수) ─────────────────────────
+# 알람/점검 대상 DB 식별자 → 접속 credential. 여기 없는 DB 에는 접속하지 않는다(fallback 없음).
+#   endpoints: Secret 의 host 가 이 목록에 있어야 접속 허용 (오접속 방지)
+#   aliases  : 클러스터 ↔ 멤버 인스턴스 등 같은 DB 를 가리키는 다른 식별자
+# 단일 DB 레거시 모드는 Runtime 환경변수 ALLOW_LEGACY_SINGLE_TARGET=true 일 때만 위 credentials 사용.
+targets:
+  example-aurora-pg-cluster:
+    engine: postgresql
+    endpoints:
+      - "example-aurora-pg-cluster.cluster-xxxxxxxxxxxx.ap-northeast-2.rds.amazonaws.com"
+    aliases: ["example-aurora-pg-instance-1", "example-aurora-pg-instance-2"]
+    readonly:
+      secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:aiops/example-pg/readonly"
+    action:
+      secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:aiops/example-pg/action"
+  example-aurora-mysql-cluster:
+    engine: mysql
+    endpoints:
+      - "example-aurora-mysql-cluster.cluster-xxxxxxxxxxxx.ap-northeast-2.rds.amazonaws.com"
+    aliases: []
+    readonly:
+      secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:aiops/example-mysql/readonly"
+    action:
+      secret_arn: "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:aiops/example-mysql/action"
+
+connection:
+  statement_timeout_ms: 10000   # 쿼리 타임아웃 10초 (진단 쿼리)
+  connect_timeout_sec: 5        # 연결 타임아웃 5초
+  max_retries: 2                # 연결 재시도 횟수
+  pool_size: 1                  # Agent는 단일 커넥션 사용
+
+# ─────────────────────────────────────────────────────────────────────────────
+# AWS 서비스 연동
+# ─────────────────────────────────────────────────────────────────────────────
+aws:
+  sns_topic_arn: "arn:aws:sns:ap-northeast-2:123456789012:aiops-approval-requests"
+  dynamodb_table: "aiops-approval-requests"
+  cloudwatch_log_group: "/aiops/policy-decisions"
+  sqs_dlq_url: "https://sqs.ap-northeast-2.amazonaws.com/123456789012/aiops-dlq"

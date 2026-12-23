@@ -1,0 +1,503 @@
+# Oracle standard — 공식 Oracle exporter(observability-exporter) custom metrics (AUDIT C08)
+# 원본: custom-metrics/oracle/standard.yaml · 노출명 oracledb_<context>_<컬럼>
+# scrapeinterval 60s: 이 주기 내 재요청은 캐시값 반환 (DB 실행 주기)
+metrics:
+- context: std_top_sql_by_time
+  labels:
+  - sql_id
+  - parsing_schema_name
+  metricsdesc:
+    executions: Execution count / 실행 횟수
+    elapsed_time_seconds: Total elapsed time (seconds) / 총 경과 시간(초)
+    cpu_time_seconds: Total CPU time (seconds) / 총 CPU 시간(초)
+    buffer_gets: Total buffer gets / 총 버퍼 가져오기
+    disk_reads: Total disk reads / 총 디스크 읽기
+    rows_processed: Total rows processed / 총 처리 행 수
+    avg_elapsed_ms: Average elapsed time (ms) / 평균 경과 시간(ms)
+  request: |
+    SELECT * FROM (
+      -- R7-SQL-005: v$sql 은 sql_id+child_number 단위라 같은 sql_id 가 여러 행.
+      --   SQL 단위로 집계(GROUP BY)해 child cursor 를 합산 → 라벨(sql_id) 유일성 확보.
+      SELECT
+        sql_id,
+        MAX(parsing_schema_name) AS parsing_schema_name,
+        SUM(executions) AS executions,
+        SUM(elapsed_time) / 1000000 AS elapsed_time_seconds,
+        SUM(cpu_time) / 1000000 AS cpu_time_seconds,
+        SUM(buffer_gets) AS buffer_gets,
+        SUM(disk_reads) AS disk_reads,
+        SUM(rows_processed) AS rows_processed,
+        CASE WHEN SUM(executions) > 0
+          THEN ROUND(SUM(elapsed_time) / SUM(executions) / 1000, 2)
+          ELSE 0 END AS avg_elapsed_ms
+      FROM v$sql
+      WHERE parsing_schema_name NOT IN ('SYS', 'SYSTEM', 'RDSADMIN', 'DBSNMP')
+        AND executions > 0
+      GROUP BY sql_id
+      ORDER BY SUM(elapsed_time) DESC
+    ) WHERE ROWNUM <= 20
+  scrapeinterval: 60s
+  querytimeout: 10s
+  ignorezeroresult: true
+- context: std_top_sql_by_gets
+  labels:
+  - sql_id
+  - parsing_schema_name
+  metricsdesc:
+    executions: Execution count / 실행 횟수
+    buffer_gets: Total buffer gets / 총 버퍼 가져오기
+    disk_reads: Total disk reads / 총 디스크 읽기
+    gets_per_exec: Average buffer gets per execution / 실행당 평균 버퍼 가져오기
+  request: |
+    SELECT * FROM (
+      -- R7-SQL-005: child cursor 합산(GROUP BY sql_id)
+      SELECT
+        sql_id,
+        MAX(parsing_schema_name) AS parsing_schema_name,
+        SUM(executions) AS executions,
+        SUM(buffer_gets) AS buffer_gets,
+        SUM(disk_reads) AS disk_reads,
+        CASE WHEN SUM(executions) > 0
+          THEN ROUND(SUM(buffer_gets) / SUM(executions), 1)
+          ELSE 0 END AS gets_per_exec
+      FROM v$sql
+      WHERE parsing_schema_name NOT IN ('SYS', 'SYSTEM', 'RDSADMIN', 'DBSNMP')
+        AND buffer_gets > 0
+      GROUP BY sql_id
+      ORDER BY SUM(buffer_gets) DESC
+    ) WHERE ROWNUM <= 20
+  scrapeinterval: 60s
+  querytimeout: 10s
+  ignorezeroresult: true
+- context: std_system_events
+  labels:
+  - wait_class
+  - event
+  metricsdesc:
+    total_waits: Total waits / 총 대기 횟수
+    time_waited_seconds: Total time waited (seconds) / 총 대기 시간(초)
+    avg_wait_ms: Average wait time (ms) / 평균 대기 시간(ms)
+  metricstype:
+    total_waits: counter
+    time_waited_seconds: counter
+    avg_wait_ms: gauge
+  request: |
+    SELECT * FROM (
+      SELECT
+        wait_class,
+        event,
+        total_waits,
+        time_waited / 100 AS time_waited_seconds,
+        ROUND(average_wait * 10, 2) AS avg_wait_ms
+      FROM v$system_event
+      WHERE wait_class != 'Idle'
+        AND total_waits > 0
+      ORDER BY time_waited DESC
+    ) WHERE ROWNUM <= 30
+  scrapeinterval: 60s
+  querytimeout: 10s
+  ignorezeroresult: true
+- context: std_lock_distribution
+  labels:
+  - lock_type
+  metricsdesc:
+    lock_count: Number of locks / 락 수
+    blocked_count: Number of blocked lock requests / 차단된 락 요청 수
+  request: |
+    SELECT
+      type AS lock_type,
+      COUNT(*) AS lock_count,
+      SUM(CASE WHEN request > 0 THEN 1 ELSE 0 END) AS blocked_count
+    FROM v$lock
+    WHERE type NOT IN ('AE', 'PS')
+    GROUP BY type
+    ORDER BY lock_count DESC
+  scrapeinterval: 60s
+  querytimeout: 10s
+  ignorezeroresult: true
+- context: std_sga_components
+  labels:
+  - component
+  metricsdesc:
+    current_size_bytes: Current component size (bytes) / 현재 구성요소 크기(바이트)
+    min_size_bytes: Minimum size (bytes) / 최소 크기(바이트)
+    max_size_bytes: Maximum size (bytes) / 최대 크기(바이트)
+    oper_count: Resize operation count / 크기 조정 작업 수
+  request: |
+    SELECT
+      component,
+      current_size AS current_size_bytes,
+      min_size AS min_size_bytes,
+      max_size AS max_size_bytes,
+      oper_count
+    FROM v$sga_dynamic_components
+    WHERE current_size > 0
+  scrapeinterval: 60s
+  querytimeout: 10s
+  ignorezeroresult: true
+- context: std_redo_log_switches
+  metricsdesc:
+    switches_last_hour: Log switches in the last hour / 최근 1시간 로그 스위치 횟수
+    switches_last_10min: Log switches in the last 10 minutes / 최근 10분 로그 스위치 횟수
+  request: |
+    SELECT
+      SUM(CASE WHEN first_time > SYSDATE - 1/24 THEN 1 ELSE 0 END) AS switches_last_hour,
+      SUM(CASE WHEN first_time > SYSDATE - 10/1440 THEN 1 ELSE 0 END) AS switches_last_10min
+    FROM v$log_history
+    WHERE first_time > SYSDATE - 1
+  scrapeinterval: 60s
+  querytimeout: 10s
+  ignorezeroresult: true
+- context: std_pga_stats
+  metricsdesc:
+    pga_target_bytes: PGA target size (bytes) / PGA 목표 크기(바이트)
+    pga_allocated_bytes: PGA allocated (bytes) / PGA 할당 크기(바이트)
+    pga_used_bytes: PGA used (bytes) / PGA 사용 크기(바이트)
+    pga_freeable_bytes: PGA freeable (bytes) / PGA 해제 가능(바이트)
+  request: |
+    SELECT
+      MAX(CASE WHEN name = 'aggregate PGA auto target' THEN value END) AS pga_target_bytes,
+      MAX(CASE WHEN name = 'total PGA allocated' THEN value END) AS pga_allocated_bytes,
+      MAX(CASE WHEN name = 'total PGA inuse' THEN value END) AS pga_used_bytes,
+      MAX(CASE WHEN name = 'total freeable PGA memory' THEN value END) AS pga_freeable_bytes
+    FROM v$pgastat
+    WHERE name IN (
+      'aggregate PGA auto target', 'total PGA allocated',
+      'total PGA inuse', 'total freeable PGA memory'
+    )
+  scrapeinterval: 60s
+  querytimeout: 10s
+  ignorezeroresult: true
+- context: std_block_cleanout
+  labels:
+  - stat_name
+  metricsdesc:
+    value: Block cleanout counter / 블록 클린아웃 카운터
+  request: |
+    SELECT name AS stat_name, value
+    FROM v$sysstat
+    WHERE name IN (
+      'commit cleanouts',
+      'commit cleanouts successfully completed',
+      'cleanouts only - consistent read gets',
+      'immediate (CR) block cleanout applications',
+      'deferred (CURRENT) block cleanout applications'
+    )
+  scrapeinterval: 60s
+  querytimeout: 10s
+  ignorezeroresult: true
+- context: std_buffer_cache_pressure
+  labels:
+  - stat_name
+  metricsdesc:
+    value: Buffer cache pressure counter / 버퍼 캐시 압박 카운터
+  request: |
+    SELECT name AS stat_name, value
+    FROM v$sysstat
+    WHERE name IN (
+      'free buffer requested',
+      'free buffer inspected',
+      'dirty buffers inspected',
+      'physical reads',
+      'db block changes'
+    )
+  scrapeinterval: 60s
+  querytimeout: 10s
+  ignorezeroresult: true
+- context: std_shared_pool_reload
+  # [OR-021] gets/gethits/pins/pinhits raw 카운터 추가. hit ratio 는 수집기 아닌 AI/recording rule 에서
+  #   gethits/gets, pinhits/pins 로 계산. 필터는 gets>0 포함(정상 namespace 누락 방지).
+  labels:
+  - namespace
+  metricsdesc:
+    reloads: Library cache reloads / 라이브러리 캐시 재적재
+    invalidations: Library cache invalidations / 무효화
+    gets: Library cache lookups (gets) / 라이브러리 캐시 조회 수
+    gethits: Library cache lookup hits (gethits) / 조회 적중 수
+    pins: Library cache pins (executions) / 핀(실행) 수
+    pinhits: Library cache pin hits (pinhits) / 핀 적중 수
+  # [OR-021] gets/gethits/pins/pinhits 는 DB 누적 카운터 → COUNTER 노출(미선언 시 기본 GAUGE).
+  metricstype:
+    gets: counter
+    gethits: counter
+    pins: counter
+    pinhits: counter
+  request: |
+    SELECT namespace, reloads, invalidations, gets, gethits, pins, pinhits
+    FROM v$librarycache
+    WHERE gets > 0 OR reloads > 0 OR invalidations > 0
+  scrapeinterval: 60s
+  querytimeout: 10s
+  ignorezeroresult: true
+# ── GAP-EXPANSION (OR-1 공백형): UNDO 보유시간 / ORA-01555 위험도 ──
+#   기존 deep_undo_usage 는 DBA_UNDO_EXTENTS 의 상태별 "공간"만(1시간 주기) 본다.
+#   베이스 익스포터 기본 tablespace 컨텍스트도 공간(bytes/used_percent)뿐이다.
+#   비어 있는 것은 "보유시간 대비 최장 쿼리"라는 ORA-01555 의 실제 판정 축이다.
+#   라이선스: V$UNDOSTAT 는 동적 성능 뷰로 Diagnostics Pack 종속이 아니다
+#            (영속 이력이 필요하면 DBA_HIST_UNDOSTAT — 허용된 6개 예외 뷰 — 를 쓸 수 있다).
+#   주의: ssolderrcnt/nospaceerrcnt 는 10분 버킷 내 발생 건수이므로 counter 가 아니라 gauge 로 둔다.
+- context: sup_undo_risk
+  metricsdesc:
+    tuned_retention_seconds: Tuned undo retention (seconds) / 조정된 UNDO 보유 시간(초)
+    max_query_seconds: Longest query length in the bucket (seconds) / 버킷 내 최장 쿼리 길이(초)
+    retention_margin_seconds: tuned_retention - max_query (seconds, negative = ORA-01555 risk) / 보유시간 여유(초, 음수면 위험)
+    snapshot_too_old_errors: ORA-01555 occurrences in the bucket / 버킷 내 ORA-01555 발생 건수
+    no_space_errors: Undo out-of-space occurrences in the bucket / 버킷 내 UNDO 공간부족 발생 건수
+    undo_blocks_used: Undo blocks consumed in the bucket / 버킷 내 소비된 UNDO 블록 수
+  request: |
+    SELECT * FROM (
+      SELECT
+        tuned_undoretention AS tuned_retention_seconds,
+        maxquerylen AS max_query_seconds,
+        (tuned_undoretention - maxquerylen) AS retention_margin_seconds,
+        ssolderrcnt AS snapshot_too_old_errors,
+        nospaceerrcnt AS no_space_errors,
+        undoblks AS undo_blocks_used
+      FROM v$undostat
+      ORDER BY begin_time DESC
+    ) WHERE ROWNUM = 1
+  scrapeinterval: 60s
+  querytimeout: 10s
+  ignorezeroresult: true
+# ── GAP-EXPANSION (OR-2 공백형): redo 로그 그룹 상태 (체크포인트/아카이브 적체) ──
+#   기존 std_redo_log_switches 는 V$LOG_HISTORY 기반 "스위치 횟수"만, rt_redo_contention 은
+#   V$SYSSTAT redo 카운터만 본다. 그룹 상태(ACTIVE 가 몇 개인가, 아카이브 안 된 그룹이 있나)는
+#   CW·베이스 익스포터·기존 커스텀 어디에도 없다 — 로그 스위치 스톨의 직접 원인 축이다.
+#   라이선스: V$LOG 는 Pack 종속 아님.
+- context: sup_redo_group_state
+  metricsdesc:
+    groups_total: Online redo log groups / 온라인 redo 로그 그룹 수
+    groups_active: Groups in ACTIVE state (checkpoint incomplete) / ACTIVE 상태 그룹 수
+    groups_current: Groups in CURRENT state / CURRENT 상태 그룹 수
+    groups_unarchived: Groups not yet archived / 아카이브되지 않은 그룹 수
+    max_group_bytes: Largest redo group size (bytes) / 최대 redo 그룹 크기(바이트)
+  request: |
+    SELECT
+      COUNT(*) AS groups_total,
+      SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END) AS groups_active,
+      SUM(CASE WHEN status = 'CURRENT' THEN 1 ELSE 0 END) AS groups_current,
+      SUM(CASE WHEN archived = 'NO' THEN 1 ELSE 0 END) AS groups_unarchived,
+      MAX(bytes) AS max_group_bytes
+    FROM v$log
+  scrapeinterval: 60s
+  querytimeout: 10s
+  ignorezeroresult: true
+# ── GAP-EXPANSION (OR-3 공백형): latch 경쟁 (고정 allowlist) ──
+#   CW·베이스 익스포터 기본·기존 커스텀 전부 latch 통계를 수집하지 않는다.
+#   V$LATCH 전체는 수백 행이라 고신호 latch 만 고정 목록으로 제한한다(상한 6 시리즈).
+#   12c 이후 일부 latch 는 mutex 로 대체되어 행이 없을 수 있다(ignorezeroresult 로 흡수).
+#   라이선스: V$LATCH 는 Pack 종속 아님.
+- context: sup_latch_contention
+  labels:
+  - latch_name
+  metricsdesc:
+    gets: Willing-to-wait gets / 대기 허용 획득 횟수
+    misses: Willing-to-wait misses / 대기 허용 실패 횟수
+    sleeps: Sleeps while waiting for the latch / latch 대기 중 sleep 횟수
+    immediate_gets: No-wait gets / 즉시 획득 횟수
+    immediate_misses: No-wait misses / 즉시 획득 실패 횟수
+  metricstype:
+    gets: counter
+    misses: counter
+    sleeps: counter
+    immediate_gets: counter
+    immediate_misses: counter
+  request: |
+    SELECT
+      name AS latch_name,
+      gets,
+      misses,
+      sleeps,
+      immediate_gets,
+      immediate_misses
+    FROM v$latch
+    WHERE name IN (
+      'cache buffers chains',
+      'cache buffers lru chain',
+      'shared pool',
+      'library cache',
+      'redo allocation',
+      'row cache objects'
+    )
+  scrapeinterval: 60s
+  querytimeout: 10s
+  ignorezeroresult: true
+# ── GAP-EXPANSION (OR-5 공백형): 병렬 쿼리 다운그레이드 감지 ──
+#   베이스 익스포터 기본 context="activity" 는 GV$SYSSTAT 중 4개 이름
+#   ('parse count (total)','execute count','user commits','user rollbacks')만 수집하고,
+#   기존 커스텀(rt_sysstat_counters/rt_consistent_read/std_block_cleanout/std_buffer_cache_pressure)의
+#   allowlist 에도 병렬 관련 통계는 없다. CW 네이티브에도 없다.
+#   라이선스: V$SYSSTAT 는 Pack 종속 아님.
+- context: sup_parallel_downgrade
+  labels:
+  - stat_name
+  metricsdesc:
+    value: Parallel execution statistic value / 병렬 실행 통계 값
+  metricstype:
+    value: counter
+  request: |
+    SELECT name AS stat_name, value
+    FROM v$sysstat
+    WHERE name IN (
+      'Parallel operations not downgraded',
+      'Parallel operations downgraded to serial',
+      'Parallel operations downgraded 75 to 99 pct',
+      'Parallel operations downgraded 50 to 75 pct',
+      'Parallel operations downgraded 25 to 50 pct',
+      'Parallel operations downgraded 1 to 25 pct',
+      'queries parallelized',
+      'DML statements parallelized',
+      'DDL statements parallelized'
+    )
+  scrapeinterval: 60s
+  querytimeout: 10s
+  ignorezeroresult: true
+
+# ── GAP-EXPANSION (§4 우선순위 보강): V$SQL_PLAN_STATISTICS_ALL 기반 단계별 플랜 캡처 ──
+#   deep_sql_plan_changes(v$sql)는 집계만 제공해 단계별 operation/cost/cardinality/depth 가 없다.
+#   라이선스: V$SQL_PLAN_STATISTICS_ALL 은 동적 성능 뷰로 Diagnostics/Tuning Pack 전제가 아니다.
+#            (Pack 전제인 V$SQL_MONITOR·V$SQL_PLAN_MONITOR·DBA_HIST_* 는 사용하지 않는다.)
+#   권한(RDS Oracle): exec rdsadmin.rdsadmin_util.grant_sys_object('V_$SQL_PLAN_STATISTICS_ALL', '<EXPORTER_USER>', 'SELECT');
+#   라벨 유일성: 이 뷰의 행 식별자는 (sql_id, child_number, id) 이다.
+#        operation/options/object_name 만 라벨로 쓰면 한 커서 안에서 동일 라벨 조합이 여러 번 나온다
+#        (예: 같은 테이블을 다시 읽는 단계). 중복 시계열은 수집 오류로 이어지므로
+#        행 식별자 3개(child_number, step_id, plan_hash)를 라벨로 고정 노출한다.
+#   반환량: elapsed_time 상위 5개 커서로 제한 → 상한 ≈ 5 × 플랜 단계 수 × 지표 3개.
+#        sql_id 는 교체가 잦은 라벨이므로 시계열 증가를 감안해 단계별 진단 용도로만 쓴다.
+#   한계: cost/cardinality 는 옵티마이저 추정값이며 실제 처리 행수가 아니다.
+#        실측값은 STATISTICS_LEVEL=ALL 또는 gather_plan_statistics 힌트가 필요하고, 이 수집기는 추정 컬럼만 사용한다.
+#        문자 컬럼의 NULL 은 'UNKNOWN'/'NONE', 숫자 컬럼의 NULL 은 0 으로 명시 변환한다.
+#   수집 내용은 숫자 지표뿐이며 SQL 원문·플랜 XML 은 수집하지 않는다.
+- context: sup_sql_plan_steps
+  labels:
+  - sql_id
+  - child_number
+  - step_id
+  - plan_hash
+  - operation
+  - options
+  - object_name
+  metricsdesc:
+    cost: Optimizer cost estimate for the plan step / 플랜 단계 옵티마이저 비용 추정치
+    cardinality: Estimated row cardinality for the plan step / 플랜 단계 추정 카디널리티
+    depth: Plan tree depth of the step / 플랜 트리 내 단계 깊이
+  request: |
+    SELECT
+      p.sql_id,
+      TO_CHAR(p.child_number) AS child_number,
+      TO_CHAR(p.id) AS step_id,
+      TO_CHAR(NVL(p.plan_hash_value, 0)) AS plan_hash,
+      NVL(p.operation, 'UNKNOWN') AS operation,
+      NVL(p.options, 'NONE') AS options,
+      NVL(p.object_name, 'NONE') AS object_name,
+      NVL(p.cost, 0) AS cost,
+      NVL(p.cardinality, 0) AS cardinality,
+      NVL(p.depth, 0) AS depth
+    FROM v$sql_plan_statistics_all p
+    WHERE (p.sql_id, p.child_number) IN (
+      SELECT sql_id, child_number FROM (
+        SELECT s.sql_id, s.child_number
+        FROM v$sql s
+        WHERE s.executions > 0
+          AND s.parsing_schema_name NOT IN ('SYS', 'SYSTEM', 'RDSADMIN', 'DBSNMP')
+        ORDER BY s.elapsed_time DESC
+      ) WHERE ROWNUM <= 5
+    )
+  scrapeinterval: 60s
+  querytimeout: 10s
+  ignorezeroresult: true
+
+
+- context: "gapc_active_transactions"
+  metricsdesc:
+    active_count: "Active transactions / 활성 트랜잭션 수"
+    max_used_ublk: "Max undo blocks used by a single transaction / 단일 트랜잭션 최대 사용 Undo 블록 수"
+    long_running_count: "Transactions open longer than 300s / 300초 넘게 열린 트랜잭션 수"
+  request: |
+    SELECT
+      COUNT(*) AS active_count,
+      COALESCE(MAX(used_ublk), 0) AS max_used_ublk,
+      COALESCE(SUM(CASE WHEN (SYSDATE - start_date) * 86400 > 300 THEN 1 ELSE 0 END), 0) AS long_running_count
+    FROM v$transaction
+  scrapeinterval: 60s
+  querytimeout: 10s
+- context: "gapc_sysstat_extended"
+  metricsdesc:
+    value: "V$SYSSTAT cumulative counter value (user calls/logons cumulative/SQL*Net) / V$SYSSTAT 누적 카운터 값(사용자 호출/누적 로그온/SQL*Net)"
+  metricstype:
+    value: "counter"
+  labels:
+  - stat_name
+  request: |
+    SELECT name AS stat_name, COALESCE(value, 0) AS value
+    FROM v$sysstat
+    WHERE name IN (
+      'user calls',
+      'logons cumulative',
+      'bytes sent via SQL*Net to client',
+      'bytes received via SQL*Net from client',
+      'SQL*Net roundtrips to/from client',
+      'enqueue deadlocks'
+    )
+  scrapeinterval: 60s
+  querytimeout: 10s
+- context: "gapc_sysstat_current_gauge"
+  metricsdesc:
+    value: "V$SYSSTAT current (non-cumulative) gauge value (logons current) / V$SYSSTAT 현재(비누적) 게이지 값(현재 로그온 수)"
+  metricstype:
+    value: "gauge"
+  labels:
+  - stat_name
+  request: |
+    SELECT name AS stat_name, COALESCE(value, 0) AS value
+    FROM v$sysstat
+    WHERE name IN (
+      'logons current'
+    )
+  scrapeinterval: 60s
+  querytimeout: 10s
+
+
+- context: "gapc_rollback_segment_stats"
+  metricsdesc:
+    gets: "Rollback segment header gets (cumulative) / 롤백 세그먼트 헤더 gets(누적)"
+    waits: "Rollback segment header waits (cumulative) / 롤백 세그먼트 헤더 waits(누적)"
+    extends: "Rollback segment extends (cumulative) / 롤백 세그먼트 extends(누적)"
+    shrinks: "Rollback segment shrinks (cumulative) / 롤백 세그먼트 shrinks(누적)"
+  metricstype:
+    gets: "counter"
+    waits: "counter"
+    extends: "counter"
+    shrinks: "counter"
+  labels:
+    - segment_name
+  request: |
+    SELECT
+      rn.name AS segment_name,
+      COALESCE(rs.gets, 0) AS gets,
+      COALESCE(rs.waits, 0) AS waits,
+      COALESCE(rs.extends, 0) AS extends,
+      COALESCE(rs.shrinks, 0) AS shrinks
+    FROM v$rollstat rs
+    JOIN v$rollname rn ON rs.usn = rn.usn
+  scrapeinterval: 60s
+  querytimeout: 10s
+
+# [OR-028] 세션별 커서 소진율 — 전역 누적만으로는 세션별 커서 누수/한도 소진을 알 수 없음.
+#   v$open_cursor 세션별 집계(상위 N) + open_cursors 한도. 소진율은 AI/recording rule 에서 계산.
+- context: std_session_cursor_usage
+  labels:
+  - sid
+  metricsdesc:
+    cursor_count: Open cursors held by the session (current) / 세션이 현재 보유한 열린 커서 수
+    open_cursors_limit: open_cursors parameter value (per-session hard limit) / open_cursors 파라미터 한도
+  request: |
+    SELECT oc.sid AS sid,
+           COUNT(*) AS cursor_count,
+           (SELECT TO_NUMBER(value) FROM v$parameter WHERE name = 'open_cursors') AS open_cursors_limit
+    FROM v$open_cursor oc
+    GROUP BY oc.sid
+    ORDER BY cursor_count DESC
+    FETCH FIRST 10 ROWS ONLY
+  scrapeinterval: 60s
+  querytimeout: 10s

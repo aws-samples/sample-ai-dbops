@@ -1,0 +1,240 @@
+# =============================================================================
+# Redis Exporter Template (Auto-Discovery용)
+# Redis 익스포터 템플릿 - 자동 탐색에 의해 배포됨
+# -----------------------------------------------------------------------------
+# ElastiCache Redis/Valkey Replication Group 모니터링용 Exporter 템플릿
+# discovery.sh의 envsubst에 의해 플레이스홀더가 치환됩니다.
+#
+# 치환 변수:
+#   ${EXPORTER_NAME}       - 익스포터 이름 (exporter-{identifier})
+#   ${NAMESPACE}           - K8s 네임스페이스
+#   ${REPLICAS}            - 레플리카 수
+#   ${DB_ENDPOINT}         - Redis 엔드포인트
+#   ${DB_PORT}             - Redis 포트
+#   ${DB_IDENTIFIER}       - 노드 고유키(redis=CacheClusterId, {RG}-{shard}-{node}). D1 이후 RG 가 아니라 노드 단위.
+#   ${DB_ENGINE}           - DB 엔진 유형 (redis)
+#   ${ACCOUNT_ID}          - AWS 계정 ID
+#   ${REGION}              - AWS 리전
+#   ${REDIS_TLS_ENABLED}   - TLS 활성화 여부
+#   ${REDIS_CLUSTER_MODE}  - 클러스터 모드 여부
+#   ${REDIS_CACHE_CLUSTER} - Replication Group ID (cache-cluster 라벨 — RG 집계용)
+#   ${REDIS_CACHE_SHARD}   - NodeGroupId (cache-shard 라벨 — 샤드 식별)
+#   REDIS_SCRIPT_ARGS / REDIS_SCRIPT_VOLMOUNT / REDIS_SCRIPT_VOLUME
+#       - REDIS-LUA-WIRE-1: Lua 커스텀 지표(--script → redis_script_values) 배선 블록.
+#         discovery.sh 가 ConfigMap redis-custom-lua 존재를 확인했을 때만 채워지고,
+#         없으면 빈 값으로 치환된다(기본 지표만 수집, 기동 실패 방지).
+#         ⚠️ 변수 이름을 이 주석에 ${} 형태로 쓰지 말 것 — envsubst 가 여러 줄 블록을
+#            주석 줄에 그대로 펼쳐 YAML 이 깨진다.
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ${EXPORTER_NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    app: ${EXPORTER_NAME}
+    component: database-exporter
+    exporter-type: redis
+    # Auto-Discovery 관리 라벨
+    managed-by: auto-discovery
+    monitoring-grade: ${MONITORING_GRADE}
+    db-engine: ${DB_ENGINE}
+    db-instance: ${DB_IDENTIFIER}
+    cache-cluster: ${REDIS_CACHE_CLUSTER}
+    cache-shard: "${REDIS_CACHE_SHARD}"
+    account-id: "${ACCOUNT_ID}"
+    region: ${REGION}
+  annotations:
+    discovery.db-monitoring/deployed-at: "auto"
+    discovery.db-monitoring/source-engine: "${DB_ENGINE}"
+    discovery.db-monitoring/template-revision: "${DISCOVERY_TEMPLATE_REVISION}"
+    discovery.db-monitoring/tls-enabled: "${REDIS_TLS_ENABLED}"
+    discovery.db-monitoring/cluster-mode: "${REDIS_CLUSTER_MODE}"
+spec:
+  replicas: ${REPLICAS}
+  selector:
+    matchLabels:
+      app: ${EXPORTER_NAME}
+      managed-by: auto-discovery
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: ${EXPORTER_NAME}
+        component: database-exporter
+        exporter-type: redis
+        managed-by: auto-discovery
+        db-engine: ${DB_ENGINE}
+        db-instance: ${DB_IDENTIFIER}
+        cache-cluster: ${REDIS_CACHE_CLUSTER}
+        cache-shard: "${REDIS_CACHE_SHARD}"
+        account-id: "${ACCOUNT_ID}"
+        region: ${REGION}
+      # EXPORTER-HA-1: prometheus.io/* Pod 어노테이션 제거.
+      #   prometheus 차트 기본 job(kubernetes-pods)이 이 어노테이션만 보고 같은 Pod 를 또
+      #   수집하면 job=kubernetes-pods / db_instance 없음 인 중복 시계열이 생겨 차트·AI 집계가
+      #   어긋난다. 수집은 deploy.sh update_prometheus_scrape_config 의 엔진 job 이 Service
+      #   라벨(managed-by/exporter-type/db-instance) 기준으로만 담당한다.
+    spec:
+      # EXPORTER-HA-1: 같은 DB 를 보는 같은 Exporter(=${EXPORTER_NAME}) 의 replica 끼리만
+      #   같은 노드를 금지한다(hard). app 라벨이 DB 별로 유일하므로 다른 DB 의 같은 엔진
+      #   Exporter 와는 노드를 공유할 수 있다. soft 로는 리소스 압박 시 두 replica 가 한
+      #   노드에 몰려 노드 1대 장애로 해당 DB 수집이 동시에 끊길 수 있다.
+      #   전제: 워커 노드 >= 2 (단일 노드면 2번째 replica Pending — fail-visible).
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchExpressions:
+                  - key: app
+                    operator: In
+                    values:
+                      - ${EXPORTER_NAME}
+              topologyKey: kubernetes.io/hostname
+      # 보안 컨텍스트 - 최소 권한 원칙
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        fsGroup: 65534
+      containers:
+        - name: redis-exporter
+          image: oliver006/redis_exporter:v1.62.0
+          imagePullPolicy: IfNotPresent
+          # REDIS-LUA-WIRE-1: 메인 배포와 동일한 커스텀 지표 배선(--script → redis_script_values).
+          #   discovery.sh 가 ConfigMap redis-custom-lua 존재를 확인한 경우에만 치환한다
+          #   (없으면 빈 값 → 기본 지표만 수집, 기동 실패 방지).
+${REDIS_SCRIPT_ARGS}
+          ports:
+            - name: metrics
+              containerPort: 9121
+              protocol: TCP
+          env:
+            # [D4] Redis 접속 주소 - 노드별 Deployment env 로 직접 주입(Secret 아님).
+            #   RG 단위 공유 Secret 에는 인증정보만 담기므로 주소는 노드마다 다른 이 값으로 전달한다.
+            #   값은 discovery.sh 가 조립해 export 한 REDIS_NODE_ADDR(rediss://host:port 또는 redis://host:port).
+            - name: REDIS_ADDR
+              value: "${REDIS_NODE_ADDR}"
+            # Redis 비밀번호 (AUTH 설정된 경우) - [D4-RG] RG 단위 공유 Secret에서 주입
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ${REDIS_SECRET_NAME}
+                  key: REDIS_PASSWORD
+                  # AUTH가 설정되지 않은 Redis의 경우 optional
+                  optional: true
+            # Redis ACL 사용자 (ElastiCache RBAC) - [D4-RG] RG 단위 공유 Secret에서 주입
+            # username이 없는(AUTH 토큰만/무인증) 환경에서는 빈 값이며 exporter가 무시한다 → optional.
+            - name: REDIS_USER
+              valueFrom:
+                secretKeyRef:
+                  name: ${REDIS_SECRET_NAME}
+                  key: REDIS_USER
+                  optional: true
+            # 대상 엔드포인트 (참조용)
+            - name: DB_ENDPOINT
+              value: "${DB_ENDPOINT}"
+            - name: DB_PORT
+              value: "${DB_PORT}"
+            # TLS 활성화 (ElastiCache in-transit encryption) — 참고용 메타데이터.
+            #   ⚠️ 실제 TLS 연결 여부는 REDIS_ADDR 의 스킴(rediss:// vs redis://)으로 결정된다.
+            #   redis_exporter v1.62.0 main.go 에는 REDIS_EXPORTER_IS_TLS 처리 코드가 없을 수 있으므로,
+            #   이 값만으로 TLS 가 켜지지는 않는다(REDIS_ADDR 를 올바른 스킴으로 생성하는 것이 핵심).
+            - name: REDIS_EXPORTER_IS_TLS
+              value: "${REDIS_TLS_ENABLED}"
+            # 클러스터 모드 지원 여부
+            - name: REDIS_EXPORTER_IS_CLUSTER
+              value: "${REDIS_CLUSTER_MODE}"
+          # 리소스 요청/제한 - Redis 익스포터는 가볍게 설정
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          # Liveness Probe
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: metrics
+            initialDelaySeconds: 15
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          # Readiness Probe
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+${REDIS_SCRIPT_VOLMOUNT}
+${REDIS_SCRIPT_VOLUME}
+      terminationGracePeriodSeconds: 30
+      dnsPolicy: ClusterFirst
+      restartPolicy: Always
+---
+# =============================================================================
+# Redis Exporter Service
+# Prometheus 스크래핑용 Service
+# =============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: ${EXPORTER_NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    app: ${EXPORTER_NAME}
+    component: database-exporter
+    exporter-type: redis
+    managed-by: auto-discovery
+    db-engine: ${DB_ENGINE}
+    db-instance: ${DB_IDENTIFIER}
+    cache-cluster: ${REDIS_CACHE_CLUSTER}
+    cache-shard: "${REDIS_CACHE_SHARD}"
+    account-id: "${ACCOUNT_ID}"
+    region: ${REGION}
+  # EXPORTER-HA-1: prometheus.io/* Service 어노테이션 제거.
+  #   차트 기본 job(kubernetes-service-endpoints)이 같은 endpoint 를 중복 수집한다.
+spec:
+  type: ClusterIP
+  selector:
+    app: ${EXPORTER_NAME}
+    managed-by: auto-discovery
+  ports:
+    - name: metrics
+      port: 9121
+      targetPort: metrics
+      protocol: TCP
+---
+# =============================================================================
+# EXPORTER-HA-1: PodDisruptionBudget (minAvailable=1)
+# =============================================================================
+#   롤링 업데이트/노드 드레인 중에도 최소 1개 Exporter 가 살아 있어야 해당 DB 의 시계열이
+#   끊기지 않는다(차트 공백·AI 판정 공백 방지). replicas=1 로 내린 경우에는 PDB 가
+#   드레인을 막을 수 있으므로 maxUnavailable 대신 minAvailable=1 + replicas>=2 전제를 쓴다.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: ${EXPORTER_NAME}-pdb
+  namespace: ${NAMESPACE}
+  labels:
+    app: ${EXPORTER_NAME}
+    component: database-exporter
+    exporter-type: redis
+    managed-by: auto-discovery
+    db-instance: ${DB_IDENTIFIER}
+    cache-cluster: ${REDIS_CACHE_CLUSTER}
+    cache-shard: "${REDIS_CACHE_SHARD}"
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: ${EXPORTER_NAME}
+      managed-by: auto-discovery

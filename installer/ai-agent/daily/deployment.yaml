@@ -1,0 +1,222 @@
+# ─────────────────────────────────────────────────────────────────────
+# AI DBOps — DAILY 스냅샷/비교 서비스 (python -m daily.service)
+# ─────────────────────────────────────────────────────────────────────
+# 이 파일은 그대로 kubectl apply 하지 않는다. RENDER_* 토큰은
+# setup/deploy-daily.sh 의 Python(YAML) 렌더러가 구조적으로 치환한다.
+#   - 문자열 값 전체가 토큰과 정확히 일치할 때만 치환(부분 치환 없음)
+#   - envsubst/sed/셸 확장을 쓰지 않아 값에 YAML·셸 메타문자가 섞여도 주입되지 않는다
+#   - 치환 후 RENDER_ 토큰이 하나라도 남으면 배포가 중단된다
+#   - /config ConfigMap 은 렌더러가 ai-agent/config/ai-daily.yaml 실파일 하나에서 생성해 덧붙인다
+#     (daily 설정은 이 파일 하나뿐이다 — 트리거의 3개 파일 구조와 다르다)
+#
+# Tier 1 트리거와의 관계 (중요):
+#   DAILY 는 트리거와 독립된 별개 서비스다. 같은 네임스페이스를 쓰지만
+#   Deployment/PVC/ConfigMap/ServiceAccount/IRSA 역할이 모두 분리돼 있고,
+#   ENABLE_AI_TRIGGER 나 ai-trigger-rules.yaml 에 의존하지 않는다.
+#   등급(gold/silver/bronze) 판정도 공유하지 않는다.
+#
+# 상태 모델(변경 금지 사유):
+#   - 저널(/state/daily.db)은 단일 프로세스 전제 → replicas:1 + Recreate + RWO PVC
+#     + 컨테이너 내부 flock(service.py). 롤링 업데이트를 허용하면 두 프로세스가 같은
+#     저널을 열어 전날 비교가 중복 실행되고 통지가 두 번 나간다
+#   - HPA 를 붙이지 않는다(수평 확장이 곧 중복 실행)
+#   - PVC(ai-daily-state)는 "전날 스냅샷" 비교의 기준점이다. 삭제하면 다음 실행에서
+#     비교 대상이 없어 변경 탐지가 1일치 공백을 남긴다(S3 스냅샷은 보관용이며
+#     비교 기준 복구는 수동 절차다 — docs/ai-daily-deployment_ko.md)
+# ─────────────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: RENDER_SERVICE_ACCOUNT
+  namespace: RENDER_NAMESPACE
+  labels:
+    app: ai-daily
+    app.kubernetes.io/part-of: db-monitoring
+  annotations:
+    # IRSA. 역할은 스크립트가 만들지 않는다. 운영자가 OIDC 신뢰관계와
+    # daily/iam-policy.json 최소권한 정책을 붙인 역할 ARN 을 DAILY_ROLE_ARN 으로 전달한다.
+    # 트리거 역할(TRIGGER_ROLE_ARN)을 재사용하지 말 것: 권한 집합이 다르다
+    # (daily 는 Secrets/S3/KMS 가 필요하고 AMP·AgentCore 권한이 없다).
+    eks.amazonaws.com/role-arn: RENDER_DAILY_ROLE_ARN
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ai-daily-state
+  namespace: RENDER_NAMESPACE
+  labels:
+    app: ai-daily
+    app.kubernetes.io/part-of: db-monitoring
+    dbops.aws/retain: "true"
+  annotations:
+    # 보존 전용 볼륨: 전날 스냅샷·실행 이력·통지 억제 상태가 들어 있다.
+    # Deployment 를 지워도 PVC 는 함께 지워지지 않는다. 일괄 정리 스크립트에서 반드시 제외할 것
+    # (setup/daily-cleanup-guard.sh 와 루트 cleanup.sh 의 label selector app=ai-daily).
+    helm.sh/resource-policy: keep
+    dbops.aws/delete-policy: "never-auto-delete"
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: RENDER_STORAGE_CLASS
+  resources:
+    requests:
+      storage: RENDER_STATE_STORAGE
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-daily
+  namespace: RENDER_NAMESPACE
+  labels:
+    app: ai-daily
+    component: daily-snapshot
+    app.kubernetes.io/part-of: db-monitoring
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ai-daily
+      component: daily-snapshot
+  template:
+    metadata:
+      labels:
+        app: ai-daily
+        component: daily-snapshot
+      annotations:
+        prometheus.io/scrape: "false"
+        # 설정 변경은 통제된 재시작(= 이 매니페스트 재적용)으로만 반영한다.
+        # 해시가 바뀌면 Pod 가 교체된다. 재시작 없이 바꾸고 싶으면 ConfigMap 만 갱신하고
+        # 이 매니페스트를 재적용하지 않는다(재적재 지원 여부는 daily.service 계약을 따른다).
+        dbops.aws/config-hash: RENDER_CONFIG_HASH
+    spec:
+      serviceAccountName: RENDER_SERVICE_ACCOUNT
+      automountServiceAccountToken: true
+      # 수집 중 SIGKILL 이 나면 부분 스냅샷이 저널에 남아 다음 비교가 흔들린다.
+      # 트리거(950)와 같은 여유를 둔다.
+      terminationGracePeriodSeconds: 950
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        # EBS 볼륨(/state)을 그룹 10001 로 넘겨 비루트 쓰기를 가능하게 한다.
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: daily
+          # 불변 참조(<repo>@sha256:...)만 허용. 스크립트가 빌드·푸시하지 않는다.
+          image: RENDER_DAILY_IMAGE
+          imagePullPolicy: IfNotPresent
+          args:
+            - "--config"
+            - "/config"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: AWS_REGION
+              value: RENDER_AWS_REGION
+            # boto3 는 AWS_REGION 외에 AWS_DEFAULT_REGION 을 참조하는 경로가 있어 함께 지정한다.
+            - name: AWS_DEFAULT_REGION
+              value: RENDER_AWS_REGION
+            - name: DAILY_STATE_DIR
+              value: "/state"
+            # 이 서비스는 DB 를 변경하지 않는다(파라미터·오브젝트 조회와 전날 비교만).
+            # 값 변경으로 실행 권한이 생기지 않으며, 리포트 표기와 감사를 위해 명시한다.
+            - name: OPERATION_MODE
+              value: "report_only"
+            - name: REPORT_TOPIC_ARN
+              value: RENDER_REPORT_TOPIC_ARN
+            # 스냅샷 보관 위치. 버킷·프리픽스·KMS 키는 모두 기존 리소스이며
+            # 배포 스크립트는 존재/상태만 읽기 검증한다(생성하지 않는다).
+            # 이 값들은 ai-daily.yaml 의 선언과 동일해야 한다. daily.service 는 불일치를
+            # 드리프트로 보고 즉시 비정상 종료한다(환경변수는 설정값의 대체가 아니다).
+            # 렌더러는 --validate 가 보고한 설정값과 다른 값을 주입하지 않는다.
+            - name: DAILY_SNAPSHOT_BUCKET
+              value: RENDER_SNAPSHOT_BUCKET
+            - name: DAILY_SNAPSHOT_PREFIX
+              value: RENDER_SNAPSHOT_PREFIX
+            - name: DAILY_SNAPSHOT_KMS_KEY_ARN
+              value: RENDER_SNAPSHOT_KMS_KEY_ARN
+            # SSE-KMS 강제: 런타임이 PutObject 에 이 헤더를 반드시 붙여야 한다.
+            # IAM 정책도 같은 조건으로 제한하므로 값이 다르면 PutObject 가 거부된다.
+            - name: DAILY_SNAPSHOT_SSE
+              value: "aws:kms"
+            # 선택값: 설정되지 않으면 렌더러가 항목을 삭제한다(빈 문자열을 주입하지 않는다).
+            # DB 접속 비밀의 이름 프리픽스. daily.service 는 읽지 않고
+            # adapters/collectors 가 사용한다. IAM 정책의 GetSecretValue 범위와 같은 값이어야 한다.
+            - name: DAILY_DB_SECRET_PREFIX
+              value: RENDER_DB_SECRET_PREFIX
+            - name: DAILY_DYNAMODB_METADATA
+              value: RENDER_DYNAMODB_METADATA
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
+            - name: state
+              mountPath: /state
+            - name: tmp
+              mountPath: /tmp
+            # DB TLS 신뢰 앵커(선택). 운영자가 만든 ConfigMap 을 그대로 읽기전용 마운트한다.
+            # DAILY_TLS_CA_CONFIGMAP 를 주지 않으면 이 마운트와 볼륨은 렌더링에서 제거된다
+            # (options.tls_ca_bundle 를 쓰는 대상이 있으면 그 경로가 여기에 있어야 한다).
+            - name: db-ca
+              mountPath: RENDER_TLS_CA_MOUNT_PATH
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              # 대상별 파라미터·오브젝트 목록을 메모리에서 전날 스냅샷과 비교한다.
+              # 오브젝트 수가 많은 DB 를 고려해 트리거보다 메모리 상한을 높게 둔다.
+              cpu: "1"
+              memory: 1Gi
+          # 준비성(readiness)만 둔다: 스케줄러 루프가 /state/heartbeat 를 갱신한다.
+          # 하루 1회 실행 서비스이므로 트리거(180초)보다 허용 경과시간을 길게 둔다.
+          readinessProbe:
+            exec:
+              command:
+                - python3
+                - -c
+                - |
+                  import os, sys, time
+                  p = os.environ.get("DAILY_STATE_DIR", "/state") + "/heartbeat"
+                  try:
+                      age = time.time() - float(open(p).read().strip())
+                  except (OSError, ValueError):
+                      sys.exit(1)
+                  sys.exit(0 if 0 <= age < 600 else 1)
+            initialDelaySeconds: 20
+            periodSeconds: 60
+            timeoutSeconds: 10
+            failureThreshold: 3
+          # livenessProbe 를 의도적으로 두지 않는다.
+          #   수집 중 재시작은 부분 스냅샷을 남기고, 느린 DB 응답을 장애로 오판해
+          #   Pod 를 죽이는 것이 더 위험하다. 프로세스 사망은 restartPolicy:Always 가,
+          #   정지 상태는 readiness 와 SNS 운영 경고가 드러낸다.
+      volumes:
+        - name: config
+          configMap:
+            name: ai-daily-config
+            optional: false
+            defaultMode: 0444
+        - name: state
+          persistentVolumeClaim:
+            claimName: ai-daily-state
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+        - name: db-ca
+          configMap:
+            name: RENDER_TLS_CA_CONFIGMAP
+            optional: false
+            defaultMode: 0444

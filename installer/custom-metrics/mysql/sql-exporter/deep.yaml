@@ -1,0 +1,454 @@
+# MySQL deep — sql_exporter collector (자동 생성: scripts/convert-mysql-collectors.py)
+# 원본(SSOT): custom-metrics/mysql/deep.yaml — 이 파일을 직접 수정하지 말 것
+collector_name: mysql_deep
+min_interval: 3600s
+queries:
+- query_name: mysql_deep_table_sizes
+  query: |
+    SELECT
+      TABLE_SCHEMA AS schema_name,
+      TABLE_NAME AS table_name,
+      TABLE_ROWS AS estimated_rows,
+      DATA_LENGTH AS data_bytes,
+      INDEX_LENGTH AS index_bytes,
+      DATA_FREE AS free_bytes,
+      (DATA_LENGTH + INDEX_LENGTH) AS total_bytes,
+      CASE WHEN (DATA_LENGTH + INDEX_LENGTH) > 0
+        THEN ROUND(DATA_FREE / (DATA_LENGTH + INDEX_LENGTH) * 100, 2)
+        ELSE 0 END AS fragmentation_pct
+    FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA NOT IN ('mysql', 'performance_schema', 'information_schema', 'sys')
+      AND TABLE_TYPE = 'BASE TABLE'
+    ORDER BY (DATA_LENGTH + INDEX_LENGTH) DESC
+    LIMIT 50
+- query_name: mysql_deep_table_bloat
+  query: |
+    SELECT
+      TABLE_SCHEMA AS schema_name,
+      TABLE_NAME AS table_name,
+      TABLE_ROWS AS estimated_rows,
+      DATA_LENGTH AS data_bytes,
+      DATA_FREE AS free_bytes,
+      CASE WHEN DATA_LENGTH > 0
+        THEN ROUND(DATA_FREE / DATA_LENGTH * 100, 2)
+        ELSE 0 END AS bloat_pct,
+      CASE WHEN DATA_FREE > 104857600 THEN 1 ELSE 0 END AS bloat_critical
+    FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA NOT IN ('mysql', 'performance_schema', 'information_schema', 'sys')
+      AND TABLE_TYPE = 'BASE TABLE'
+      AND DATA_FREE > 10485760
+    ORDER BY DATA_FREE DESC
+    LIMIT 30
+- query_name: mysql_deep_unused_indexes
+  query: |
+    SELECT
+      s.OBJECT_SCHEMA AS schema_name,
+      s.OBJECT_NAME AS table_name,
+      s.INDEX_NAME AS index_name,
+      s.COUNT_READ AS read_count,
+      s.COUNT_WRITE AS write_count,
+      ROUND(t.DATA_LENGTH / 1048576, 2) AS table_size_mb,
+      CASE WHEN s.COUNT_READ = 0 AND s.COUNT_WRITE > 0 THEN 1 ELSE 0 END AS write_only
+    FROM performance_schema.table_io_waits_summary_by_index_usage s
+    JOIN information_schema.TABLES t
+      ON s.OBJECT_SCHEMA = t.TABLE_SCHEMA AND s.OBJECT_NAME = t.TABLE_NAME
+    WHERE s.INDEX_NAME IS NOT NULL
+      AND s.INDEX_NAME != 'PRIMARY'
+      AND s.OBJECT_SCHEMA NOT IN ('mysql', 'performance_schema', 'information_schema', 'sys')
+      AND s.COUNT_READ = 0
+    ORDER BY t.DATA_LENGTH DESC
+    LIMIT 30
+- query_name: mysql_deep_innodb_ahi_stats
+  query: |
+    SELECT
+      MAX(CASE WHEN NAME = 'adaptive_hash_searches' THEN `COUNT` END) AS searches,
+      MAX(CASE WHEN NAME = 'adaptive_hash_searches_btree' THEN `COUNT` END) AS searches_btree,
+      MAX(CASE WHEN NAME = 'adaptive_hash_pages_added' THEN `COUNT` END) AS pages_added,
+      MAX(CASE WHEN NAME = 'adaptive_hash_pages_removed' THEN `COUNT` END) AS pages_removed
+    FROM information_schema.innodb_metrics
+    WHERE NAME IN (
+      'adaptive_hash_searches', 'adaptive_hash_searches_btree',
+      'adaptive_hash_pages_added', 'adaptive_hash_pages_removed'
+    )
+- query_name: mysql_deep_query_plan_stats
+  query: |
+    SELECT
+      DIGEST AS sql_digest,
+      SCHEMA_NAME AS schema_name,
+      COUNT_STAR AS exec_count,
+      SUM_TIMER_WAIT / 1000000000000 AS total_time_seconds,
+      SUM_ROWS_EXAMINED AS rows_examined,
+      SUM_ROWS_SENT AS rows_sent,
+      SUM_SORT_MERGE_PASSES AS sort_merge_passes,
+      SUM_SORT_ROWS AS sort_rows,
+      SUM_NO_INDEX_USED AS no_index_used,
+      SUM_NO_GOOD_INDEX_USED AS no_good_index_used,
+      SUM_SELECT_FULL_JOIN AS full_joins,
+      SUM_SELECT_FULL_RANGE_JOIN AS full_range_joins,
+      SUM_SELECT_RANGE AS select_range,
+      SUM_SELECT_RANGE_CHECK AS select_range_check,
+      SUM_SELECT_SCAN AS select_scan
+    FROM performance_schema.events_statements_summary_by_digest
+    WHERE SCHEMA_NAME IS NOT NULL
+      AND DIGEST IS NOT NULL
+      AND SUM_NO_INDEX_USED > 0
+    ORDER BY SUM_TIMER_WAIT DESC
+    LIMIT 10
+- query_name: mysql_deep_schema_sizes
+  query: |
+    SELECT
+      TABLE_SCHEMA AS schema_name,
+      COUNT(*) AS table_count,
+      SUM(TABLE_ROWS) AS total_rows,
+      SUM(DATA_LENGTH) AS data_bytes,
+      SUM(INDEX_LENGTH) AS index_bytes,
+      SUM(DATA_FREE) AS free_bytes,
+      SUM(DATA_LENGTH + INDEX_LENGTH) AS total_bytes
+    FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA NOT IN ('mysql', 'performance_schema', 'information_schema', 'sys')
+      AND TABLE_TYPE = 'BASE TABLE'
+    GROUP BY TABLE_SCHEMA
+    ORDER BY total_bytes DESC
+metrics:
+- metric_name: mysql_deep_table_sizes_estimated_rows
+  type: gauge
+  help: Estimated row count / 추정 행 수
+  key_labels: &id001
+  - schema_name
+  - table_name
+  values:
+  - estimated_rows
+  query_ref: mysql_deep_table_sizes
+- metric_name: mysql_deep_table_sizes_data_bytes
+  type: gauge
+  help: Data size (bytes) / 데이터 크기(바이트)
+  key_labels: *id001
+  values:
+  - data_bytes
+  query_ref: mysql_deep_table_sizes
+- metric_name: mysql_deep_table_sizes_index_bytes
+  type: gauge
+  help: Index size (bytes) / 인덱스 크기(바이트)
+  key_labels: *id001
+  values:
+  - index_bytes
+  query_ref: mysql_deep_table_sizes
+- metric_name: mysql_deep_table_sizes_free_bytes
+  type: gauge
+  help: Free (fragmented) space (bytes) / 사용 가능한(단편화된) 공간(바이트)
+  key_labels: *id001
+  values:
+  - free_bytes
+  query_ref: mysql_deep_table_sizes
+- metric_name: mysql_deep_table_sizes_total_bytes
+  type: gauge
+  help: Total table size (bytes) / 총 테이블 크기(바이트)
+  key_labels: *id001
+  values:
+  - total_bytes
+  query_ref: mysql_deep_table_sizes
+- metric_name: mysql_deep_table_sizes_fragmentation_pct
+  type: gauge
+  help: Fragmentation percentage / 단편화 비율(%)
+  key_labels: *id001
+  values:
+  - fragmentation_pct
+  query_ref: mysql_deep_table_sizes
+- metric_name: mysql_deep_table_bloat_estimated_rows
+  type: gauge
+  help: Estimated row count / 추정 행 수
+  key_labels: &id002
+  - schema_name
+  - table_name
+  values:
+  - estimated_rows
+  query_ref: mysql_deep_table_bloat
+- metric_name: mysql_deep_table_bloat_data_bytes
+  type: gauge
+  help: Data size (bytes) / 데이터 크기(바이트)
+  key_labels: *id002
+  values:
+  - data_bytes
+  query_ref: mysql_deep_table_bloat
+- metric_name: mysql_deep_table_bloat_free_bytes
+  type: gauge
+  help: Free (wasted) space (bytes) / 낭비 공간(바이트)
+  key_labels: *id002
+  values:
+  - free_bytes
+  query_ref: mysql_deep_table_bloat
+- metric_name: mysql_deep_table_bloat_bloat_pct
+  type: gauge
+  help: Bloat percentage / 팽창 비율(%)
+  key_labels: *id002
+  values:
+  - bloat_pct
+  query_ref: mysql_deep_table_bloat
+- metric_name: mysql_deep_table_bloat_bloat_critical
+  type: gauge
+  help: 1 if free space > 100MB / 100MB 이상이면 1
+  key_labels: *id002
+  values:
+  - bloat_critical
+  query_ref: mysql_deep_table_bloat
+- metric_name: mysql_deep_unused_indexes_read_count
+  type: gauge
+  help: Read operations on this index (should be 0) / 인덱스 읽기 연산 수
+  key_labels: &id003
+  - schema_name
+  - table_name
+  - index_name
+  values:
+  - read_count
+  query_ref: mysql_deep_unused_indexes
+- metric_name: mysql_deep_unused_indexes_write_count
+  type: counter
+  help: Write operations on this index / 인덱스 쓰기 연산 수
+  key_labels: *id003
+  values:
+  - write_count
+  query_ref: mysql_deep_unused_indexes
+- metric_name: mysql_deep_unused_indexes_table_size_mb
+  type: gauge
+  help: Parent table size (MB) / 상위 테이블 크기(MB)
+  key_labels: *id003
+  values:
+  - table_size_mb
+  query_ref: mysql_deep_unused_indexes
+- metric_name: mysql_deep_unused_indexes_write_only
+  type: gauge
+  help: 1 if index has writes but no reads / 쓰기만 있고 읽기 없으면 1
+  key_labels: *id003
+  values:
+  - write_only
+  query_ref: mysql_deep_unused_indexes
+- metric_name: mysql_deep_redundant_indexes_is_redundant
+  type: gauge
+  help: Always 1 — for counting / 항상 1 — 카운팅용
+  key_labels:
+  - schema_name
+  - table_name
+  - redundant_index
+  - redundant_columns
+  - dominant_index
+  - dominant_columns
+  values:
+  - is_redundant
+  query: |
+    -- [SQL-A-6] 중복 인덱스 후보 탐지 (보수적). 이 지표만으로 DROP 을 확정하지 말 것 — 쿼리 사용 패턴·
+    --   제약조건·FK 를 함께 검토해야 한다. 아래로 '명백한 오탐'과 '위험한 제약조건 삭제 유도'를 제거한다.
+    --   (1) 비교 키에 컬럼 순서 + SUB_PART(접두 인덱스 길이) + COLLATION(정렬방향) 을 포함해 서로 다른 인덱스를
+    --       같다고 오판하지 않는다.  (2) LIKE 와일드카드(_,%) 오매칭을 피하려고 접두 판정은 문자열 함수로 한다.
+    --   (3) NON_UNIQUE=1 인 보조 인덱스만 대상 — PRIMARY/UNIQUE 는 제외(제약조건 삭제 유도 금지).
+    --   (4) 완전 동일 쌍은 이름 순서로 한쪽만(중복 제거), 접두 포함 관계는 '짧은 쪽이 긴 쪽에 포함'일 때만 redundant.
+    SELECT
+      a.TABLE_SCHEMA AS schema_name,
+      a.TABLE_NAME AS table_name,
+      a.INDEX_NAME AS redundant_index,
+      a.COLS AS redundant_columns,
+      b.INDEX_NAME AS dominant_index,
+      b.COLS AS dominant_columns,
+      1 AS is_redundant
+    FROM (
+      SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME,
+        GROUP_CONCAT(CONCAT(COLUMN_NAME, '(', IFNULL(SUB_PART, 0), ',', IFNULL(COLLATION, 'A'), ')')
+                     ORDER BY SEQ_IN_INDEX SEPARATOR '|') AS COLS
+      FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA NOT IN ('mysql', 'performance_schema', 'information_schema', 'sys')
+        AND NON_UNIQUE = 1
+        AND INDEX_TYPE = 'BTREE'
+      GROUP BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME
+    ) a
+    JOIN (
+      SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME,
+        GROUP_CONCAT(CONCAT(COLUMN_NAME, '(', IFNULL(SUB_PART, 0), ',', IFNULL(COLLATION, 'A'), ')')
+                     ORDER BY SEQ_IN_INDEX SEPARATOR '|') AS COLS
+      FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA NOT IN ('mysql', 'performance_schema', 'information_schema', 'sys')
+        AND NON_UNIQUE = 1
+        AND INDEX_TYPE = 'BTREE'
+      GROUP BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME
+    ) b ON a.TABLE_SCHEMA = b.TABLE_SCHEMA
+      AND a.TABLE_NAME = b.TABLE_NAME
+      AND a.INDEX_NAME <> b.INDEX_NAME
+      AND (
+        -- 완전 동일(두 인덱스 컬럼열 완전 일치): 이름 순서로 한쪽만 redundant 로 보고(대칭 중복 제거)
+        (a.COLS = b.COLS AND a.INDEX_NAME < b.INDEX_NAME)
+        -- 접두 포함(a 가 b 의 선두 부분집합): 길이 경계로 정확 판정(LIKE 와일드카드 미사용).
+        --   a.COLS 가 b.COLS 의 '|' 경계 prefix 이면 a 는 b 로 커버되어 redundant.
+        OR (a.COLS <> b.COLS
+            AND LEFT(b.COLS, CHAR_LENGTH(a.COLS) + 1) = CONCAT(a.COLS, '|'))
+      )
+    LIMIT 30
+- metric_name: mysql_deep_innodb_ahi_stats_searches
+  type: counter
+  help: Successful AHI searches / AHI 성공 검색 횟수
+  values:
+  - searches
+  query_ref: mysql_deep_innodb_ahi_stats
+- metric_name: mysql_deep_innodb_ahi_stats_searches_btree
+  type: counter
+  help: B-tree fallback searches (AHI miss) / B-tree 폴백 검색 횟수 (AHI 미적중)
+  values:
+  - searches_btree
+  query_ref: mysql_deep_innodb_ahi_stats
+- metric_name: mysql_deep_innodb_ahi_stats_pages_added
+  type: counter
+  help: Pages added to AHI / AHI에 추가된 페이지 수
+  values:
+  - pages_added
+  query_ref: mysql_deep_innodb_ahi_stats
+- metric_name: mysql_deep_innodb_ahi_stats_pages_removed
+  type: counter
+  help: Pages removed from AHI / AHI에서 제거된 페이지 수
+  values:
+  - pages_removed
+  query_ref: mysql_deep_innodb_ahi_stats
+- metric_name: mysql_deep_innodb_memory_buffer_pool_size
+  type: gauge
+  help: Buffer pool size (bytes) / 버퍼풀 크기(바이트)
+  values:
+  - buffer_pool_size
+  query: |
+    SELECT
+      MAX(CASE WHEN NAME = 'buffer_pool_size' THEN `COUNT` END) AS buffer_pool_size
+    FROM information_schema.innodb_metrics
+    WHERE NAME IN (
+      'buffer_pool_size'
+    )
+- metric_name: mysql_deep_query_plan_stats_exec_count
+  type: counter
+  help: Execution count / 실행 횟수
+  key_labels: &id004
+  - sql_digest
+  - schema_name
+  values:
+  - exec_count
+  query_ref: mysql_deep_query_plan_stats
+- metric_name: mysql_deep_query_plan_stats_total_time_seconds
+  type: counter
+  help: Total time (seconds) / 총 소요 시간(초)
+  key_labels: *id004
+  values:
+  - total_time_seconds
+  query_ref: mysql_deep_query_plan_stats
+- metric_name: mysql_deep_query_plan_stats_rows_examined
+  type: counter
+  help: Total rows examined / 총 스캔 행 수
+  key_labels: *id004
+  values:
+  - rows_examined
+  query_ref: mysql_deep_query_plan_stats
+- metric_name: mysql_deep_query_plan_stats_rows_sent
+  type: counter
+  help: Total rows sent / 총 반환 행 수
+  key_labels: *id004
+  values:
+  - rows_sent
+  query_ref: mysql_deep_query_plan_stats
+- metric_name: mysql_deep_query_plan_stats_sort_merge_passes
+  type: counter
+  help: Sort merge passes / 정렬 병합 패스 수
+  key_labels: *id004
+  values:
+  - sort_merge_passes
+  query_ref: mysql_deep_query_plan_stats
+- metric_name: mysql_deep_query_plan_stats_sort_rows
+  type: counter
+  help: Sorted rows / 정렬된 행 수
+  key_labels: *id004
+  values:
+  - sort_rows
+  query_ref: mysql_deep_query_plan_stats
+- metric_name: mysql_deep_query_plan_stats_no_index_used
+  type: counter
+  help: Executions without index / 인덱스 미사용 실행 수
+  key_labels: *id004
+  values:
+  - no_index_used
+  query_ref: mysql_deep_query_plan_stats
+- metric_name: mysql_deep_query_plan_stats_no_good_index_used
+  type: counter
+  help: Executions without good index / 적합한 인덱스 없는 실행 수
+  key_labels: *id004
+  values:
+  - no_good_index_used
+  query_ref: mysql_deep_query_plan_stats
+- metric_name: mysql_deep_query_plan_stats_full_joins
+  type: counter
+  help: Full join count / 풀 조인 횟수
+  key_labels: *id004
+  values:
+  - full_joins
+  query_ref: mysql_deep_query_plan_stats
+- metric_name: mysql_deep_query_plan_stats_full_range_joins
+  type: counter
+  help: Full range join count / 풀 범위 조인 횟수
+  key_labels: *id004
+  values:
+  - full_range_joins
+  query_ref: mysql_deep_query_plan_stats
+- metric_name: mysql_deep_query_plan_stats_select_range
+  type: counter
+  help: Range select count / 범위 선택 횟수
+  key_labels: *id004
+  values:
+  - select_range
+  query_ref: mysql_deep_query_plan_stats
+- metric_name: mysql_deep_query_plan_stats_select_range_check
+  type: counter
+  help: Range check count / 범위 확인 횟수
+  key_labels: *id004
+  values:
+  - select_range_check
+  query_ref: mysql_deep_query_plan_stats
+- metric_name: mysql_deep_query_plan_stats_select_scan
+  type: counter
+  help: Full scan count / 풀 스캔 횟수
+  key_labels: *id004
+  values:
+  - select_scan
+  query_ref: mysql_deep_query_plan_stats
+- metric_name: mysql_deep_schema_sizes_table_count
+  type: gauge
+  help: Number of tables / 테이블 수
+  key_labels: &id005
+  - schema_name
+  values:
+  - table_count
+  query_ref: mysql_deep_schema_sizes
+- metric_name: mysql_deep_schema_sizes_total_rows
+  type: gauge
+  help: Estimated total rows / 추정 총 행 수
+  key_labels: *id005
+  values:
+  - total_rows
+  query_ref: mysql_deep_schema_sizes
+- metric_name: mysql_deep_schema_sizes_data_bytes
+  type: gauge
+  help: Total data size (bytes) / 총 데이터 크기(바이트)
+  key_labels: *id005
+  values:
+  - data_bytes
+  query_ref: mysql_deep_schema_sizes
+- metric_name: mysql_deep_schema_sizes_index_bytes
+  type: gauge
+  help: Total index size (bytes) / 총 인덱스 크기(바이트)
+  key_labels: *id005
+  values:
+  - index_bytes
+  query_ref: mysql_deep_schema_sizes
+- metric_name: mysql_deep_schema_sizes_free_bytes
+  type: gauge
+  help: Total free space (bytes) / 총 사용 가능 공간(바이트)
+  key_labels: *id005
+  values:
+  - free_bytes
+  query_ref: mysql_deep_schema_sizes
+- metric_name: mysql_deep_schema_sizes_total_bytes
+  type: gauge
+  help: Total schema size (bytes) / 총 스키마 크기(바이트)
+  key_labels: *id005
+  values:
+  - total_bytes
+  query_ref: mysql_deep_schema_sizes

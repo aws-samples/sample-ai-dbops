@@ -1,0 +1,54 @@
+{
+  "ServiceSummaries": [
+    {
+      "KeyAttributes": {"Type": "Service", "Name": "order-api", "Environment": "eks:shop-cluster/shop"},
+      "AttributeMaps": [{"InstrumentationType": "INSTRUMENTED", "K8s.Namespace": "shop", "K8s.Workload": "order-api"}],
+      "MetricReferences": [
+        {"Namespace": "ApplicationSignals", "MetricType": "LATENCY", "MetricName": "Latency",
+         "Dimensions": [{"Name": "Environment", "Value": "eks:shop-cluster/shop"}, {"Name": "Service", "Value": "order-api"}]},
+        {"Namespace": "ApplicationSignals", "MetricType": "FAULT", "MetricName": "Fault",
+         "Dimensions": [{"Name": "Environment", "Value": "eks:shop-cluster/shop"}, {"Name": "Service", "Value": "order-api"}]}
+      ],
+      "ServiceGroups": [{"GroupName": "Environment", "GroupValue": "eks:shop-cluster/shop", "GroupSource": "DEFAULT",
+                         "GroupIdentifier": "Environment=eks:shop-cluster/shop"}]
+    },
+    {
+      "KeyAttributes": {"Type": "Service", "Name": "inventory-service", "Environment": "eks:shop-cluster/shop"},
+      "AttributeMaps": [{"InstrumentationType": "INSTRUMENTED"}],
+      "MetricReferences": [
+        {"Namespace": "ApplicationSignals", "MetricType": "LATENCY", "MetricName": "Latency",
+         "Dimensions": [{"Name": "Environment", "Value": "eks:shop-cluster/shop"}, {"Name": "Service", "Value": "inventory-service"}]}
+      ],
+      "ServiceGroups": [{"GroupName": "Environment", "GroupValue": "eks:shop-cluster/shop", "GroupSource": "DEFAULT",
+                         "GroupIdentifier": "Environment=eks:shop-cluster/shop"}]
+    },
+    {
+      "KeyAttributes": {"Type": "Service", "Name": "payment-service", "Environment": "eks:shop-cluster/shop"},
+      "AttributeMaps": [{"InstrumentationType": "INSTRUMENTED"}],
+      "MetricReferences": [],
+      "ServiceGroups": [{"GroupName": "Environment", "GroupValue": "eks:shop-cluster/shop", "GroupSource": "DEFAULT",
+                         "GroupIdentifier": "Environment=eks:shop-cluster/shop"}]
+    },
+    {
+      "KeyAttributes": {"Type": "Service", "Name": "billing-api", "Environment": "eks:other-cluster/default"},
+      "AttributeMaps": [{"InstrumentationType": "INSTRUMENTED"}],
+      "MetricReferences": [
+        {"Namespace": "ApplicationSignals", "MetricType": "LATENCY", "MetricName": "Latency",
+         "Dimensions": [{"Name": "Environment", "Value": "eks:other-cluster/default"}, {"Name": "Service", "Value": "billing-api"}]}
+      ],
+      "ServiceGroups": [{"GroupName": "Environment", "GroupValue": "eks:other-cluster/default", "GroupSource": "DEFAULT",
+                         "GroupIdentifier": "Environment=eks:other-cluster/default"}]
+    },
+    {
+      "KeyAttributes": {"Type": "Service", "Name": "nightly-report", "Environment": "lambda:default"},
+      "AttributeMaps": [{"InstrumentationType": "AWS_NATIVE"}],
+      "MetricReferences": [
+        {"Namespace": "AWS/Lambda", "MetricType": "LATENCY", "MetricName": "Duration",
+         "Dimensions": [{"Name": "FunctionName", "Value": "nightly-report"}]}
+      ]
+    },
+    {
+      "KeyAttributes": {"Type": "RemoteService", "Name": "cards.example.com", "Environment": "eks:shop-cluster/shop"}
+    }
+  ]
+}

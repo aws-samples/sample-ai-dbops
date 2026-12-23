@@ -1,0 +1,239 @@
+# =============================================================================
+# PostgreSQL Exporter Template (Auto-Discovery용)
+# PostgreSQL 익스포터 템플릿 - 자동 탐색에 의해 배포됨
+# -----------------------------------------------------------------------------
+# Aurora PostgreSQL / RDS PostgreSQL 인스턴스 모니터링용 Exporter 템플릿
+# discovery.sh의 envsubst에 의해 플레이스홀더가 치환됩니다.
+#
+# 치환 변수:
+#   ${EXPORTER_NAME}   - 익스포터 이름 (exporter-{identifier})
+#   ${NAMESPACE}       - K8s 네임스페이스
+#   ${REPLICAS}        - 레플리카 수
+#   ${DB_ENDPOINT}     - DB 엔드포인트
+#   ${DB_PORT}         - DB 포트
+#   ${DB_IDENTIFIER}   - DB 식별자 (원본)
+#   ${DB_ENGINE}       - DB 엔진 유형
+#   ${ACCOUNT_ID}      - AWS 계정 ID
+#   ${REGION}          - AWS 리전
+#   ${PG_QUERIES_CM}   - 등급별 커스텀 쿼리 ConfigMap 이름
+#   ${PG_WAL_RECEIVER_FLAG}
+#                      - stat_wal_receiver 내장 컬렉터 명시 플래그.
+#                        discovery.sh 가 PG_ENABLE_WAL_RECEIVER(true/false, 기본 false)를 검증해
+#                        "--collector.stat_wal_receiver" 또는 "--no-collector.stat_wal_receiver"
+#                        중 하나로만 치환한다(빈 값/임의 문자열 불가).
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ${EXPORTER_NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    app: ${EXPORTER_NAME}
+    component: database-exporter
+    exporter-type: postgresql
+    # Auto-Discovery 관리 라벨
+    managed-by: auto-discovery
+    monitoring-grade: ${MONITORING_GRADE}
+    db-engine: ${DB_ENGINE}
+    db-instance: ${DB_IDENTIFIER}
+    account-id: "${ACCOUNT_ID}"
+    region: ${REGION}
+  annotations:
+    discovery.db-monitoring/deployed-at: "auto"
+    discovery.db-monitoring/source-engine: "${DB_ENGINE}"
+    discovery.db-monitoring/template-revision: "${DISCOVERY_TEMPLATE_REVISION}"
+spec:
+  replicas: ${REPLICAS}
+  selector:
+    matchLabels:
+      app: ${EXPORTER_NAME}
+      managed-by: auto-discovery
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: ${EXPORTER_NAME}
+        component: database-exporter
+        exporter-type: postgresql
+        managed-by: auto-discovery
+        db-engine: ${DB_ENGINE}
+        db-instance: ${DB_IDENTIFIER}
+        account-id: "${ACCOUNT_ID}"
+        region: ${REGION}
+      # EXPORTER-HA-1: prometheus.io/* Pod 어노테이션 제거.
+      #   prometheus 차트 기본 job(kubernetes-pods)이 이 어노테이션만 보고 같은 Pod 를 또
+      #   수집하면 job=kubernetes-pods / db_instance 없음 인 중복 시계열이 생겨 차트·AI 집계가
+      #   어긋난다. 수집은 deploy.sh update_prometheus_scrape_config 의 엔진 job 이 Service
+      #   라벨(managed-by/exporter-type/db-instance) 기준으로만 담당한다.
+    spec:
+      # EXPORTER-HA-1: 같은 DB 를 보는 같은 Exporter(=${EXPORTER_NAME}) 의 replica 끼리만
+      #   같은 노드를 금지한다(hard). app 라벨이 DB 별로 유일하므로 다른 DB 의 같은 엔진
+      #   Exporter 와는 노드를 공유할 수 있다. soft 로는 리소스 압박 시 두 replica 가 한
+      #   노드에 몰려 노드 1대 장애로 해당 DB 수집이 동시에 끊길 수 있다.
+      #   전제: 워커 노드 >= 2 (단일 노드면 2번째 replica Pending — fail-visible).
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchExpressions:
+                  - key: app
+                    operator: In
+                    values:
+                      - ${EXPORTER_NAME}
+              topologyKey: kubernetes.io/hostname
+      # 보안 컨텍스트 - 최소 권한 원칙
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        fsGroup: 65534
+      containers:
+        - name: postgres-exporter
+          image: prometheuscommunity/postgres-exporter:v0.16.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: metrics
+              containerPort: 9187
+              protocol: TCP
+          env:
+            # PostgreSQL 접속 URI - Secret에서 주입
+            - name: DATA_SOURCE_URI
+              valueFrom:
+                secretKeyRef:
+                  name: ${EXPORTER_NAME}-secret
+                  key: DATA_SOURCE_URI
+            # PostgreSQL 사용자명 - Secret에서 주입
+            - name: DATA_SOURCE_USER
+              valueFrom:
+                secretKeyRef:
+                  name: ${EXPORTER_NAME}-secret
+                  key: DATA_SOURCE_USER
+            # PostgreSQL 비밀번호 - Secret에서 주입
+            - name: DATA_SOURCE_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: ${EXPORTER_NAME}-secret
+                  key: DATA_SOURCE_PASS
+            # 대상 DB 엔드포인트 (참조용)
+            - name: DB_ENDPOINT
+              value: "${DB_ENDPOINT}"
+            - name: DB_PORT
+              value: "${DB_PORT}"
+            # 데이터베이스 자동 검색 활성화
+            - name: PG_EXPORTER_AUTO_DISCOVER_DATABASES
+              value: "true"
+            # rdsadmin/template DB 제외 (Aurora/RDS 불필요 메트릭·권한오류 방지)
+            - name: PG_EXPORTER_EXCLUDE_DATABASES
+              value: "rdsadmin,template0,template1"
+          # R3/GRADE-SPLIT: 등급별 중앙본 커스텀 쿼리 로드
+          args:
+            - "--extend.query-path=/etc/postgres-exporter/queries.yaml"
+            - "--no-collector.stat_bgwriter"
+            - "--no-collector.wal"
+            - "--no-collector.replication"
+            # 내장 테이블 통계는 접속 주소의 데이터베이스(postgres) 하나에서만 나온다. 같은 지표를 모든 데이터베이스에서
+            # 내는 쿼리(중앙본 queries.yaml 의 pg_stat_user_tables)가 대신한다. deploy.sh 의 수집기와 같은 옵션이다.
+            - "--no-collector.stat_user_tables"
+            # PG-WALRCV-1: postgres_exporter v0.16 의 stat_wal_receiver 는 defaultDisabled 이므로
+            #   플래그 없이는 수집되지 않는다(E+ 경로, 커스텀 쿼리 중복 구현 금지).
+            #   기본 OFF — streaming standby 에서만 행이 생기고 Aurora PostgreSQL Reader 는
+            #   공유 스토리지 기반이라 pg_stat_wal_receiver 가 비어 있다.
+            #   ⚠️ v0.16 컬렉터는 slot_name 이 NULL 인 행을 버린다 → primary_slot_name 미설정
+            #      standby 는 ON 으로 둬도 지표가 나오지 않는다.
+            - "${PG_WAL_RECEIVER_FLAG}"
+          volumeMounts:
+            - name: custom-queries
+              mountPath: /etc/postgres-exporter
+              readOnly: true
+          # 리소스 요청/제한
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          # Liveness Probe
+          livenessProbe:
+            httpGet:
+              path: /
+              port: metrics
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          # Readiness Probe
+          readinessProbe:
+            httpGet:
+              path: /
+              port: metrics
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+      volumes:
+        - name: custom-queries
+          configMap:
+            name: ${PG_QUERIES_CM}
+            optional: true
+      terminationGracePeriodSeconds: 30
+      dnsPolicy: ClusterFirst
+      restartPolicy: Always
+---
+# =============================================================================
+# PostgreSQL Exporter Service
+# Prometheus 스크래핑용 Service
+# =============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: ${EXPORTER_NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    app: ${EXPORTER_NAME}
+    component: database-exporter
+    exporter-type: postgresql
+    managed-by: auto-discovery
+    db-engine: ${DB_ENGINE}
+    db-instance: ${DB_IDENTIFIER}
+    account-id: "${ACCOUNT_ID}"
+    region: ${REGION}
+  # EXPORTER-HA-1: prometheus.io/* Service 어노테이션 제거.
+  #   차트 기본 job(kubernetes-service-endpoints)이 같은 endpoint 를 중복 수집한다.
+spec:
+  type: ClusterIP
+  selector:
+    app: ${EXPORTER_NAME}
+    managed-by: auto-discovery
+  ports:
+    - name: metrics
+      port: 9187
+      targetPort: metrics
+      protocol: TCP
+---
+# =============================================================================
+# EXPORTER-HA-1: PodDisruptionBudget (minAvailable=1)
+# =============================================================================
+#   롤링 업데이트/노드 드레인 중에도 최소 1개 Exporter 가 살아 있어야 해당 DB 의 시계열이
+#   끊기지 않는다(차트 공백·AI 판정 공백 방지). replicas=1 로 내린 경우에는 PDB 가
+#   드레인을 막을 수 있으므로 maxUnavailable 대신 minAvailable=1 + replicas>=2 전제를 쓴다.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: ${EXPORTER_NAME}-pdb
+  namespace: ${NAMESPACE}
+  labels:
+    app: ${EXPORTER_NAME}
+    component: database-exporter
+    exporter-type: postgresql
+    managed-by: auto-discovery
+    db-instance: ${DB_IDENTIFIER}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: ${EXPORTER_NAME}
+      managed-by: auto-discovery

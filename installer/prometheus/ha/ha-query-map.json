@@ -1,0 +1,2269 @@
+{
+  "schema_version": 1,
+  "spec_version": 1,
+  "contract": {
+    "aggregator": "max",
+    "gauge_series": "dbha:<RAW_METRIC>:max",
+    "counter_rate_series": "dbha:<RAW_METRIC>:rate5m",
+    "counter_snapshot_series": "dbha:<RAW_METRIC>:max",
+    "observed_at_series": "dbha:<RAW_METRIC>:observed_at",
+    "observed_at_unit": "unix_seconds",
+    "observed_at_semantics": "min original raw sample timestamp over live sources, not rule eval time",
+    "rate_window": "5m",
+    "freshness_seconds": 90,
+    "stripped_labels": [
+      "pod",
+      "node",
+      "container",
+      "endpoint",
+      "pod_template_hash"
+    ],
+    "health_join_labels": [
+      "account_id",
+      "region",
+      "namespace",
+      "job",
+      "instance",
+      "pod"
+    ],
+    "consumer_carry_labels": [
+      "account_id",
+      "region",
+      "namespace",
+      "job",
+      "instance",
+      "db_instance",
+      "db_engine"
+    ],
+    "preserved_metric_dimensions": "all (datname/relname/schemaname/state/mode/wait_type/database/db/... survive; sum AFTER dedup)",
+    "all_sources_dead": "empty vector => NO_DATA (never 0, never stale-held)",
+    "live_selector": "up{db_instance!=\"\"}",
+    "cloudwatch_note": "aws_* / rds:* / elasticache:* / dynamodb:* series are NOT gated on DB exporter health and keep their own names",
+    "health_series": [
+      "dbha:exporter_live",
+      "db:exporter_live_replicas",
+      "db:exporter_up_count",
+      "db:exporter_available",
+      "db:exporter_scrape_duration"
+    ]
+  },
+  "metrics": {
+    "mssql_batch_requests": {
+      "engine": "sqlserver",
+      "kind": "gauge",
+      "max": "dbha:mssql_batch_requests:max",
+      "observed_at": "dbha:mssql_batch_requests:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false
+    },
+    "mssql_connections": {
+      "engine": "sqlserver",
+      "kind": "gauge",
+      "max": "dbha:mssql_connections:max",
+      "observed_at": "dbha:mssql_connections:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false
+    },
+    "mssql_database_filesize": {
+      "engine": "sqlserver",
+      "kind": "gauge",
+      "max": "dbha:mssql_database_filesize:max",
+      "observed_at": "dbha:mssql_database_filesize:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false
+    },
+    "mssql_deadlocks": {
+      "engine": "sqlserver",
+      "kind": "gauge",
+      "max": "dbha:mssql_deadlocks:max",
+      "observed_at": "dbha:mssql_deadlocks:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false
+    },
+    "mssql_page_life_expectancy": {
+      "engine": "sqlserver",
+      "kind": "gauge",
+      "max": "dbha:mssql_page_life_expectancy:max",
+      "observed_at": "dbha:mssql_page_life_expectancy:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false
+    },
+    "mssql_up": {
+      "engine": "sqlserver",
+      "kind": "gauge",
+      "max": "dbha:mssql_up:max",
+      "observed_at": "dbha:mssql_up:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false
+    },
+    "mysql_global_status_aborted_clients": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_aborted_clients:max",
+      "observed_at": "dbha:mysql_global_status_aborted_clients:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_aborted_clients:rate5m"
+    },
+    "mysql_global_status_bytes_received": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_bytes_received:max",
+      "observed_at": "dbha:mysql_global_status_bytes_received:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_bytes_received:rate5m"
+    },
+    "mysql_global_status_bytes_sent": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_bytes_sent:max",
+      "observed_at": "dbha:mysql_global_status_bytes_sent:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_bytes_sent:rate5m"
+    },
+    "mysql_global_status_connection_errors_total": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_connection_errors_total:max",
+      "observed_at": "dbha:mysql_global_status_connection_errors_total:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_connection_errors_total:rate5m"
+    },
+    "mysql_global_status_created_tmp_disk_tables": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_created_tmp_disk_tables:max",
+      "observed_at": "dbha:mysql_global_status_created_tmp_disk_tables:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_created_tmp_disk_tables:rate5m"
+    },
+    "mysql_global_status_innodb_buffer_pool_bytes_data": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_global_status_innodb_buffer_pool_bytes_data:max",
+      "observed_at": "dbha:mysql_global_status_innodb_buffer_pool_bytes_data:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_global_status_innodb_buffer_pool_pages_data": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_global_status_innodb_buffer_pool_pages_data:max",
+      "observed_at": "dbha:mysql_global_status_innodb_buffer_pool_pages_data:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_global_status_innodb_buffer_pool_pages_dirty": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_global_status_innodb_buffer_pool_pages_dirty:max",
+      "observed_at": "dbha:mysql_global_status_innodb_buffer_pool_pages_dirty:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_global_status_innodb_buffer_pool_pages_free": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_global_status_innodb_buffer_pool_pages_free:max",
+      "observed_at": "dbha:mysql_global_status_innodb_buffer_pool_pages_free:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_global_status_innodb_buffer_pool_pages_total": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_global_status_innodb_buffer_pool_pages_total:max",
+      "observed_at": "dbha:mysql_global_status_innodb_buffer_pool_pages_total:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_global_status_innodb_buffer_pool_read_requests": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_innodb_buffer_pool_read_requests:max",
+      "observed_at": "dbha:mysql_global_status_innodb_buffer_pool_read_requests:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_innodb_buffer_pool_read_requests:rate5m"
+    },
+    "mysql_global_status_innodb_buffer_pool_reads": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_innodb_buffer_pool_reads:max",
+      "observed_at": "dbha:mysql_global_status_innodb_buffer_pool_reads:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_innodb_buffer_pool_reads:rate5m"
+    },
+    "mysql_global_status_innodb_data_reads": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_innodb_data_reads:max",
+      "observed_at": "dbha:mysql_global_status_innodb_data_reads:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_innodb_data_reads:rate5m"
+    },
+    "mysql_global_status_innodb_data_writes": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_innodb_data_writes:max",
+      "observed_at": "dbha:mysql_global_status_innodb_data_writes:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_innodb_data_writes:rate5m"
+    },
+    "mysql_global_status_innodb_deadlocks": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_innodb_deadlocks:max",
+      "observed_at": "dbha:mysql_global_status_innodb_deadlocks:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_innodb_deadlocks:rate5m"
+    },
+    "mysql_global_status_innodb_log_writes": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_innodb_log_writes:max",
+      "observed_at": "dbha:mysql_global_status_innodb_log_writes:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_innodb_log_writes:rate5m"
+    },
+    "mysql_global_status_innodb_row_lock_current_waits": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_global_status_innodb_row_lock_current_waits:max",
+      "observed_at": "dbha:mysql_global_status_innodb_row_lock_current_waits:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_global_status_innodb_row_lock_time": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_innodb_row_lock_time:max",
+      "observed_at": "dbha:mysql_global_status_innodb_row_lock_time:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_innodb_row_lock_time:rate5m"
+    },
+    "mysql_global_status_innodb_row_lock_time_avg": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_global_status_innodb_row_lock_time_avg:max",
+      "observed_at": "dbha:mysql_global_status_innodb_row_lock_time_avg:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_global_status_innodb_row_lock_waits": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_innodb_row_lock_waits:max",
+      "observed_at": "dbha:mysql_global_status_innodb_row_lock_waits:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_innodb_row_lock_waits:rate5m"
+    },
+    "mysql_global_status_innodb_rows_deleted": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_innodb_rows_deleted:max",
+      "observed_at": "dbha:mysql_global_status_innodb_rows_deleted:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_innodb_rows_deleted:rate5m"
+    },
+    "mysql_global_status_innodb_rows_inserted": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_innodb_rows_inserted:max",
+      "observed_at": "dbha:mysql_global_status_innodb_rows_inserted:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_innodb_rows_inserted:rate5m"
+    },
+    "mysql_global_status_innodb_rows_read": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_innodb_rows_read:max",
+      "observed_at": "dbha:mysql_global_status_innodb_rows_read:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_innodb_rows_read:rate5m"
+    },
+    "mysql_global_status_innodb_rows_updated": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_innodb_rows_updated:max",
+      "observed_at": "dbha:mysql_global_status_innodb_rows_updated:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_innodb_rows_updated:rate5m"
+    },
+    "mysql_global_status_open_tables": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_global_status_open_tables:max",
+      "observed_at": "dbha:mysql_global_status_open_tables:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_global_status_queries": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_queries:max",
+      "observed_at": "dbha:mysql_global_status_queries:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_queries:rate5m"
+    },
+    "mysql_global_status_questions": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_questions:max",
+      "observed_at": "dbha:mysql_global_status_questions:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_questions:rate5m"
+    },
+    "mysql_global_status_select_full_join": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_select_full_join:max",
+      "observed_at": "dbha:mysql_global_status_select_full_join:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_select_full_join:rate5m"
+    },
+    "mysql_global_status_select_scan": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_select_scan:max",
+      "observed_at": "dbha:mysql_global_status_select_scan:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_select_scan:rate5m"
+    },
+    "mysql_global_status_slow_queries": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_slow_queries:max",
+      "observed_at": "dbha:mysql_global_status_slow_queries:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_slow_queries:rate5m"
+    },
+    "mysql_global_status_sort_merge_passes": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_sort_merge_passes:max",
+      "observed_at": "dbha:mysql_global_status_sort_merge_passes:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_sort_merge_passes:rate5m"
+    },
+    "mysql_global_status_table_locks_waited": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_table_locks_waited:max",
+      "observed_at": "dbha:mysql_global_status_table_locks_waited:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_table_locks_waited:rate5m"
+    },
+    "mysql_global_status_table_open_cache_misses": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_table_open_cache_misses:max",
+      "observed_at": "dbha:mysql_global_status_table_open_cache_misses:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_table_open_cache_misses:rate5m"
+    },
+    "mysql_global_status_threads_connected": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_global_status_threads_connected:max",
+      "observed_at": "dbha:mysql_global_status_threads_connected:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_global_status_threads_created": {
+      "engine": "mysql",
+      "kind": "counter",
+      "max": "dbha:mysql_global_status_threads_created:max",
+      "observed_at": "dbha:mysql_global_status_threads_created:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:mysql_global_status_threads_created:rate5m"
+    },
+    "mysql_global_status_threads_running": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_global_status_threads_running:max",
+      "observed_at": "dbha:mysql_global_status_threads_running:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_global_variables_innodb_buffer_pool_size": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_global_variables_innodb_buffer_pool_size:max",
+      "observed_at": "dbha:mysql_global_variables_innodb_buffer_pool_size:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_global_variables_max_connections": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_global_variables_max_connections:max",
+      "observed_at": "dbha:mysql_global_variables_max_connections:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_replica_status_replica_io_running": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_replica_status_replica_io_running:max",
+      "observed_at": "dbha:mysql_replica_status_replica_io_running:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_replica_status_replica_sql_running": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_replica_status_replica_sql_running:max",
+      "observed_at": "dbha:mysql_replica_status_replica_sql_running:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_replica_status_seconds_behind_source": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_replica_status_seconds_behind_source:max",
+      "observed_at": "dbha:mysql_replica_status_seconds_behind_source:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_rt_innodb_lock_waits_lock_wait_count": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_rt_innodb_lock_waits_lock_wait_count:max",
+      "observed_at": "dbha:mysql_rt_innodb_lock_waits_lock_wait_count:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_rt_innodb_lock_waits_max_wait_seconds": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_rt_innodb_lock_waits_max_wait_seconds:max",
+      "observed_at": "dbha:mysql_rt_innodb_lock_waits_max_wait_seconds:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_slave_status_seconds_behind_master": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_slave_status_seconds_behind_master:max",
+      "observed_at": "dbha:mysql_slave_status_seconds_behind_master:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_slave_status_slave_io_running": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_slave_status_slave_io_running:max",
+      "observed_at": "dbha:mysql_slave_status_slave_io_running:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_slave_status_slave_sql_running": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_slave_status_slave_sql_running:max",
+      "observed_at": "dbha:mysql_slave_status_slave_sql_running:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_std_innodb_undo_history_history_length": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_std_innodb_undo_history_history_length:max",
+      "observed_at": "dbha:mysql_std_innodb_undo_history_history_length:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_std_long_running_transactions_max_duration_seconds": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_std_long_running_transactions_max_duration_seconds:max",
+      "observed_at": "dbha:mysql_std_long_running_transactions_max_duration_seconds:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_std_readview_holder_trx_age_seconds": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_std_readview_holder_trx_age_seconds:max",
+      "observed_at": "dbha:mysql_std_readview_holder_trx_age_seconds:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "mysql_up": {
+      "engine": "mysql",
+      "kind": "gauge",
+      "max": "dbha:mysql_up:max",
+      "observed_at": "dbha:mysql_up:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_mysql_raw",
+      "rate_safe": false
+    },
+    "oracledb_deep_tablespace_usage_used_pct": {
+      "engine": "oracle",
+      "kind": "gauge",
+      "max": "dbha:oracledb_deep_tablespace_usage_used_pct:max",
+      "observed_at": "dbha:oracledb_deep_tablespace_usage_used_pct:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_oracle_raw",
+      "rate_safe": false
+    },
+    "oracledb_rt_blocking_sessions_blocked_count": {
+      "engine": "oracle",
+      "kind": "gauge",
+      "max": "dbha:oracledb_rt_blocking_sessions_blocked_count:max",
+      "observed_at": "dbha:oracledb_rt_blocking_sessions_blocked_count:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_oracle_raw",
+      "rate_safe": false
+    },
+    "oracledb_rt_redo_contention_value": {
+      "engine": "oracle",
+      "kind": "counter",
+      "max": "dbha:oracledb_rt_redo_contention_value:max",
+      "observed_at": "dbha:oracledb_rt_redo_contention_value:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_oracle_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:oracledb_rt_redo_contention_value:rate5m"
+    },
+    "oracledb_rt_sessions_summary_active_sessions": {
+      "engine": "oracle",
+      "kind": "gauge",
+      "max": "dbha:oracledb_rt_sessions_summary_active_sessions:max",
+      "observed_at": "dbha:oracledb_rt_sessions_summary_active_sessions:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_oracle_raw",
+      "rate_safe": false
+    },
+    "oracledb_rt_sysstat_counters_consistent_gets": {
+      "engine": "oracle",
+      "kind": "counter",
+      "max": "dbha:oracledb_rt_sysstat_counters_consistent_gets:max",
+      "observed_at": "dbha:oracledb_rt_sysstat_counters_consistent_gets:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_oracle_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:oracledb_rt_sysstat_counters_consistent_gets:rate5m"
+    },
+    "oracledb_rt_sysstat_counters_db_block_gets": {
+      "engine": "oracle",
+      "kind": "counter",
+      "max": "dbha:oracledb_rt_sysstat_counters_db_block_gets:max",
+      "observed_at": "dbha:oracledb_rt_sysstat_counters_db_block_gets:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_oracle_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:oracledb_rt_sysstat_counters_db_block_gets:rate5m"
+    },
+    "oracledb_rt_sysstat_counters_execute_count": {
+      "engine": "oracle",
+      "kind": "counter",
+      "max": "dbha:oracledb_rt_sysstat_counters_execute_count:max",
+      "observed_at": "dbha:oracledb_rt_sysstat_counters_execute_count:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_oracle_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:oracledb_rt_sysstat_counters_execute_count:rate5m"
+    },
+    "oracledb_rt_sysstat_counters_parse_count_hard": {
+      "engine": "oracle",
+      "kind": "counter",
+      "max": "dbha:oracledb_rt_sysstat_counters_parse_count_hard:max",
+      "observed_at": "dbha:oracledb_rt_sysstat_counters_parse_count_hard:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_oracle_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:oracledb_rt_sysstat_counters_parse_count_hard:rate5m"
+    },
+    "oracledb_rt_sysstat_counters_parse_count_total": {
+      "engine": "oracle",
+      "kind": "counter",
+      "max": "dbha:oracledb_rt_sysstat_counters_parse_count_total:max",
+      "observed_at": "dbha:oracledb_rt_sysstat_counters_parse_count_total:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_oracle_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:oracledb_rt_sysstat_counters_parse_count_total:rate5m"
+    },
+    "oracledb_rt_sysstat_counters_physical_reads": {
+      "engine": "oracle",
+      "kind": "counter",
+      "max": "dbha:oracledb_rt_sysstat_counters_physical_reads:max",
+      "observed_at": "dbha:oracledb_rt_sysstat_counters_physical_reads:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_oracle_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:oracledb_rt_sysstat_counters_physical_reads:rate5m"
+    },
+    "oracledb_rt_system_events_by_class_total_waits": {
+      "engine": "oracle",
+      "kind": "counter",
+      "max": "dbha:oracledb_rt_system_events_by_class_total_waits:max",
+      "observed_at": "dbha:oracledb_rt_system_events_by_class_total_waits:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_oracle_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:oracledb_rt_system_events_by_class_total_waits:rate5m"
+    },
+    "pg_database_size_bytes": {
+      "engine": "postgresql",
+      "kind": "gauge",
+      "max": "dbha:pg_database_size_bytes:max",
+      "observed_at": "dbha:pg_database_size_bytes:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false
+    },
+    "pg_database_xid_age": {
+      "engine": "postgresql",
+      "kind": "gauge",
+      "max": "dbha:pg_database_xid_age:max",
+      "observed_at": "dbha:pg_database_xid_age:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false
+    },
+    "pg_last_wal_receive_lsn": {
+      "engine": "postgresql",
+      "kind": "gauge",
+      "max": "dbha:pg_last_wal_receive_lsn:max",
+      "observed_at": "dbha:pg_last_wal_receive_lsn:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false
+    },
+    "pg_last_xact_replay_timestamp": {
+      "engine": "postgresql",
+      "kind": "gauge",
+      "max": "dbha:pg_last_xact_replay_timestamp:max",
+      "observed_at": "dbha:pg_last_xact_replay_timestamp:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false
+    },
+    "pg_locks_count": {
+      "engine": "postgresql",
+      "kind": "gauge",
+      "max": "dbha:pg_locks_count:max",
+      "observed_at": "dbha:pg_locks_count:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false
+    },
+    "pg_process_cpu_seconds_total": {
+      "engine": "postgresql",
+      "kind": "counter",
+      "max": "dbha:pg_process_cpu_seconds_total:max",
+      "observed_at": "dbha:pg_process_cpu_seconds_total:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:pg_process_cpu_seconds_total:rate5m"
+    },
+    "pg_replication_lag": {
+      "engine": "postgresql",
+      "kind": "gauge",
+      "max": "dbha:pg_replication_lag:max",
+      "observed_at": "dbha:pg_replication_lag:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false
+    },
+    "pg_settings_max_connections": {
+      "engine": "postgresql",
+      "kind": "gauge",
+      "max": "dbha:pg_settings_max_connections:max",
+      "observed_at": "dbha:pg_settings_max_connections:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false
+    },
+    "pg_settings_shared_buffers_bytes": {
+      "engine": "postgresql",
+      "kind": "gauge",
+      "max": "dbha:pg_settings_shared_buffers_bytes:max",
+      "observed_at": "dbha:pg_settings_shared_buffers_bytes:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false
+    },
+    "pg_stat_activity_count": {
+      "engine": "postgresql",
+      "kind": "gauge",
+      "max": "dbha:pg_stat_activity_count:max",
+      "observed_at": "dbha:pg_stat_activity_count:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false
+    },
+    "pg_stat_activity_max_tx_duration": {
+      "engine": "postgresql",
+      "kind": "gauge",
+      "max": "dbha:pg_stat_activity_max_tx_duration:max",
+      "observed_at": "dbha:pg_stat_activity_max_tx_duration:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false
+    },
+    "pg_stat_bgwriter_checkpoint_write_time": {
+      "engine": "postgresql",
+      "kind": "counter",
+      "max": "dbha:pg_stat_bgwriter_checkpoint_write_time:max",
+      "observed_at": "dbha:pg_stat_bgwriter_checkpoint_write_time:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:pg_stat_bgwriter_checkpoint_write_time:rate5m"
+    },
+    "pg_stat_bgwriter_checkpoints_req": {
+      "engine": "postgresql",
+      "kind": "counter",
+      "max": "dbha:pg_stat_bgwriter_checkpoints_req:max",
+      "observed_at": "dbha:pg_stat_bgwriter_checkpoints_req:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:pg_stat_bgwriter_checkpoints_req:rate5m"
+    },
+    "pg_stat_checkpointer_num_requested": {
+      "engine": "postgresql",
+      "kind": "counter",
+      "max": "dbha:pg_stat_checkpointer_num_requested:max",
+      "observed_at": "dbha:pg_stat_checkpointer_num_requested:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:pg_stat_checkpointer_num_requested:rate5m"
+    },
+    "pg_stat_checkpointer_write_time": {
+      "engine": "postgresql",
+      "kind": "counter",
+      "max": "dbha:pg_stat_checkpointer_write_time:max",
+      "observed_at": "dbha:pg_stat_checkpointer_write_time:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:pg_stat_checkpointer_write_time:rate5m"
+    },
+    "pg_stat_database_blk_read_time": {
+      "engine": "postgresql",
+      "kind": "counter",
+      "max": "dbha:pg_stat_database_blk_read_time:max",
+      "observed_at": "dbha:pg_stat_database_blk_read_time:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:pg_stat_database_blk_read_time:rate5m"
+    },
+    "pg_stat_database_blks_hit": {
+      "engine": "postgresql",
+      "kind": "counter",
+      "max": "dbha:pg_stat_database_blks_hit:max",
+      "observed_at": "dbha:pg_stat_database_blks_hit:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:pg_stat_database_blks_hit:rate5m"
+    },
+    "pg_stat_database_blks_read": {
+      "engine": "postgresql",
+      "kind": "counter",
+      "max": "dbha:pg_stat_database_blks_read:max",
+      "observed_at": "dbha:pg_stat_database_blks_read:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:pg_stat_database_blks_read:rate5m"
+    },
+    "pg_stat_database_deadlocks": {
+      "engine": "postgresql",
+      "kind": "counter",
+      "max": "dbha:pg_stat_database_deadlocks:max",
+      "observed_at": "dbha:pg_stat_database_deadlocks:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:pg_stat_database_deadlocks:rate5m"
+    },
+    "pg_stat_database_numbackends": {
+      "engine": "postgresql",
+      "kind": "gauge",
+      "max": "dbha:pg_stat_database_numbackends:max",
+      "observed_at": "dbha:pg_stat_database_numbackends:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false
+    },
+    "pg_stat_database_tup_deleted": {
+      "engine": "postgresql",
+      "kind": "counter",
+      "max": "dbha:pg_stat_database_tup_deleted:max",
+      "observed_at": "dbha:pg_stat_database_tup_deleted:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:pg_stat_database_tup_deleted:rate5m"
+    },
+    "pg_stat_database_tup_fetched": {
+      "engine": "postgresql",
+      "kind": "counter",
+      "max": "dbha:pg_stat_database_tup_fetched:max",
+      "observed_at": "dbha:pg_stat_database_tup_fetched:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:pg_stat_database_tup_fetched:rate5m"
+    },
+    "pg_stat_database_tup_inserted": {
+      "engine": "postgresql",
+      "kind": "counter",
+      "max": "dbha:pg_stat_database_tup_inserted:max",
+      "observed_at": "dbha:pg_stat_database_tup_inserted:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:pg_stat_database_tup_inserted:rate5m"
+    },
+    "pg_stat_database_tup_updated": {
+      "engine": "postgresql",
+      "kind": "counter",
+      "max": "dbha:pg_stat_database_tup_updated:max",
+      "observed_at": "dbha:pg_stat_database_tup_updated:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:pg_stat_database_tup_updated:rate5m"
+    },
+    "pg_stat_database_xact_commit": {
+      "engine": "postgresql",
+      "kind": "counter",
+      "max": "dbha:pg_stat_database_xact_commit:max",
+      "observed_at": "dbha:pg_stat_database_xact_commit:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:pg_stat_database_xact_commit:rate5m"
+    },
+    "pg_stat_database_xact_rollback": {
+      "engine": "postgresql",
+      "kind": "counter",
+      "max": "dbha:pg_stat_database_xact_rollback:max",
+      "observed_at": "dbha:pg_stat_database_xact_rollback:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:pg_stat_database_xact_rollback:rate5m"
+    },
+    "pg_stat_replication_pg_wal_lsn_diff": {
+      "engine": "postgresql",
+      "kind": "gauge",
+      "max": "dbha:pg_stat_replication_pg_wal_lsn_diff:max",
+      "observed_at": "dbha:pg_stat_replication_pg_wal_lsn_diff:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false
+    },
+    "pg_stat_replication_replay_lag_seconds": {
+      "engine": "postgresql",
+      "kind": "gauge",
+      "max": "dbha:pg_stat_replication_replay_lag_seconds:max",
+      "observed_at": "dbha:pg_stat_replication_replay_lag_seconds:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false
+    },
+    "pg_stat_user_tables_last_autovacuum": {
+      "engine": "postgresql",
+      "kind": "gauge",
+      "max": "dbha:pg_stat_user_tables_last_autovacuum:max",
+      "observed_at": "dbha:pg_stat_user_tables_last_autovacuum:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false
+    },
+    "pg_stat_user_tables_n_dead_tup": {
+      "engine": "postgresql",
+      "kind": "gauge",
+      "max": "dbha:pg_stat_user_tables_n_dead_tup:max",
+      "observed_at": "dbha:pg_stat_user_tables_n_dead_tup:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false
+    },
+    "pg_stat_user_tables_n_live_tup": {
+      "engine": "postgresql",
+      "kind": "gauge",
+      "max": "dbha:pg_stat_user_tables_n_live_tup:max",
+      "observed_at": "dbha:pg_stat_user_tables_n_live_tup:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false
+    },
+    "pg_stat_user_tables_seq_scan": {
+      "engine": "postgresql",
+      "kind": "counter",
+      "max": "dbha:pg_stat_user_tables_seq_scan:max",
+      "observed_at": "dbha:pg_stat_user_tables_seq_scan:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:pg_stat_user_tables_seq_scan:rate5m"
+    },
+    "pg_stat_user_tables_seq_scan_total": {
+      "engine": "postgresql",
+      "kind": "counter",
+      "max": "dbha:pg_stat_user_tables_seq_scan_total:max",
+      "observed_at": "dbha:pg_stat_user_tables_seq_scan_total:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:pg_stat_user_tables_seq_scan_total:rate5m"
+    },
+    "pg_stat_user_tables_seq_tup_read_total": {
+      "engine": "postgresql",
+      "kind": "counter",
+      "max": "dbha:pg_stat_user_tables_seq_tup_read_total:max",
+      "observed_at": "dbha:pg_stat_user_tables_seq_tup_read_total:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:pg_stat_user_tables_seq_tup_read_total:rate5m"
+    },
+    "pg_stat_wal_wal_bytes": {
+      "engine": "postgresql",
+      "kind": "counter",
+      "max": "dbha:pg_stat_wal_wal_bytes:max",
+      "observed_at": "dbha:pg_stat_wal_wal_bytes:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:pg_stat_wal_wal_bytes:rate5m"
+    },
+    "pg_up": {
+      "engine": "postgresql",
+      "kind": "gauge",
+      "max": "dbha:pg_up:max",
+      "observed_at": "dbha:pg_up:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false
+    },
+    "pg_wal_directory_size_bytes": {
+      "engine": "postgresql",
+      "kind": "gauge",
+      "max": "dbha:pg_wal_directory_size_bytes:max",
+      "observed_at": "dbha:pg_wal_directory_size_bytes:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_postgresql_raw",
+      "rate_safe": false
+    },
+    "redis_aof_last_rewrite_duration_sec": {
+      "engine": "redis",
+      "kind": "gauge",
+      "max": "dbha:redis_aof_last_rewrite_duration_sec:max",
+      "observed_at": "dbha:redis_aof_last_rewrite_duration_sec:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false
+    },
+    "redis_blocked_clients": {
+      "engine": "redis",
+      "kind": "gauge",
+      "max": "dbha:redis_blocked_clients:max",
+      "observed_at": "dbha:redis_blocked_clients:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false
+    },
+    "redis_commands_duration_seconds_total": {
+      "engine": "redis",
+      "kind": "counter",
+      "max": "dbha:redis_commands_duration_seconds_total:max",
+      "observed_at": "dbha:redis_commands_duration_seconds_total:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:redis_commands_duration_seconds_total:rate5m"
+    },
+    "redis_commands_processed_total": {
+      "engine": "redis",
+      "kind": "counter",
+      "max": "dbha:redis_commands_processed_total:max",
+      "observed_at": "dbha:redis_commands_processed_total:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:redis_commands_processed_total:rate5m"
+    },
+    "redis_commands_total": {
+      "engine": "redis",
+      "kind": "counter",
+      "max": "dbha:redis_commands_total:max",
+      "observed_at": "dbha:redis_commands_total:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:redis_commands_total:rate5m"
+    },
+    "redis_connected_clients": {
+      "engine": "redis",
+      "kind": "gauge",
+      "max": "dbha:redis_connected_clients:max",
+      "observed_at": "dbha:redis_connected_clients:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false
+    },
+    "redis_connected_slaves": {
+      "engine": "redis",
+      "kind": "gauge",
+      "max": "dbha:redis_connected_slaves:max",
+      "observed_at": "dbha:redis_connected_slaves:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false
+    },
+    "redis_cpu_sys_seconds_total": {
+      "engine": "redis",
+      "kind": "counter",
+      "max": "dbha:redis_cpu_sys_seconds_total:max",
+      "observed_at": "dbha:redis_cpu_sys_seconds_total:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:redis_cpu_sys_seconds_total:rate5m"
+    },
+    "redis_cpu_user_seconds_total": {
+      "engine": "redis",
+      "kind": "counter",
+      "max": "dbha:redis_cpu_user_seconds_total:max",
+      "observed_at": "dbha:redis_cpu_user_seconds_total:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:redis_cpu_user_seconds_total:rate5m"
+    },
+    "redis_db_keys": {
+      "engine": "redis",
+      "kind": "gauge",
+      "max": "dbha:redis_db_keys:max",
+      "observed_at": "dbha:redis_db_keys:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false
+    },
+    "redis_db_keys_expiring": {
+      "engine": "redis",
+      "kind": "gauge",
+      "max": "dbha:redis_db_keys_expiring:max",
+      "observed_at": "dbha:redis_db_keys_expiring:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false
+    },
+    "redis_evicted_keys_total": {
+      "engine": "redis",
+      "kind": "counter",
+      "max": "dbha:redis_evicted_keys_total:max",
+      "observed_at": "dbha:redis_evicted_keys_total:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:redis_evicted_keys_total:rate5m"
+    },
+    "redis_expired_keys_total": {
+      "engine": "redis",
+      "kind": "counter",
+      "max": "dbha:redis_expired_keys_total:max",
+      "observed_at": "dbha:redis_expired_keys_total:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:redis_expired_keys_total:rate5m"
+    },
+    "redis_instantaneous_ops_per_sec": {
+      "engine": "redis",
+      "kind": "gauge",
+      "max": "dbha:redis_instantaneous_ops_per_sec:max",
+      "observed_at": "dbha:redis_instantaneous_ops_per_sec:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false
+    },
+    "redis_keyspace_hits_total": {
+      "engine": "redis",
+      "kind": "counter",
+      "max": "dbha:redis_keyspace_hits_total:max",
+      "observed_at": "dbha:redis_keyspace_hits_total:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:redis_keyspace_hits_total:rate5m"
+    },
+    "redis_keyspace_misses_total": {
+      "engine": "redis",
+      "kind": "counter",
+      "max": "dbha:redis_keyspace_misses_total:max",
+      "observed_at": "dbha:redis_keyspace_misses_total:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:redis_keyspace_misses_total:rate5m"
+    },
+    "redis_master_repl_offset": {
+      "engine": "redis",
+      "kind": "gauge",
+      "max": "dbha:redis_master_repl_offset:max",
+      "observed_at": "dbha:redis_master_repl_offset:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false
+    },
+    "redis_memory_max_bytes": {
+      "engine": "redis",
+      "kind": "gauge",
+      "max": "dbha:redis_memory_max_bytes:max",
+      "observed_at": "dbha:redis_memory_max_bytes:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false
+    },
+    "redis_memory_used_bytes": {
+      "engine": "redis",
+      "kind": "gauge",
+      "max": "dbha:redis_memory_used_bytes:max",
+      "observed_at": "dbha:redis_memory_used_bytes:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false
+    },
+    "redis_memory_used_rss_bytes": {
+      "engine": "redis",
+      "kind": "gauge",
+      "max": "dbha:redis_memory_used_rss_bytes:max",
+      "observed_at": "dbha:redis_memory_used_rss_bytes:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false
+    },
+    "redis_net_input_bytes_total": {
+      "engine": "redis",
+      "kind": "counter",
+      "max": "dbha:redis_net_input_bytes_total:max",
+      "observed_at": "dbha:redis_net_input_bytes_total:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:redis_net_input_bytes_total:rate5m"
+    },
+    "redis_net_output_bytes_total": {
+      "engine": "redis",
+      "kind": "counter",
+      "max": "dbha:redis_net_output_bytes_total:max",
+      "observed_at": "dbha:redis_net_output_bytes_total:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:redis_net_output_bytes_total:rate5m"
+    },
+    "redis_rdb_last_bgsave_duration_sec": {
+      "engine": "redis",
+      "kind": "gauge",
+      "max": "dbha:redis_rdb_last_bgsave_duration_sec:max",
+      "observed_at": "dbha:redis_rdb_last_bgsave_duration_sec:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false
+    },
+    "redis_rejected_connections_total": {
+      "engine": "redis",
+      "kind": "counter",
+      "max": "dbha:redis_rejected_connections_total:max",
+      "observed_at": "dbha:redis_rejected_connections_total:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:redis_rejected_connections_total:rate5m"
+    },
+    "redis_slave_repl_offset": {
+      "engine": "redis",
+      "kind": "gauge",
+      "max": "dbha:redis_slave_repl_offset:max",
+      "observed_at": "dbha:redis_slave_repl_offset:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false
+    },
+    "redis_slowlog_last_id": {
+      "engine": "redis",
+      "kind": "gauge",
+      "max": "dbha:redis_slowlog_last_id:max",
+      "observed_at": "dbha:redis_slowlog_last_id:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false
+    },
+    "redis_slowlog_length": {
+      "engine": "redis",
+      "kind": "gauge",
+      "max": "dbha:redis_slowlog_length:max",
+      "observed_at": "dbha:redis_slowlog_length:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false
+    },
+    "redis_up": {
+      "engine": "redis",
+      "kind": "gauge",
+      "max": "dbha:redis_up:max",
+      "observed_at": "dbha:redis_up:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_redis_raw",
+      "rate_safe": false
+    },
+    "sqlserver_deep_tempdb_usage_total_pages": {
+      "engine": "sqlserver",
+      "kind": "gauge",
+      "max": "dbha:sqlserver_deep_tempdb_usage_total_pages:max",
+      "observed_at": "dbha:sqlserver_deep_tempdb_usage_total_pages:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false
+    },
+    "sqlserver_deep_tempdb_usage_unallocated_pages": {
+      "engine": "sqlserver",
+      "kind": "gauge",
+      "max": "dbha:sqlserver_deep_tempdb_usage_unallocated_pages:max",
+      "observed_at": "dbha:sqlserver_deep_tempdb_usage_unallocated_pages:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false
+    },
+    "sqlserver_deep_tempdb_usage_version_store_pages": {
+      "engine": "sqlserver",
+      "kind": "gauge",
+      "max": "dbha:sqlserver_deep_tempdb_usage_version_store_pages:max",
+      "observed_at": "dbha:sqlserver_deep_tempdb_usage_version_store_pages:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false
+    },
+    "sqlserver_rt_batch_requests_sec_cntr_value": {
+      "engine": "sqlserver",
+      "kind": "counter",
+      "max": "dbha:sqlserver_rt_batch_requests_sec_cntr_value:max",
+      "observed_at": "dbha:sqlserver_rt_batch_requests_sec_cntr_value:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:sqlserver_rt_batch_requests_sec_cntr_value:rate5m"
+    },
+    "sqlserver_rt_blocking_sessions_blocked_count": {
+      "engine": "sqlserver",
+      "kind": "gauge",
+      "max": "dbha:sqlserver_rt_blocking_sessions_blocked_count:max",
+      "observed_at": "dbha:sqlserver_rt_blocking_sessions_blocked_count:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false
+    },
+    "sqlserver_rt_blocking_sessions_max_wait_time_ms": {
+      "engine": "sqlserver",
+      "kind": "gauge",
+      "max": "dbha:sqlserver_rt_blocking_sessions_max_wait_time_ms:max",
+      "observed_at": "dbha:sqlserver_rt_blocking_sessions_max_wait_time_ms:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false
+    },
+    "sqlserver_rt_buffer_cache_hit_ratio_hit_ratio": {
+      "engine": "sqlserver",
+      "kind": "gauge",
+      "max": "dbha:sqlserver_rt_buffer_cache_hit_ratio_hit_ratio:max",
+      "observed_at": "dbha:sqlserver_rt_buffer_cache_hit_ratio_hit_ratio:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false
+    },
+    "sqlserver_rt_connections_connection_count": {
+      "engine": "sqlserver",
+      "kind": "gauge",
+      "max": "dbha:sqlserver_rt_connections_connection_count:max",
+      "observed_at": "dbha:sqlserver_rt_connections_connection_count:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false
+    },
+    "sqlserver_rt_memory_grants_pending_cntr_value": {
+      "engine": "sqlserver",
+      "kind": "gauge",
+      "max": "dbha:sqlserver_rt_memory_grants_pending_cntr_value:max",
+      "observed_at": "dbha:sqlserver_rt_memory_grants_pending_cntr_value:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false
+    },
+    "sqlserver_rt_page_life_expectancy_cntr_value": {
+      "engine": "sqlserver",
+      "kind": "gauge",
+      "max": "dbha:sqlserver_rt_page_life_expectancy_cntr_value:max",
+      "observed_at": "dbha:sqlserver_rt_page_life_expectancy_cntr_value:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false
+    },
+    "sqlserver_rt_sql_compilations_sec_cntr_value": {
+      "engine": "sqlserver",
+      "kind": "counter",
+      "max": "dbha:sqlserver_rt_sql_compilations_sec_cntr_value:max",
+      "observed_at": "dbha:sqlserver_rt_sql_compilations_sec_cntr_value:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:sqlserver_rt_sql_compilations_sec_cntr_value:rate5m"
+    },
+    "sqlserver_rt_sql_recompilations_sec_cntr_value": {
+      "engine": "sqlserver",
+      "kind": "counter",
+      "max": "dbha:sqlserver_rt_sql_recompilations_sec_cntr_value:max",
+      "observed_at": "dbha:sqlserver_rt_sql_recompilations_sec_cntr_value:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:sqlserver_rt_sql_recompilations_sec_cntr_value:rate5m"
+    },
+    "sqlserver_std_file_io_io_stall_read_ms": {
+      "engine": "sqlserver",
+      "kind": "counter",
+      "max": "dbha:sqlserver_std_file_io_io_stall_read_ms:max",
+      "observed_at": "dbha:sqlserver_std_file_io_io_stall_read_ms:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:sqlserver_std_file_io_io_stall_read_ms:rate5m"
+    },
+    "sqlserver_std_file_io_io_stall_write_ms": {
+      "engine": "sqlserver",
+      "kind": "counter",
+      "max": "dbha:sqlserver_std_file_io_io_stall_write_ms:max",
+      "observed_at": "dbha:sqlserver_std_file_io_io_stall_write_ms:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:sqlserver_std_file_io_io_stall_write_ms:rate5m"
+    },
+    "sqlserver_std_memory_clerks_size_bytes": {
+      "engine": "sqlserver",
+      "kind": "gauge",
+      "max": "dbha:sqlserver_std_memory_clerks_size_bytes:max",
+      "observed_at": "dbha:sqlserver_std_memory_clerks_size_bytes:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false
+    },
+    "sqlserver_std_wait_stats_signal_wait_time_ms": {
+      "engine": "sqlserver",
+      "kind": "counter",
+      "max": "dbha:sqlserver_std_wait_stats_signal_wait_time_ms:max",
+      "observed_at": "dbha:sqlserver_std_wait_stats_signal_wait_time_ms:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:sqlserver_std_wait_stats_signal_wait_time_ms:rate5m"
+    },
+    "sqlserver_std_wait_stats_wait_time_ms": {
+      "engine": "sqlserver",
+      "kind": "counter",
+      "max": "dbha:sqlserver_std_wait_stats_wait_time_ms:max",
+      "observed_at": "dbha:sqlserver_std_wait_stats_wait_time_ms:observed_at",
+      "rule_file": "recording-rules-ha-canonical.yaml",
+      "group": "dbha_sqlserver_raw",
+      "rate_safe": false,
+      "rate5m": "dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m"
+    }
+  },
+  "aliases": {
+    "db:mssql_batch_requests_rate": {
+      "expr": "dbha:mssql_batch_requests:max",
+      "group": "sqlserver_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mssql_batch_requests:max"
+      ]
+    },
+    "db:mssql_buffer_cache_hit_ratio": {
+      "expr": "dbha:sqlserver_rt_buffer_cache_hit_ratio_hit_ratio:max",
+      "group": "sqlserver_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:sqlserver_rt_buffer_cache_hit_ratio_hit_ratio:max"
+      ]
+    },
+    "db:mssql_connections": {
+      "expr": "dbha:mssql_connections:max",
+      "group": "sqlserver_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mssql_connections:max"
+      ]
+    },
+    "db:mssql_database_size_bytes": {
+      "expr": "sum without(logicalname, type, filename) (dbha:mssql_database_filesize:max) * 1024",
+      "group": "sqlserver_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mssql_database_filesize:max"
+      ]
+    },
+    "db:mssql_deadlocks_rate": {
+      "expr": "dbha:mssql_deadlocks:max",
+      "group": "sqlserver_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mssql_deadlocks:max"
+      ]
+    },
+    "db:mssql_lock_waits_rate": {
+      "expr": "dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{wait_type=~\"LCK_M_.*\"}",
+      "group": "sqlserver_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m"
+      ]
+    },
+    "db:mssql_memory_grants_pending": {
+      "expr": "dbha:sqlserver_rt_memory_grants_pending_cntr_value:max",
+      "group": "sqlserver_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:sqlserver_rt_memory_grants_pending_cntr_value:max"
+      ]
+    },
+    "db:mssql_page_life_expectancy": {
+      "expr": "dbha:mssql_page_life_expectancy:max",
+      "group": "sqlserver_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mssql_page_life_expectancy:max"
+      ]
+    },
+    "db:mssql_sql_compilations_rate": {
+      "expr": "dbha:sqlserver_rt_sql_compilations_sec_cntr_value:max",
+      "group": "sqlserver_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:sqlserver_rt_sql_compilations_sec_cntr_value:max"
+      ]
+    },
+    "db:mysql_aborted_clients": {
+      "expr": "dbha:mysql_global_status_aborted_clients:max",
+      "group": "mysql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_aborted_clients:max"
+      ]
+    },
+    "db:mysql_buffer_pool_bytes_total": {
+      "expr": "dbha:mysql_global_variables_innodb_buffer_pool_size:max",
+      "group": "mysql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_variables_innodb_buffer_pool_size:max"
+      ]
+    },
+    "db:mysql_buffer_pool_bytes_used": {
+      "expr": "dbha:mysql_global_status_innodb_buffer_pool_bytes_data:max",
+      "group": "mysql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_innodb_buffer_pool_bytes_data:max"
+      ]
+    },
+    "db:mysql_buffer_pool_hit_ratio": {
+      "expr": "1 - (dbha:mysql_global_status_innodb_buffer_pool_reads:rate5m / (dbha:mysql_global_status_innodb_buffer_pool_read_requests:rate5m + 0.001))",
+      "group": "mysql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_innodb_buffer_pool_read_requests:rate5m",
+        "dbha:mysql_global_status_innodb_buffer_pool_reads:rate5m"
+      ]
+    },
+    "db:mysql_bytes_received_rate": {
+      "expr": "dbha:mysql_global_status_bytes_received:rate5m",
+      "group": "mysql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_bytes_received:rate5m"
+      ]
+    },
+    "db:mysql_bytes_sent_rate": {
+      "expr": "dbha:mysql_global_status_bytes_sent:rate5m",
+      "group": "mysql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_bytes_sent:rate5m"
+      ]
+    },
+    "db:mysql_connection_utilization": {
+      "expr": "dbha:mysql_global_status_threads_connected:max / dbha:mysql_global_variables_max_connections:max",
+      "group": "mysql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_threads_connected:max",
+        "dbha:mysql_global_variables_max_connections:max"
+      ]
+    },
+    "db:mysql_innodb_rows_deleted_rate": {
+      "expr": "dbha:mysql_global_status_innodb_rows_deleted:rate5m",
+      "group": "mysql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_innodb_rows_deleted:rate5m"
+      ]
+    },
+    "db:mysql_innodb_rows_inserted_rate": {
+      "expr": "dbha:mysql_global_status_innodb_rows_inserted:rate5m",
+      "group": "mysql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_innodb_rows_inserted:rate5m"
+      ]
+    },
+    "db:mysql_innodb_rows_read_rate": {
+      "expr": "dbha:mysql_global_status_innodb_rows_read:rate5m",
+      "group": "mysql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_innodb_rows_read:rate5m"
+      ]
+    },
+    "db:mysql_innodb_rows_updated_rate": {
+      "expr": "dbha:mysql_global_status_innodb_rows_updated:rate5m",
+      "group": "mysql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_innodb_rows_updated:rate5m"
+      ]
+    },
+    "db:mysql_open_tables": {
+      "expr": "dbha:mysql_global_status_open_tables:max",
+      "group": "mysql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_open_tables:max"
+      ]
+    },
+    "db:mysql_qps": {
+      "expr": "dbha:mysql_global_status_queries:rate5m",
+      "group": "mysql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_queries:rate5m"
+      ]
+    },
+    "db:mysql_questions_rate": {
+      "expr": "dbha:mysql_global_status_questions:rate5m",
+      "group": "mysql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_questions:rate5m"
+      ]
+    },
+    "db:mysql_replication_lag": {
+      "expr": "dbha:mysql_slave_status_seconds_behind_master:max or dbha:mysql_replica_status_seconds_behind_source:max",
+      "group": "mysql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_replica_status_seconds_behind_source:max",
+        "dbha:mysql_slave_status_seconds_behind_master:max"
+      ]
+    },
+    "db:mysql_slow_queries_rate": {
+      "expr": "dbha:mysql_global_status_slow_queries:rate5m",
+      "group": "mysql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_slow_queries:rate5m"
+      ]
+    },
+    "db:mysql_table_locks_waited_rate": {
+      "expr": "dbha:mysql_global_status_table_locks_waited:rate5m",
+      "group": "mysql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_table_locks_waited:rate5m"
+      ]
+    },
+    "db:mysql_threads_connected": {
+      "expr": "dbha:mysql_global_status_threads_connected:max",
+      "group": "mysql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_threads_connected:max"
+      ]
+    },
+    "db:mysql_threads_running": {
+      "expr": "dbha:mysql_global_status_threads_running:max",
+      "group": "mysql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_threads_running:max"
+      ]
+    },
+    "db:pg_active_connections": {
+      "expr": "dbha:pg_stat_activity_count:max{state=\"active\"}",
+      "group": "postgresql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_activity_count:max"
+      ]
+    },
+    "db:pg_blocks_hit_rate": {
+      "expr": "sum without(datname) (dbha:pg_stat_database_blks_hit:rate5m)",
+      "group": "postgresql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_database_blks_hit:rate5m"
+      ]
+    },
+    "db:pg_blocks_read_rate": {
+      "expr": "sum without(datname) (dbha:pg_stat_database_blks_read:rate5m)",
+      "group": "postgresql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_database_blks_read:rate5m"
+      ]
+    },
+    "db:pg_cache_hit_ratio": {
+      "expr": "sum without(datname) (dbha:pg_stat_database_blks_hit:max) / (sum without(datname) (dbha:pg_stat_database_blks_hit:max) + sum without(datname) (dbha:pg_stat_database_blks_read:max) + 0.001)",
+      "group": "postgresql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_database_blks_hit:max",
+        "dbha:pg_stat_database_blks_read:max"
+      ]
+    },
+    "db:pg_commits_rate": {
+      "expr": "sum without(datname) (dbha:pg_stat_database_xact_commit:rate5m)",
+      "group": "postgresql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_database_xact_commit:rate5m"
+      ]
+    },
+    "db:pg_connection_utilization": {
+      "expr": "sum without(datname) (dbha:pg_stat_database_numbackends:max) / dbha:pg_settings_max_connections:max",
+      "group": "postgresql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_settings_max_connections:max",
+        "dbha:pg_stat_database_numbackends:max"
+      ]
+    },
+    "db:pg_database_size_bytes": {
+      "expr": "dbha:pg_database_size_bytes:max{datname!~\"template.*|rdsadmin\"}",
+      "group": "postgresql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_database_size_bytes:max"
+      ]
+    },
+    "db:pg_dead_tuples": {
+      "expr": "sum without(relname, schemaname) (dbha:pg_stat_user_tables_n_dead_tup:max)",
+      "group": "postgresql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_user_tables_n_dead_tup:max"
+      ]
+    },
+    "db:pg_idle_connections": {
+      "expr": "dbha:pg_stat_activity_count:max{state=\"idle\"}",
+      "group": "postgresql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_activity_count:max"
+      ]
+    },
+    "db:pg_locks_count": {
+      "expr": "sum without(mode, datname) (dbha:pg_locks_count:max)",
+      "group": "postgresql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_locks_count:max"
+      ]
+    },
+    "db:pg_longest_query_seconds": {
+      "expr": "dbha:pg_stat_activity_max_tx_duration:max{state=\"active\"}",
+      "group": "postgresql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_activity_max_tx_duration:max"
+      ]
+    },
+    "db:pg_replication_lag_seconds": {
+      "expr": "dbha:pg_replication_lag:max",
+      "group": "postgresql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_replication_lag:max"
+      ]
+    },
+    "db:pg_rollbacks_rate": {
+      "expr": "sum without(datname) (dbha:pg_stat_database_xact_rollback:rate5m)",
+      "group": "postgresql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_database_xact_rollback:rate5m"
+      ]
+    },
+    "db:pg_total_connections": {
+      "expr": "sum without(datname) (dbha:pg_stat_database_numbackends:max)",
+      "group": "postgresql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_database_numbackends:max"
+      ]
+    },
+    "db:pg_tps": {
+      "expr": "sum without(datname) (dbha:pg_stat_database_xact_commit:rate5m) + sum without(datname) (dbha:pg_stat_database_xact_rollback:rate5m)",
+      "group": "postgresql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_database_xact_commit:rate5m",
+        "dbha:pg_stat_database_xact_rollback:rate5m"
+      ]
+    },
+    "db:pg_tuples_deleted_rate": {
+      "expr": "sum without(datname) (dbha:pg_stat_database_tup_deleted:rate5m)",
+      "group": "postgresql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_database_tup_deleted:rate5m"
+      ]
+    },
+    "db:pg_tuples_fetched_rate": {
+      "expr": "sum without(datname) (dbha:pg_stat_database_tup_fetched:rate5m)",
+      "group": "postgresql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_database_tup_fetched:rate5m"
+      ]
+    },
+    "db:pg_tuples_inserted_rate": {
+      "expr": "sum without(datname) (dbha:pg_stat_database_tup_inserted:rate5m)",
+      "group": "postgresql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_database_tup_inserted:rate5m"
+      ]
+    },
+    "db:pg_tuples_updated_rate": {
+      "expr": "sum without(datname) (dbha:pg_stat_database_tup_updated:rate5m)",
+      "group": "postgresql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_database_tup_updated:rate5m"
+      ]
+    },
+    "db:pg_wal_bytes_rate": {
+      "expr": "dbha:pg_stat_wal_wal_bytes:rate5m",
+      "group": "postgresql_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_wal_wal_bytes:rate5m"
+      ]
+    },
+    "db:redis_blocked_clients": {
+      "expr": "dbha:redis_blocked_clients:max",
+      "group": "redis_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_blocked_clients:max"
+      ]
+    },
+    "db:redis_commands_processed_rate": {
+      "expr": "dbha:redis_commands_processed_total:rate5m",
+      "group": "redis_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_commands_processed_total:rate5m"
+      ]
+    },
+    "db:redis_connected_clients": {
+      "expr": "dbha:redis_connected_clients:max",
+      "group": "redis_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_connected_clients:max"
+      ]
+    },
+    "db:redis_db_keys": {
+      "expr": "sum without(db) (dbha:redis_db_keys:max)",
+      "group": "redis_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_db_keys:max"
+      ]
+    },
+    "db:redis_evicted_keys_rate": {
+      "expr": "dbha:redis_evicted_keys_total:rate5m",
+      "group": "redis_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_evicted_keys_total:rate5m"
+      ]
+    },
+    "db:redis_expired_keys_rate": {
+      "expr": "dbha:redis_expired_keys_total:rate5m",
+      "group": "redis_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_expired_keys_total:rate5m"
+      ]
+    },
+    "db:redis_hit_ratio": {
+      "expr": "dbha:redis_keyspace_hits_total:rate5m / (dbha:redis_keyspace_hits_total:rate5m + dbha:redis_keyspace_misses_total:rate5m + 0.001)",
+      "group": "redis_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_keyspace_hits_total:rate5m",
+        "dbha:redis_keyspace_misses_total:rate5m"
+      ]
+    },
+    "db:redis_keyspace_hits_rate": {
+      "expr": "dbha:redis_keyspace_hits_total:rate5m",
+      "group": "redis_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_keyspace_hits_total:rate5m"
+      ]
+    },
+    "db:redis_keyspace_misses_rate": {
+      "expr": "dbha:redis_keyspace_misses_total:rate5m",
+      "group": "redis_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_keyspace_misses_total:rate5m"
+      ]
+    },
+    "db:redis_memory_max_bytes": {
+      "expr": "dbha:redis_memory_max_bytes:max",
+      "group": "redis_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_memory_max_bytes:max"
+      ]
+    },
+    "db:redis_memory_used_bytes": {
+      "expr": "dbha:redis_memory_used_bytes:max",
+      "group": "redis_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_memory_used_bytes:max"
+      ]
+    },
+    "db:redis_memory_utilization": {
+      "expr": "dbha:redis_memory_used_bytes:max / (dbha:redis_memory_max_bytes:max + 1)",
+      "group": "redis_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_memory_max_bytes:max",
+        "dbha:redis_memory_used_bytes:max"
+      ]
+    },
+    "db:redis_net_input_bytes_rate": {
+      "expr": "dbha:redis_net_input_bytes_total:rate5m",
+      "group": "redis_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_net_input_bytes_total:rate5m"
+      ]
+    },
+    "db:redis_net_output_bytes_rate": {
+      "expr": "dbha:redis_net_output_bytes_total:rate5m",
+      "group": "redis_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_net_output_bytes_total:rate5m"
+      ]
+    },
+    "db:redis_ops_per_sec": {
+      "expr": "dbha:redis_instantaneous_ops_per_sec:max",
+      "group": "redis_legacy_ws_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_instantaneous_ops_per_sec:max"
+      ]
+    },
+    "mysql:connection_utilization:max": {
+      "expr": "dbha:mysql_global_status_threads_connected:max / dbha:mysql_global_variables_max_connections:max * 100",
+      "group": "mysql_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_threads_connected:max",
+        "dbha:mysql_global_variables_max_connections:max"
+      ]
+    },
+    "mysql:connections:max": {
+      "expr": "dbha:mysql_global_status_threads_connected:max",
+      "group": "mysql_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_threads_connected:max"
+      ]
+    },
+    "mysql:innodb_buffer_pool_hit_ratio:max": {
+      "expr": "(1 - (dbha:mysql_global_status_innodb_buffer_pool_reads:rate5m / dbha:mysql_global_status_innodb_buffer_pool_read_requests:rate5m)) * 100 and dbha:mysql_global_status_innodb_buffer_pool_read_requests:rate5m > 0",
+      "group": "mysql_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_innodb_buffer_pool_read_requests:rate5m",
+        "dbha:mysql_global_status_innodb_buffer_pool_reads:rate5m"
+      ]
+    },
+    "mysql:innodb_buffer_pool_pages_data:max": {
+      "expr": "dbha:mysql_global_status_innodb_buffer_pool_pages_data:max",
+      "group": "mysql_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_innodb_buffer_pool_pages_data:max"
+      ]
+    },
+    "mysql:innodb_deadlocks_rate:max": {
+      "expr": "dbha:mysql_global_status_innodb_deadlocks:rate5m",
+      "group": "mysql_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_innodb_deadlocks:rate5m"
+      ]
+    },
+    "mysql:innodb_row_lock_time_avg:max": {
+      "expr": "dbha:mysql_global_status_innodb_row_lock_time:rate5m",
+      "group": "mysql_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_innodb_row_lock_time:rate5m"
+      ]
+    },
+    "mysql:queries_per_second:max": {
+      "expr": "dbha:mysql_global_status_queries:rate5m",
+      "group": "mysql_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_queries:rate5m"
+      ]
+    },
+    "mysql:replication_lag_seconds:max": {
+      "expr": "dbha:mysql_slave_status_seconds_behind_master:max or dbha:mysql_replica_status_seconds_behind_source:max",
+      "group": "mysql_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_replica_status_seconds_behind_source:max",
+        "dbha:mysql_slave_status_seconds_behind_master:max"
+      ]
+    },
+    "mysql:slow_queries_rate:max": {
+      "expr": "dbha:mysql_global_status_slow_queries:rate5m",
+      "group": "mysql_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_slow_queries:rate5m"
+      ]
+    },
+    "mysql:threads_running:max": {
+      "expr": "dbha:mysql_global_status_threads_running:max",
+      "group": "mysql_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mysql_global_status_threads_running:max"
+      ]
+    },
+    "postgresql:cache_hit_ratio:max": {
+      "expr": "dbha:pg_stat_database_blks_hit:max / clamp_min(dbha:pg_stat_database_blks_hit:max + dbha:pg_stat_database_blks_read:max, 1) * 100",
+      "group": "postgresql_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_database_blks_hit:max",
+        "dbha:pg_stat_database_blks_read:max"
+      ]
+    },
+    "postgresql:connections_active:max": {
+      "expr": "dbha:pg_stat_activity_count:max{state=\"active\"}",
+      "group": "postgresql_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_activity_count:max"
+      ]
+    },
+    "postgresql:connections_total:max": {
+      "expr": "sum without(state) (dbha:pg_stat_activity_count:max)",
+      "group": "postgresql_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_activity_count:max"
+      ]
+    },
+    "postgresql:dead_tuples:max": {
+      "expr": "dbha:pg_stat_user_tables_n_dead_tup:max",
+      "group": "postgresql_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_user_tables_n_dead_tup:max"
+      ]
+    },
+    "postgresql:replication_lag_seconds:max": {
+      "expr": "dbha:pg_replication_lag:max",
+      "group": "postgresql_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_replication_lag:max"
+      ]
+    },
+    "postgresql:transactions_per_second:max": {
+      "expr": "dbha:pg_stat_database_xact_commit:rate5m + dbha:pg_stat_database_xact_rollback:rate5m",
+      "group": "postgresql_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_database_xact_commit:rate5m",
+        "dbha:pg_stat_database_xact_rollback:rate5m"
+      ]
+    },
+    "postgresql:tuples_deleted_rate:max": {
+      "expr": "dbha:pg_stat_database_tup_deleted:rate5m",
+      "group": "postgresql_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_database_tup_deleted:rate5m"
+      ]
+    },
+    "postgresql:tuples_inserted_rate:max": {
+      "expr": "dbha:pg_stat_database_tup_inserted:rate5m",
+      "group": "postgresql_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_database_tup_inserted:rate5m"
+      ]
+    },
+    "postgresql:tuples_updated_rate:max": {
+      "expr": "dbha:pg_stat_database_tup_updated:rate5m",
+      "group": "postgresql_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_stat_database_tup_updated:rate5m"
+      ]
+    },
+    "postgresql:wal_size_bytes:max": {
+      "expr": "dbha:pg_wal_directory_size_bytes:max",
+      "group": "postgresql_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:pg_wal_directory_size_bytes:max"
+      ]
+    },
+    "redis:commands_per_second:max": {
+      "expr": "dbha:redis_commands_processed_total:rate5m",
+      "group": "redis_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_commands_processed_total:rate5m"
+      ]
+    },
+    "redis:connected_clients:max": {
+      "expr": "dbha:redis_connected_clients:max",
+      "group": "redis_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_connected_clients:max"
+      ]
+    },
+    "redis:evicted_keys_rate:max": {
+      "expr": "dbha:redis_evicted_keys_total:rate5m",
+      "group": "redis_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_evicted_keys_total:rate5m"
+      ]
+    },
+    "redis:hit_rate:max": {
+      "expr": "dbha:redis_keyspace_hits_total:rate5m / (dbha:redis_keyspace_hits_total:rate5m + dbha:redis_keyspace_misses_total:rate5m) * 100",
+      "group": "redis_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_keyspace_hits_total:rate5m",
+        "dbha:redis_keyspace_misses_total:rate5m"
+      ]
+    },
+    "redis:keyspace_keys:max": {
+      "expr": "dbha:redis_db_keys:max",
+      "group": "redis_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_db_keys:max"
+      ]
+    },
+    "redis:latency_avg_usec:max": {
+      "expr": "sum without(cmd) (dbha:redis_commands_duration_seconds_total:rate5m) / clamp_min(sum without(cmd) (dbha:redis_commands_total:rate5m), 1) * 1e6",
+      "group": "redis_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_commands_duration_seconds_total:rate5m",
+        "dbha:redis_commands_total:rate5m"
+      ]
+    },
+    "redis:memory_used_bytes:max": {
+      "expr": "dbha:redis_memory_used_bytes:max",
+      "group": "redis_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_memory_used_bytes:max"
+      ]
+    },
+    "redis:memory_utilization_percent:max": {
+      "expr": "dbha:redis_memory_used_bytes:max / (dbha:redis_memory_max_bytes:max > 0) * 100",
+      "group": "redis_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:redis_memory_max_bytes:max",
+        "dbha:redis_memory_used_bytes:max"
+      ]
+    },
+    "sqlserver:batch_requests_per_second:max": {
+      "expr": "dbha:mssql_batch_requests:max",
+      "group": "sqlserver_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mssql_batch_requests:max"
+      ]
+    },
+    "sqlserver:buffer_cache_hit_ratio:max": {
+      "expr": "dbha:sqlserver_rt_buffer_cache_hit_ratio_hit_ratio:max",
+      "group": "sqlserver_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:sqlserver_rt_buffer_cache_hit_ratio_hit_ratio:max"
+      ]
+    },
+    "sqlserver:deadlocks_per_second:max": {
+      "expr": "dbha:mssql_deadlocks:max",
+      "group": "sqlserver_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mssql_deadlocks:max"
+      ]
+    },
+    "sqlserver:page_life_expectancy:max": {
+      "expr": "dbha:mssql_page_life_expectancy:max",
+      "group": "sqlserver_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mssql_page_life_expectancy:max"
+      ]
+    },
+    "sqlserver:tempdb_space_used_mb:max": {
+      "expr": "(dbha:sqlserver_deep_tempdb_usage_total_pages:max - dbha:sqlserver_deep_tempdb_usage_unallocated_pages:max) * 8 / 1024",
+      "group": "sqlserver_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:sqlserver_deep_tempdb_usage_total_pages:max",
+        "dbha:sqlserver_deep_tempdb_usage_unallocated_pages:max"
+      ]
+    },
+    "sqlserver:tempdb_space_used_ratio:max": {
+      "expr": "1 - dbha:sqlserver_deep_tempdb_usage_unallocated_pages:max / clamp_min(dbha:sqlserver_deep_tempdb_usage_total_pages:max, 1)",
+      "group": "sqlserver_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:sqlserver_deep_tempdb_usage_total_pages:max",
+        "dbha:sqlserver_deep_tempdb_usage_unallocated_pages:max"
+      ]
+    },
+    "sqlserver:user_connections:max": {
+      "expr": "sum without(database, state) (dbha:mssql_connections:max)",
+      "group": "sqlserver_legacy_prod_aliases",
+      "rule_file": "recording-rules-ha-aliases.yaml",
+      "reads": [
+        "dbha:mssql_connections:max"
+      ]
+    }
+  }
+}

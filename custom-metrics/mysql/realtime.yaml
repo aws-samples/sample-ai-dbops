@@ -1,0 +1,424 @@
+# =============================================================================
+# MySQL Tier A — Realtime (초 단위, 1~60초 조절 가능)
+# MySQL 티어 A — 실시간 (초 단위, 1~60초 조절 가능)
+# =============================================================================
+# Lightweight counters with negligible DB load.
+# DB 부하가 거의 없는 경량 카운터들.
+#
+# Sources: SHOW GLOBAL STATUS (memory), performance_schema.threads (memory),
+#          events_waits_summary_global (cumulative counter)
+#
+# Format: mysqld_exporter custom query YAML
+# AUDIT C09: information_schema.INNODB_METRICS 컬럼은 NAME / COUNT (stat_name/stat_value 아님)
+# Usage:  mysqld_exporter --collect.custom_query.hr \
+#           --collect.custom_query.hr.directory=/etc/mysql-exporter/custom-queries/realtime/
+# =============================================================================
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Active Sessions Count / 활성 세션 수
+# Lightweight snapshot from performance_schema.threads (memory table)
+# performance_schema.threads에서 경량 스냅샷 (메모리 테이블)
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_rt_active_sessions_total:
+  # FIX 2026-10-19: self-connection(CONNECTION_ID()) excluded — the exporter's own
+  # scrape connection was previously counted as +1 active session.
+  # nonaws 패턴과 동일(mysql-nonaws-custom-queries.yaml:mysql_active_sessions_total) 적용.
+  query: |
+    SELECT COUNT(*) AS active_sessions
+    FROM performance_schema.threads
+    WHERE TYPE = 'FOREGROUND'
+      AND PROCESSLIST_ID IS NOT NULL
+      AND PROCESSLIST_ID != CONNECTION_ID()
+      AND PROCESSLIST_COMMAND != 'Sleep'
+  metrics:
+    - active_sessions:
+        usage: "GAUGE"
+        description: "Current active session count excluding Sleep and the exporter's own connection / Sleep 및 익스포터 자체 연결 제외 현재 활성 세션 수"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Active Sessions by State / 상태별 활성 세션
+# AAS (Average Active Sessions) approximation via 10s snapshots
+# 10초 스냅샷으로 AAS 근사
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_rt_active_sessions_by_state:
+  # FIX 2026-10-19: 기존 쿼리는 (a) self-connection 미제외로 +1 인플레이션,
+  # (b) blank PROCESSLIST_STATE + COMMAND='Query' 를 전부 'CPU'로 단정(오분류:
+  #     blank state는 "아직 instrumented wait stage 진입 전"일 뿐 CPU 사용의 증거가 아님),
+  #     (c) blank state + COMMAND IN ('Execute','Prepare','Fetch', ...) 세션은 두 분기
+  #     어디에도 매치되지 않아 누락(과소집계)되는 문제가 있었다.
+  # nonaws 패턴(mysql-nonaws-custom-queries.yaml:mysql_active_sessions_by_state)으로 대체:
+  # blank state는 'active_unclassified'로 레이블링하고 self-connection 제외, UNION 분기 제거.
+  query: |
+    SELECT
+      COALESCE(NULLIF(PROCESSLIST_STATE, ''), 'active_unclassified') AS wait_state,
+      COUNT(*) AS session_count
+    FROM performance_schema.threads
+    WHERE TYPE = 'FOREGROUND'
+      AND PROCESSLIST_ID IS NOT NULL
+      AND PROCESSLIST_ID != CONNECTION_ID()
+      AND PROCESSLIST_COMMAND != 'Sleep'
+    GROUP BY COALESCE(NULLIF(PROCESSLIST_STATE, ''), 'active_unclassified')
+  metrics:
+    - wait_state:
+        usage: "LABEL"
+        description: "Processlist state; blank state does not prove CPU usage, labeled active_unclassified / 세션 대기 상태, 빈 상태는 CPU 증거 아님(active_unclassified로 표시)"
+    - session_count:
+        usage: "GAUGE"
+        description: "Number of active sessions in this state (AAS approximation), self-connection excluded / 해당 상태의 활성 세션 수(AAS 근사치, 자체 연결 제외)"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Key Global Status Counters / 핵심 글로벌 상태 카운터
+# SHOW GLOBAL STATUS is a memory read — zero disk I/O
+# SHOW GLOBAL STATUS는 메모리 읽기 — 디스크 I/O 없음
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_rt_global_counters:
+  query: |
+    SELECT
+      MAX(CASE WHEN VARIABLE_NAME = 'Threads_running' THEN VARIABLE_VALUE END) AS threads_running,
+      MAX(CASE WHEN VARIABLE_NAME = 'Threads_connected' THEN VARIABLE_VALUE END) AS threads_connected,
+      MAX(CASE WHEN VARIABLE_NAME = 'Innodb_row_lock_waits' THEN VARIABLE_VALUE END) AS innodb_row_lock_waits,
+      MAX(CASE WHEN VARIABLE_NAME = 'Innodb_row_lock_time' THEN VARIABLE_VALUE END) AS innodb_row_lock_time_ms,
+      MAX(CASE WHEN VARIABLE_NAME = 'Innodb_rows_read' THEN VARIABLE_VALUE END) AS innodb_rows_read,
+      MAX(CASE WHEN VARIABLE_NAME = 'Innodb_rows_inserted' THEN VARIABLE_VALUE END) AS innodb_rows_inserted,
+      MAX(CASE WHEN VARIABLE_NAME = 'Innodb_rows_updated' THEN VARIABLE_VALUE END) AS innodb_rows_updated,
+      MAX(CASE WHEN VARIABLE_NAME = 'Innodb_rows_deleted' THEN VARIABLE_VALUE END) AS innodb_rows_deleted,
+      MAX(CASE WHEN VARIABLE_NAME = 'Questions' THEN VARIABLE_VALUE END) AS questions,
+      MAX(CASE WHEN VARIABLE_NAME = 'Com_select' THEN VARIABLE_VALUE END) AS com_select,
+      MAX(CASE WHEN VARIABLE_NAME = 'Com_insert' THEN VARIABLE_VALUE END) AS com_insert,
+      MAX(CASE WHEN VARIABLE_NAME = 'Com_update' THEN VARIABLE_VALUE END) AS com_update,
+      MAX(CASE WHEN VARIABLE_NAME = 'Com_delete' THEN VARIABLE_VALUE END) AS com_delete,
+      MAX(CASE WHEN VARIABLE_NAME = 'Com_stmt_prepare' THEN VARIABLE_VALUE END) AS com_stmt_prepare,
+      MAX(CASE WHEN VARIABLE_NAME = 'Com_stmt_execute' THEN VARIABLE_VALUE END) AS com_stmt_execute,
+      MAX(CASE WHEN VARIABLE_NAME = 'Com_stmt_close' THEN VARIABLE_VALUE END) AS com_stmt_close,
+      MAX(CASE WHEN VARIABLE_NAME = 'Com_stmt_reprepare' THEN VARIABLE_VALUE END) AS com_stmt_reprepare
+    FROM performance_schema.global_status
+    WHERE VARIABLE_NAME IN (
+      'Threads_running', 'Threads_connected',
+      'Innodb_row_lock_waits', 'Innodb_row_lock_time',
+      'Innodb_rows_read', 'Innodb_rows_inserted', 'Innodb_rows_updated', 'Innodb_rows_deleted',
+      'Questions', 'Com_select', 'Com_insert', 'Com_update', 'Com_delete',
+      'Com_stmt_prepare', 'Com_stmt_execute', 'Com_stmt_close', 'Com_stmt_reprepare'
+    )
+  metrics:
+    - threads_running:
+        usage: "GAUGE"
+        description: "Currently executing threads / 현재 실행 중인 스레드 수"
+    - threads_connected:
+        usage: "GAUGE"
+        description: "Currently connected threads / 현재 연결된 스레드 수"
+    - innodb_row_lock_waits:
+        usage: "COUNTER"
+        description: "InnoDB row lock wait count / InnoDB 행 락 대기 횟수"
+    - innodb_row_lock_time_ms:
+        usage: "COUNTER"
+        description: "InnoDB row lock total wait time (ms) / InnoDB 행 락 총 대기 시간(ms)"
+    - innodb_rows_read:
+        usage: "COUNTER"
+        description: "InnoDB rows read / InnoDB 읽은 행 수"
+    - innodb_rows_inserted:
+        usage: "COUNTER"
+        description: "InnoDB rows inserted / InnoDB 삽입된 행 수"
+    - innodb_rows_updated:
+        usage: "COUNTER"
+        description: "InnoDB rows updated / InnoDB 갱신된 행 수"
+    - innodb_rows_deleted:
+        usage: "COUNTER"
+        description: "InnoDB rows deleted / InnoDB 삭제된 행 수"
+    - questions:
+        usage: "COUNTER"
+        description: "Total statements executed / 실행된 총 문장 수"
+    - com_select:
+        usage: "COUNTER"
+        description: "SELECT statement count / SELECT 문 수"
+    - com_insert:
+        usage: "COUNTER"
+        description: "INSERT statement count / INSERT 문 수"
+    - com_update:
+        usage: "COUNTER"
+        description: "UPDATE statement count / UPDATE 문 수"
+    - com_delete:
+        usage: "COUNTER"
+        description: "DELETE statement count / DELETE 문 수"
+    - com_stmt_prepare:
+        usage: "COUNTER"
+        description: "Cumulative Com_stmt_prepare; use rate with reset checks, not an interval total / 누적값, 기간·리셋 확인 필요"
+    - com_stmt_execute:
+        usage: "COUNTER"
+        description: "Cumulative Com_stmt_execute; use rate with reset checks, not an interval total / 누적값, 기간·리셋 확인 필요"
+    - com_stmt_close:
+        usage: "COUNTER"
+        description: "Cumulative Com_stmt_close; use rate with reset checks, not an interval total / 누적값, 기간·리셋 확인 필요"
+    - com_stmt_reprepare:
+        usage: "COUNTER"
+        description: "Cumulative Com_stmt_reprepare; use rate with reset checks, not an interval total / 누적값, 기간·리셋 확인 필요"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# InnoDB Lock Wait Status / InnoDB 락 대기 상태
+# Current lock waits — critical for alerting
+# 현재 락 대기 — 알림 대상
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_rt_innodb_lock_waits:
+  query: |
+    SELECT
+      COUNT(*) AS lock_wait_count,
+      COALESCE(MAX(TIMESTAMPDIFF(SECOND, trx_wait_started, NOW())), 0) AS max_wait_seconds,
+      COALESCE(AVG(TIMESTAMPDIFF(SECOND, trx_wait_started, NOW())), 0) AS avg_wait_seconds
+    FROM information_schema.innodb_trx
+    WHERE trx_state = 'LOCK WAIT'
+  metrics:
+    - lock_wait_count:
+        usage: "GAUGE"
+        description: "Transactions currently waiting for locks / 현재 락 대기 중인 트랜잭션 수"
+    - max_wait_seconds:
+        usage: "GAUGE"
+        description: "Longest lock wait duration (seconds) / 가장 긴 락 대기 시간(초)"
+    - avg_wait_seconds:
+        usage: "GAUGE"
+        description: "Average lock wait duration (seconds) / 평균 락 대기 시간(초)"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# InnoDB Transaction Status / InnoDB 트랜잭션 상태
+# Detect long-running transactions before they cause problems
+# 문제 발생 전 장시간 트랜잭션 감지
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_rt_innodb_trx_status:
+  query: |
+    SELECT
+      trx_state AS state,
+      COUNT(*) AS count,
+      COALESCE(MAX(TIMESTAMPDIFF(SECOND, trx_started, NOW())), 0) AS max_duration_seconds
+    FROM information_schema.innodb_trx
+    GROUP BY trx_state
+  metrics:
+    - state:
+        usage: "LABEL"
+        description: "Transaction state (RUNNING, LOCK WAIT, etc.) / 트랜잭션 상태"
+    - count:
+        usage: "GAUGE"
+        description: "Transaction count in this state / 해당 상태의 트랜잭션 수"
+    - max_duration_seconds:
+        usage: "GAUGE"
+        description: "Longest transaction duration in this state (seconds) / 해당 상태 최장 트랜잭션 시간(초)"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Wait Events Summary (Cumulative Counters) / 대기 이벤트 요약 (누적 카운터)
+# events_waits_summary_global is a cumulative counter table — safe for HR
+# events_waits_summary_global은 누적 카운터 테이블 — HR에 안전
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_rt_wait_events_by_category:
+  query: |
+    SELECT
+      SUBSTRING_INDEX(EVENT_NAME, '/', 2) AS wait_category,
+      SUM(COUNT_STAR) AS total_count,
+      SUM(SUM_TIMER_WAIT) / 1000000000000 AS total_wait_seconds
+    FROM performance_schema.events_waits_summary_global_by_event_name
+    WHERE EVENT_NAME != 'idle'
+      AND COUNT_STAR > 0
+    GROUP BY SUBSTRING_INDEX(EVENT_NAME, '/', 2)
+    ORDER BY total_wait_seconds DESC
+  metrics:
+    - wait_category:
+        usage: "LABEL"
+        description: "Wait event category (io/file, synch/mutex, lock, etc.) / 대기 이벤트 카테고리"
+    - total_count:
+        usage: "COUNTER"
+        description: "Cumulative wait event count / 누적 대기 이벤트 횟수"
+    - total_wait_seconds:
+        usage: "COUNTER"
+        description: "Cumulative wait time (seconds) / 누적 대기 시간(초)"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# InnoDB Redo Log Contention / InnoDB Redo Log 경합
+# Log buffer waits are a symptom, not proof that redo files must grow.
+# log_waits는 버퍼/쓰기 경로의 증상이며 파일 증설 근거로 단정하지 않는다.
+# Disabled/missing INNODB_METRICS values stay NULL; enabled flags distinguish disabled from zero.
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_rt_innodb_redo_log:
+  query: |
+    SELECT
+      MAX(CASE WHEN NAME = 'log_waits' AND STATUS = 'enabled' THEN `COUNT` END) AS log_waits,
+      MAX(CASE WHEN NAME = 'log_write_requests' AND STATUS = 'enabled' THEN `COUNT` END) AS log_write_requests,
+      MAX(CASE WHEN NAME = 'log_writes' AND STATUS = 'enabled' THEN `COUNT` END) AS log_writes,
+      MAX(CASE WHEN NAME = 'os_log_pending_writes' AND STATUS = 'enabled' THEN `COUNT` END) AS os_log_pending_writes,
+      MAX(CASE WHEN NAME = 'log_lsn_checkpoint_age' AND STATUS = 'enabled' THEN `COUNT` END) AS log_checkpoint_age,
+      MAX(CASE WHEN NAME = 'log_waits' THEN CASE WHEN STATUS = 'enabled' THEN 1 WHEN STATUS = 'disabled' THEN 0 ELSE NULL END END) AS log_waits_enabled,
+      MAX(CASE WHEN NAME = 'log_write_requests' THEN CASE WHEN STATUS = 'enabled' THEN 1 WHEN STATUS = 'disabled' THEN 0 ELSE NULL END END) AS log_write_requests_enabled,
+      MAX(CASE WHEN NAME = 'log_writes' THEN CASE WHEN STATUS = 'enabled' THEN 1 WHEN STATUS = 'disabled' THEN 0 ELSE NULL END END) AS log_writes_enabled,
+      MAX(CASE WHEN NAME = 'os_log_pending_writes' THEN CASE WHEN STATUS = 'enabled' THEN 1 WHEN STATUS = 'disabled' THEN 0 ELSE NULL END END) AS os_log_pending_writes_enabled,
+      MAX(CASE WHEN NAME = 'log_lsn_checkpoint_age' THEN CASE WHEN STATUS = 'enabled' THEN 1 WHEN STATUS = 'disabled' THEN 0 ELSE NULL END END) AS log_checkpoint_age_enabled
+    FROM information_schema.innodb_metrics
+    WHERE NAME IN (
+      'log_waits', 'log_write_requests', 'log_writes',
+      'os_log_pending_writes', 'log_lsn_checkpoint_age'
+    )
+  metrics:
+    - log_waits:
+        usage: "COUNTER"
+        description: "Redo log buffer space waits / Redo Log 버퍼 공간 대기 횟수"
+    - log_write_requests:
+        usage: "COUNTER"
+        description: "Redo log write requests / Redo Log 쓰기 요청 수"
+    - log_writes:
+        usage: "COUNTER"
+        description: "Redo log physical writes / Redo Log 물리 쓰기 수"
+    - os_log_pending_writes:
+        usage: "GAUGE"
+        description: "OS-level pending redo log writes / OS 레벨 redo log 대기 쓰기 수"
+    - log_checkpoint_age:
+        usage: "GAUGE"
+        description: "Checkpoint age (current LSN - last checkpoint LSN) / 체크포인트 Age"
+    - log_waits_enabled:
+        usage: "GAUGE"
+        description: "log_waits enabled=1, disabled=0, absent/unknown=NULL; disabled count is not a healthy zero"
+    - log_write_requests_enabled:
+        usage: "GAUGE"
+        description: "log_write_requests enabled=1, disabled=0, absent/unknown=NULL; disabled count is not a healthy zero"
+    - log_writes_enabled:
+        usage: "GAUGE"
+        description: "log_writes enabled=1, disabled=0, absent/unknown=NULL; disabled count is not a healthy zero"
+    - os_log_pending_writes_enabled:
+        usage: "GAUGE"
+        description: "os_log_pending_writes enabled=1, disabled=0, absent/unknown=NULL; disabled count is not a healthy zero"
+    - log_checkpoint_age_enabled:
+        usage: "GAUGE"
+        description: "log_lsn_checkpoint_age enabled=1, disabled=0, absent/unknown=NULL; disabled count is not a healthy zero"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# InnoDB Mutex/Semaphore Contention / InnoDB Mutex/세마포어 경합
+# High mutex waits indicate internal contention issues
+# 높은 mutex 대기는 내부 경합 문제를 의미
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_rt_innodb_mutex_contention:
+  query: |
+    SELECT
+      MAX(CASE WHEN NAME = 'innodb_rwlock_s_spin_waits' THEN `COUNT` END) AS rwlock_s_spin_waits,
+      MAX(CASE WHEN NAME = 'innodb_rwlock_x_spin_waits' THEN `COUNT` END) AS rwlock_x_spin_waits,
+      MAX(CASE WHEN NAME = 'innodb_rwlock_sx_spin_waits' THEN `COUNT` END) AS rwlock_sx_spin_waits,
+      MAX(CASE WHEN NAME = 'innodb_rwlock_s_os_waits' THEN `COUNT` END) AS rwlock_s_os_waits,
+      MAX(CASE WHEN NAME = 'innodb_rwlock_x_os_waits' THEN `COUNT` END) AS rwlock_x_os_waits,
+      MAX(CASE WHEN NAME = 'innodb_rwlock_sx_os_waits' THEN `COUNT` END) AS rwlock_sx_os_waits
+    FROM information_schema.innodb_metrics
+    WHERE NAME LIKE 'innodb_rwlock%'
+  metrics:
+    - rwlock_s_spin_waits:
+        usage: "COUNTER"
+        description: "Shared(S) RW-lock spin wait count / 공유(S) RW-lock spin wait 횟수"
+    - rwlock_x_spin_waits:
+        usage: "COUNTER"
+        description: "Exclusive(X) RW-lock spin wait count / 배타(X) RW-lock spin wait 횟수"
+    - rwlock_sx_spin_waits:
+        usage: "COUNTER"
+        description: "SX RW-lock spin wait count / SX RW-lock spin wait 횟수"
+    - rwlock_s_os_waits:
+        usage: "COUNTER"
+        description: "Shared(S) RW-lock OS wait count (kernel wait) / 공유(S) RW-lock OS wait 횟수"
+    - rwlock_x_os_waits:
+        usage: "COUNTER"
+        description: "Exclusive(X) RW-lock OS wait count (kernel wait) / 배타(X) RW-lock OS wait 횟수"
+    - rwlock_sx_os_waits:
+        usage: "COUNTER"
+        description: "SX RW-lock OS wait count (kernel wait) / SX RW-lock OS wait 횟수"
+
+# =============================================================================
+# [추가 2026-10-14] 공백형 — 락 대기 "엣지"와 메타데이터 락 대기 집계
+#
+# 분류 근거 (target/definition/unit/time-semantics/statistical-scope 전부 대조):
+#  - CloudWatch 네이티브(Aurora MySQL)는 BlockedTransactions / Deadlocks / RowLockTime /
+#    ActiveTransactions 를 제공한다(아래 '대기 건수' 자체는 중복 가능).
+#    그러나 대기자↔블로커 **쌍(엣지)** 수, 서로 다른 블로커 수, 블로커가 동시에 대기자인
+#    "체인" 신호는 어떤 네이티브 지표에도 없다 → 공백.
+#  - mysqld_exporter v0.16 의 어떤 collector 도 performance_schema.data_lock_waits /
+#    metadata_locks 를 읽지 않는다(README collector 표에 해당 항목 없음) → 공백.
+#  - 기존 custom: mysql_rt_innodb_lock_waits(대기 건수/최대·평균 대기초, realtime.yaml:143),
+#    mysql_std_lock_type_distribution(락 유형·모드별 개수, standard.yaml:182) 뿐 —
+#    엣지/체인/MDL 은 없음.
+#
+# 설계 제약: 집계만(행 dump 금지), 라벨 없음(저카디널리티), 세션 식별자 비노출,
+#           MAX_EXECUTION_TIME 힌트로 비용 상한. 상세 증거(엣지 목록·대기 객체)는
+#           ai-agent/tools/diagnostic_evidence_tools.py 온디맨드 레이어가 담당.
+# =============================================================================
+
+mysql_rt_lock_wait_edges:
+  query: |
+    SELECT /*+ MAX_EXECUTION_TIME(1000) */
+      COUNT(*) AS edge_count,
+      COUNT(DISTINCT w.BLOCKING_THREAD_ID)   AS distinct_blockers,
+      COUNT(DISTINCT w.REQUESTING_THREAD_ID) AS distinct_waiters,
+      COUNT(DISTINCT CASE
+              WHEN w.BLOCKING_THREAD_ID IN (
+                SELECT w2.REQUESTING_THREAD_ID FROM performance_schema.data_lock_waits w2)
+              THEN w.BLOCKING_THREAD_ID END)  AS chained_blockers
+    FROM performance_schema.data_lock_waits w
+  metrics:
+    - edge_count:
+        usage: "GAUGE"
+        description: "Waiter-blocker lock wait edges (current snapshot) / 현재 락 대기 엣지(대기자-블로커 쌍) 수"
+    - distinct_blockers:
+        usage: "GAUGE"
+        description: "Distinct blocking threads; root cause needs full edges and identity / 블로커 수, 원인 확정 아님"
+    - distinct_waiters:
+        usage: "GAUGE"
+        description: "Distinct waiting threads / 서로 다른 대기 스레드 수 (영향 범위 하한)"
+    - chained_blockers:
+        usage: "GAUGE"
+        description: "Blockers also waiting (hold-and-wait snapshot); does not prove root or exact depth / 대기 중인 블로커 수, 루트·깊이 확정 아님"
+
+mysql_rt_metadata_lock_pending:
+  query: |
+    SELECT /*+ MAX_EXECUTION_TIME(1000) */
+      COUNT(*) AS pending_count,
+      COUNT(DISTINCT ml.OBJECT_TYPE, COALESCE(ml.OBJECT_SCHEMA, ''),
+                            COALESCE(ml.OBJECT_NAME, '')) AS pending_objects,
+      CASE WHEN COUNT(*) = 0 THEN 0 ELSE MAX(th.PROCESSLIST_TIME) END AS max_pending_seconds
+    FROM performance_schema.metadata_locks ml
+    LEFT JOIN performance_schema.threads th ON th.THREAD_ID = ml.OWNER_THREAD_ID
+    WHERE ml.LOCK_STATUS = 'PENDING'
+  metrics:
+    - pending_count:
+        usage: "GAUGE"
+        description: "Pending metadata lock requests (DDL/table queue) / 대기 중(PENDING) 메타데이터 락 요청 수"
+    - pending_objects:
+        usage: "GAUGE"
+        description: "Distinct objects with pending MDL / PENDING MDL 이 걸린 서로 다른 객체 수"
+    - max_pending_seconds:
+        usage: "GAUGE"
+        description: "Max PROCESSLIST_TIME of pending MDL requesters; not exact MDL wait duration or a guaranteed lower bound / 요청자 현재 상태 경과, 신원 결측은 NULL"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Connections by User/Host (MY-003 gap close, own-mysql-audit-20261015)
+# 사용자/호스트 조합별 연결 수 — EP(innodb_metrics/info_schema.processlist는
+# 상태별 카운트만)와 기존 custom 모두 이 차원을 제공하지 않던 공백을 메움.
+# performance_schema.threads는 메모리 테이블(실제 연결 수만큼의 행, 보통
+# 수십~수백)이라 비용이 낮고, USER/HOST는 애플리케이션 계정 수준에서 보통
+# 저카디널리티(개별 클라이언트 IP가 아닌 접속계정x호스트 조합)이므로 기본
+# wired(O)로 둔다. 카디널리티가 비정상적으로 커지면(예: 호스트별 임시 포트
+# 포함 등) 운영 중 재검토.
+# ─────────────────────────────────────────────────────────────────────────────
+mysql_rt_connections_by_user_host:
+  query: |
+    SELECT
+      COALESCE(PROCESSLIST_USER, 'unknown') AS db_user,
+      COALESCE(PROCESSLIST_HOST, 'unknown') AS db_host,
+      COUNT(*) AS connection_count
+    FROM performance_schema.threads
+    WHERE TYPE = 'FOREGROUND'
+      AND PROCESSLIST_ID IS NOT NULL
+    GROUP BY PROCESSLIST_USER, PROCESSLIST_HOST
+  metrics:
+    - db_user:
+        usage: "LABEL"
+        description: "DB account connected / 연결된 DB 계정"
+    - db_host:
+        usage: "LABEL"
+        description: "Client host (or host:port form per MySQL version) / 접속 클라이언트 호스트"
+    - connection_count:
+        usage: "GAUGE"
+        description: "Current connection count for this user/host combination / 해당 사용자/호스트 조합의 현재 연결 수"

@@ -1,0 +1,285 @@
+# =============================================================================
+# promtool unit tests — exporter HA semantics of alerting/amp-alert-rules-complete.yaml
+# =============================================================================
+# Run (offline, no cluster/AWS/AMP/network):
+#   ~/.aki/tmp/prometheus-ha-test-2.54.1/promtool.exe test rules \
+#       workshop/alerting/tests/ha_alert_rules_test.yaml
+#
+# Job labels are the ones the ACTIVE deploy script renders (workshop/deploy-all.sh):
+# mysql / postgresql / mssql / redis plus the sidecar jobs mysql-sqlexporter /
+# mssql-sqlexporter. No *-exporter job exists in the scrape pipeline.
+# =============================================================================
+rule_files:
+  - ../../prometheus/recording-rules-ha-canonical.yaml
+  - ../amp-alert-rules-complete.yaml
+  - ../../ha-config/amp-recording-rules-ha.yaml
+
+evaluation_interval: 30s
+
+tests:
+  # ---------------------------------------------------------------------------
+  # W1 두 replica 정상 -> raw alert-only leaf 가 replica 당 2건이 아니라 1건으로 dedup
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: W1_two_live_replicas_single_alert
+    input_series:
+      - series: 'up{job="mysql-sqlexporter",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysql-sqlexp-a"}'
+        values: '1x30'
+      - series: 'up{job="mysql-sqlexporter",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysql-sqlexp-b"}'
+        values: '1x30'
+      - series: 'mysql_rt_lock_wait_edges_chained_blockers{job="mysql-sqlexporter",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysql-sqlexp-a"}'
+        values: '1x30'
+      - series: 'mysql_rt_lock_wait_edges_chained_blockers{job="mysql-sqlexporter",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysql-sqlexp-b"}'
+        values: '2x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: MySQLLockWaitChainDetected
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              category: mysql
+              db_engine: mysql
+              account_id: "111122223333"
+              region: ap-northeast-2
+              namespace: observability
+              job: mysql-sqlexporter
+              instance: mysql-demo
+              db_instance: mysql-demo
+            exp_annotations:
+              summary: "MySQL 락 대기 체인 감지: mysql-demo"
+              description: "스스로도 대기 중인 블로커가 2개 있습니다 (체인 깊이 2 이상 신호)."
+              current_value: "2"
+              threshold: "0"
+              runbook_url: "https://wiki.internal/runbook/mysql-lock-wait-chain"
+      - eval_time: 10m
+        alertname: AllReplicasDown
+        exp_alerts: []
+
+  # ---------------------------------------------------------------------------
+  # W2 replica 1개 사망 -> 생존 replica 값만 남고 AllReplicasDown 미발화
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: W2_one_replica_dead_survivor_only
+    input_series:
+      - series: 'up{job="mysql-sqlexporter",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysql-sqlexp-a"}'
+        values: '0x30'
+      - series: 'up{job="mysql-sqlexporter",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysql-sqlexp-b"}'
+        values: '1x30'
+      - series: 'mysql_rt_metadata_lock_pending_max_pending_seconds{job="mysql-sqlexporter",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysql-sqlexp-a"}'
+        values: '99x30'
+      - series: 'mysql_rt_metadata_lock_pending_max_pending_seconds{job="mysql-sqlexporter",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysql-sqlexp-b"}'
+        values: '40x30'
+    promql_expr_test:
+      - expr: |
+          max without(pod, node, container, endpoint, pod_template_hash) (
+            mysql_rt_metadata_lock_pending_max_pending_seconds
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+            and ((time() - timestamp(mysql_rt_metadata_lock_pending_max_pending_seconds)) <= 90)
+          )
+        eval_time: 10m
+        exp_samples:
+          - labels: '{account_id="111122223333",db_engine="mysql",db_instance="mysql-demo",instance="mysql-demo",job="mysql-sqlexporter",namespace="observability",region="ap-northeast-2"}'
+            value: 40
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AllReplicasDown
+        exp_alerts: []
+
+  # ---------------------------------------------------------------------------
+  # W3 두 replica 모두 사망 -> AllReplicasDown 발화 + gate 된 leaf 는 NO_DATA
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: W3_both_replicas_dead
+    input_series:
+      - series: 'up{job="mysql-sqlexporter",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysql-sqlexp-a"}'
+        values: '0x30'
+      - series: 'up{job="mysql-sqlexporter",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysql-sqlexp-b"}'
+        values: '0x30'
+      - series: 'mysql_rt_lock_wait_edges_chained_blockers{job="mysql-sqlexporter",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysql-sqlexp-a"}'
+        values: '3x30'
+      - series: 'mysql_rt_lock_wait_edges_chained_blockers{job="mysql-sqlexporter",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysql-sqlexp-b"}'
+        values: '3x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: MySQLLockWaitChainDetected
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: AllReplicasDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              category: infrastructure
+              account_id: "111122223333"
+              region: ap-northeast-2
+              db_instance: mysql-demo
+            exp_annotations:
+              summary: "\U0001F6A8 모든 Exporter Replica 다운: mysql-demo"
+              description: "mysql-demo 의 모든 Exporter Pod 이 다운 — 메트릭 수집 완전 중단."
+              runbook_url: "https://wiki.internal/runbook/all-replicas-down"
+
+  # ---------------------------------------------------------------------------
+  # W4 up==1 이지만 샘플이 오래된(hung) replica -> gate 제외, AllReplicasDown 발화
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: W4_stale_up_sample
+    input_series:
+      - series: 'up{job="mysql-sqlexporter",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysql-sqlexp-a"}'
+        values: '1x4'
+      - series: 'up{job="mysql-sqlexporter",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysql-sqlexp-b"}'
+        values: '1x4'
+    promql_expr_test:
+      - expr: dbha:exporter_live
+        eval_time: 4m
+        exp_samples: []
+    alert_rule_test:
+      # 240s 에 gate 가 꺼지고 for:30s 를 채운 뒤 발화하므로 5m 에서 확인한다.
+      - eval_time: 5m
+        alertname: AllReplicasDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              category: infrastructure
+              account_id: "111122223333"
+              region: ap-northeast-2
+              db_instance: mysql-demo
+            exp_annotations:
+              summary: "\U0001F6A8 모든 Exporter Replica 다운: mysql-demo"
+              description: "mysql-demo 의 모든 Exporter Pod 이 다운 — 메트릭 수집 완전 중단."
+              runbook_url: "https://wiki.internal/runbook/all-replicas-down"
+
+  # ---------------------------------------------------------------------------
+  # W5 다른 계정의 동일 db_instance 이름이 합쳐지지 않는다
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: W5_cross_account_same_db_name_not_merged
+    input_series:
+      - series: 'up{job="mysql-sqlexporter",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysql-sqlexp-a"}'
+        values: '0x30'
+      - series: 'up{job="mysql-sqlexporter",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="999988887777",region="ap-northeast-2",pod="mysql-sqlexp-z"}'
+        values: '1x30'
+    promql_expr_test:
+      - expr: |
+          max by (account_id, region, db_instance) (
+            (up{job=~"mysql-sqlexporter|mssql-sqlexporter"} == bool 1)
+            * ((time() - timestamp(up{job=~"mysql-sqlexporter|mssql-sqlexporter"})) <= bool 90)
+          )
+        eval_time: 10m
+        exp_samples:
+          - labels: '{account_id="111122223333",db_instance="mysql-demo",region="ap-northeast-2"}'
+            value: 0
+          - labels: '{account_id="999988887777",db_instance="mysql-demo",region="ap-northeast-2"}'
+            value: 1
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AllReplicasDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              category: infrastructure
+              account_id: "111122223333"
+              region: ap-northeast-2
+              db_instance: mysql-demo
+            exp_annotations:
+              summary: "\U0001F6A8 모든 Exporter Replica 다운: mysql-demo"
+              description: "mysql-demo 의 모든 Exporter Pod 이 다운 — 메트릭 수집 완전 중단."
+              runbook_url: "https://wiki.internal/runbook/all-replicas-down"
+
+  # ---------------------------------------------------------------------------
+  # W6 기본 job 2개 정상 + 같은 DB 의 사이드카 job 1개만 생존(HA 열화)
+  #    -> 과거 db:exporter_live_replicas(job 중 최댓값=2)로는 보이지 않았다.
+  #       job 단위 판정으로 사이드카 job 만 ExporterReplicaDown, 전면 다운은 미발화.
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: W6_base2_sidecar1_degraded_per_job
+    input_series:
+      - series: 'up{job="mysql",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysqld-exp-a"}'
+        values: '1x30'
+      - series: 'up{job="mysql",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysqld-exp-b"}'
+        values: '1x30'
+      - series: 'up{job="mysql-sqlexporter",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysql-sqlexp-a"}'
+        values: '1x30'
+      - series: 'up{job="mysql-sqlexporter",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysql-sqlexp-b"}'
+        values: '0x30'
+    promql_expr_test:
+      - expr: dbha:exporter_live_replicas_by_job
+        eval_time: 10m
+        exp_samples:
+          - labels: 'dbha:exporter_live_replicas_by_job{account_id="111122223333",db_engine="mysql",db_instance="mysql-demo",job="mysql",region="ap-northeast-2"}'
+            value: 2
+          - labels: 'dbha:exporter_live_replicas_by_job{account_id="111122223333",db_engine="mysql",db_instance="mysql-demo",job="mysql-sqlexporter",region="ap-northeast-2"}'
+            value: 1
+      # 과거 식(job 중 최댓값)은 2 라 열화를 감지하지 못한다 — 대비 증거
+      - expr: db:exporter_live_replicas
+        eval_time: 10m
+        exp_samples:
+          - labels: 'db:exporter_live_replicas{account_id="111122223333",db_engine="mysql",db_instance="mysql-demo",region="ap-northeast-2"}'
+            value: 2
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ExporterReplicaDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              account_id: "111122223333"
+              region: ap-northeast-2
+              db_instance: mysql-demo
+              db_engine: mysql
+              job: mysql-sqlexporter
+            exp_annotations:
+              summary: "Exporter HA 열화: mysql-demo"
+              description: |
+                mysql-demo (mysql) job=mysql-sqlexporter 의 Exporter 중
+                1개가 다운/정지(stale)되었습니다. 모니터링은 계속되지만 HA가 보장되지 않습니다.
+                신선한 Pod 수: 1개
+      - eval_time: 10m
+        alertname: AllExporterReplicasDown
+        exp_alerts: []
+
+  # ---------------------------------------------------------------------------
+  # W7 기본 job 2개 정상 + 사이드카 job 전멸(0) -> 사이드카 job 만 전면 다운으로 발화.
+  #    (db:exporter_live_replicas 는 여전히 2 라 과거 식은 침묵했다.)
+  # ---------------------------------------------------------------------------
+  - interval: 30s
+    name: W7_base2_sidecar0_all_down_per_job
+    input_series:
+      - series: 'up{job="mysql",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysqld-exp-a"}'
+        values: '1x30'
+      - series: 'up{job="mysql",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysqld-exp-b"}'
+        values: '1x30'
+      - series: 'up{job="mysql-sqlexporter",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysql-sqlexp-a"}'
+        values: '0x30'
+      - series: 'up{job="mysql-sqlexporter",instance="mysql-demo",db_instance="mysql-demo",db_engine="mysql",namespace="observability",account_id="111122223333",region="ap-northeast-2",pod="mysql-sqlexp-b"}'
+        values: '0x30'
+    promql_expr_test:
+      - expr: dbha:exporter_live_replicas_by_job
+        eval_time: 10m
+        exp_samples:
+          - labels: 'dbha:exporter_live_replicas_by_job{account_id="111122223333",db_engine="mysql",db_instance="mysql-demo",job="mysql",region="ap-northeast-2"}'
+            value: 2
+          - labels: 'dbha:exporter_live_replicas_by_job{account_id="111122223333",db_engine="mysql",db_instance="mysql-demo",job="mysql-sqlexporter",region="ap-northeast-2"}'
+            value: 0
+      - expr: db:exporter_live_replicas
+        eval_time: 10m
+        exp_samples:
+          - labels: 'db:exporter_live_replicas{account_id="111122223333",db_engine="mysql",db_instance="mysql-demo",region="ap-northeast-2"}'
+            value: 2
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AllExporterReplicasDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              account_id: "111122223333"
+              region: ap-northeast-2
+              db_instance: mysql-demo
+              db_engine: mysql
+              job: mysql-sqlexporter
+            exp_annotations:
+              summary: "모니터링 중단: mysql-demo"
+              description: |
+                mysql-demo (mysql) job=mysql-sqlexporter 의 모든
+                Exporter가 다운되었거나 신선한 샘플을 내지 못합니다. dbha:* 캐노니컬 시계열은
+                이 시점부터 NO_DATA(0 이나 직전 값 유지가 아님)입니다. 즉시 확인 필요.

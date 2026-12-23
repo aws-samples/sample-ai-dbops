@@ -1,0 +1,87 @@
+# Daily parameter/object snapshot and previous-day comparison.
+# Everything below is an EXAMPLE and is never enabled automatically: with enabled:false and an
+# empty servers list this file validates (exit 0) and runs nothing.
+# Daily activation is per server and independent of gold/silver/bronze collection grades.
+version: 1
+enabled: false
+
+poll_seconds: 30            # scheduler pass interval; the run itself happens once per local day
+lease_seconds: 1800         # durable ownership of one server/day; a crashed owner is taken over after this
+max_notify_attempts: 5      # bounded SNS retries from the journal, never a publish loop
+notify_retry_seconds: 300   # minimum wait between notice retries
+max_changes_per_notice: 100 # per category; the notice carries omitted_count only. The omitted items are
+                            # NOT written to the journal: the encrypted snapshots remain the only
+                            # complete record, so a full diff needs the two stored objects.
+
+storage:
+  # Encrypted snapshots are the source of truth. Bucket, prefix and CMK must be explicit;
+  # no account default key and no plaintext copy on disk. Retention is performed as bounded
+  # DeleteObject calls from the local index - no S3 lifecycle rule is created remotely.
+  bucket: ""                # e.g. ai-dbops-daily-snapshots-123456789012
+  prefix: ""                # e.g. daily-snapshots
+  kms_key_arn: ""           # e.g. arn:aws:kms:ap-northeast-2:123456789012:key/0000...
+  retention_days: 30        # configurable; expired snapshots are deleted even if that ends a baseline,
+                            # and the following comparison explains the gap instead of inventing history
+  max_deletes_per_run: 50
+
+notifications:
+  topic_arn: ""             # existing SNS topic, e.g. arn:aws:sns:ap-northeast-2:123456789012:ai-dbops-reports
+
+redaction:
+  # Reader-side second barrier: collectors must not emit secrets at all. Names matching
+  # sensitive_name_patterns are published as <redacted>; value_allowlist overrides a match.
+  sensitive_name_patterns:
+    - "(?i)pass(word|wd)?"
+    - "(?i)secret"
+    - "(?i)credential"
+    - "(?i)token"
+    - "(?i)private[_-]?key"
+    - "(?i)auth(entication)?[_-]?(string|hash|plugin)"
+    - "(?i)ssl[_-]?(key|cert)"
+    - "(?i)keyring"
+    - "(?i)api[_-]?key"
+  value_allowlist: []
+  max_value_chars: 256
+
+servers: []
+# servers:
+#   - server_id: "123456789012/ap-northeast-2/db-prod-1"   # account/region qualified, unique
+#     db_identifier: db-prod-1
+#     engine: mysql            # mysql | postgresql | sqlserver | oracle | valkey | dynamodb
+#     enabled: true            # per-server switch, independent of collection grade
+#     timezone: Asia/Seoul     # explicit IANA zone; the container's UTC default is never assumed
+#     run_at: "02:30"          # local HH:MM; only today's local date is ever due
+#     region: ap-northeast-2
+#     secret_id: arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:dbops/db-prod-1
+#     endpoint:
+#       host: db-prod-1.cluster-abc.ap-northeast-2.rds.amazonaws.com
+#       port: 3306
+#     timeout_seconds: 60
+#     retention_days: 30       # optional per-server override of storage.retention_days
+#     options:                 # opaque to the scheduler; the collectors module owns their semantics
+#       # mysql/postgresql/sqlserver REQUIRE an explicit databases list (no blind cross-database scan);
+#       # oracle REQUIRES schemas. Replace every placeholder below with your own values.
+#       databases: ["appdb"]
+#       max_databases: 5
+#       max_objects_per_scope: 2000
+#       tls_required: true
+#       tls_ca_bundle: /etc/ssl/certs/rds-combined-ca-bundle.pem   # placeholder path, mount your own
+#
+#   # - server_id: "123456789012/ap-northeast-2/pg-prod-1"
+#   #   engine: postgresql
+#   #   options: {databases: ["appdb"], tls_ca_bundle: /etc/ssl/certs/rds-combined-ca-bundle.pem}
+#   # - server_id: "123456789012/ap-northeast-2/ora-prod-1"
+#   #   engine: oracle
+#   #   options: {schemas: ["APP"], service_name: ORCL}
+#   # - server_id: "123456789012/ap-northeast-2/mssql-prod-1"
+#   #   engine: sqlserver
+#   #   options: {databases: ["appdb"], odbc_driver: "ODBC Driver 18 for SQL Server"}
+#   # - server_id: "123456789012/ap-northeast-2/valkey-prod-1"
+#   #   engine: valkey
+#   #   options: {valkey_source: elasticache, elasticache_replication_group_id: valkey-prod-1}
+#   # - server_id: "123456789012/ap-northeast-2/ddb-prod"
+#   #   engine: dynamodb          # no secret_id
+#   #   options: {dynamodb_max_tables: 200}
+#
+# These examples are syntactically runnable shapes, not verified live targets: the identifiers,
+# ARNs and certificate path must be replaced before anything is enabled.

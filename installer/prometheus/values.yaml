@@ -1,0 +1,400 @@
+# =============================================================================
+# Prometheus Helm Values - Production Monitoring Platform
+# prometheus-community/prometheus chart 설정
+# =============================================================================
+# 용도: Amazon Managed Prometheus(AMP)로 메트릭 전송을 위한 Prometheus 설정
+# 차트: prometheus-community/prometheus
+# 설치: helm install prometheus prometheus-community/prometheus -f values.yaml
+#
+# ⚠️ [P-ARCH-1] 이 파일은 "수동 설치" 시 사용하는 참고용 values 입니다.
+#   자동 배포(deploy.sh)는 이 파일을 읽지 않고 .generated/prometheus-values.yaml 을
+#   동적 생성하여 사용합니다. 아래 kube-state-metrics / node-exporter 설정은
+#   deploy.sh 의 동적 생성값(enabled: true)과 일치시켰습니다.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Global Settings / 전역 설정
+# -----------------------------------------------------------------------------
+server:
+  # Remote Write to Amazon Managed Prometheus (AMP)
+  # AMP 원격 쓰기 설정 - SigV4 인증 사용
+  remoteWrite:
+    - url: "${AMP_ENDPOINT}api/v1/remote_write"
+      sigv4:
+        region: "${AWS_REGION}"
+      queue_config:
+        max_samples_per_send: 1000
+        max_shards: 200
+        capacity: 2500
+
+  # Persistent Volume 비활성화 (EKS 환경에서 stateless 운영)
+  persistentVolume:
+    enabled: false
+
+  # Resource limits / 리소스 제한
+  resources:
+    requests:
+      cpu: 500m
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+
+  # Retention - 로컬 보관 최소화 (AMP에 저장)
+  retention: "2h"
+
+  # Global scrape settings / 전역 스크레이핑 설정
+  global:
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    evaluation_interval: 15s
+
+# -----------------------------------------------------------------------------
+# Service Account with IRSA / IRSA 기반 서비스 계정
+# -----------------------------------------------------------------------------
+serviceAccounts:
+  server:
+    create: true
+    name: prometheus-server
+    annotations:
+      # IRSA (IAM Roles for Service Accounts) 어노테이션
+      # AMP 쓰기 권한이 포함된 IAM Role ARN으로 교체
+      eks.amazonaws.com/role-arn: "${IRSA_ROLE_ARN}"
+
+# -----------------------------------------------------------------------------
+# Disable Sub-charts / 하위 컴포넌트 비활성화
+# AMP 네이티브 알림 및 AWS 관리형 서비스 사용으로 불필요
+# -----------------------------------------------------------------------------
+alertmanager:
+  enabled: false
+
+kube-state-metrics:
+  enabled: true
+
+prometheus-node-exporter:
+  enabled: true
+
+prometheus-pushgateway:
+  enabled: false
+
+# -----------------------------------------------------------------------------
+# Scrape Configs / 스크레이핑 설정
+# -----------------------------------------------------------------------------
+# ⚠️ [P-ARCH-1] 이 블록은 '수동 설치' 참고용이다. 자동 배포(deploy.sh)는
+#   update_prometheus_scrape_config 가 .generated/extra-scrape-configs.yaml 을 만들어
+#   --set-file extraScrapeConfigs 로 전달하므로 이 파일을 읽지 않는다.
+#   그래도 두 경로가 서로 다른 라벨 계약을 쓰면 수동 설치 환경에서 차트/AI 가 조용히
+#   비게 되므로, 아래 job 들은 deploy.sh 가 생성하는 것과 '동일한 계약' 으로 유지한다.
+#
+# EXPORTER-HA-1 계약 요약:
+#   - Exporter Pod/Service 에는 prometheus.io/* 어노테이션을 더 이상 달지 않는다.
+#     (차트 기본 job kubernetes-pods / kubernetes-service-endpoints 가 같은 endpoint 를
+#      중복 수집해 job 라벨만 다른 중복 시계열을 만들기 때문)
+#   - 수집은 Service 라벨(managed-by / exporter-type / db-instance) 기준 endpoints
+#     디스커버리로만 한다. Service ClusterIP(VIP) 를 타겟으로 쓰면 replica 2개를 번갈아
+#     수집해 counter 가 역행한다.
+#   - instance = db_instance = DB 이름(안정), pod 라벨로 replica 를 구분한다.
+#     두 replica 는 pod 라벨만 다르고, 레코딩 룰이 max without(pod) 로 중복 제거한다.
+# -----------------------------------------------------------------------------
+extraScrapeConfigs: |
+  # Kubernetes Pods - 어노테이션 기반 서비스 디스커버리(DB Exporter 는 아래 전용 job 전담)
+  - job_name: 'kubernetes-pods'
+    scrape_interval: 15s
+    kubernetes_sd_configs:
+      - role: pod
+    relabel_configs:
+      # DB exporter Pod 는 전용 job 이 Service 라벨 기준으로 수집한다 → 여기서는 제외.
+      # (제외하지 않으면 어노테이션 기반 + 전용 job 이중 스크래핑 → 동일 메트릭이
+      #  job/namespace 라벨만 다른 2개 시리즈로 저장되어 레코딩 룰/알림이 중복 발화)
+      - source_labels: [__meta_kubernetes_pod_label_component]
+        action: drop
+        regex: database-exporter
+      - source_labels: [__meta_kubernetes_pod_label_component]
+        action: drop
+        regex: sql-exporter-sidecar
+      # prometheus.io/scrape 어노테이션이 "true"인 Pod만 수집
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+        action: keep
+        regex: true
+      # 커스텀 메트릭 경로 지원
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+        action: replace
+        target_label: __metrics_path__
+        regex: (.+)
+      # 커스텀 포트 지원
+      - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+        action: replace
+        regex: ([^:]+)(?::\d+)?;(\d+)
+        replacement: $1:$2
+        target_label: __address__
+      # Pod 메타데이터 라벨 추가
+      - action: labelmap
+        regex: __meta_kubernetes_pod_label_(.+)
+      - source_labels: [__meta_kubernetes_namespace]
+        action: replace
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        action: replace
+        target_label: pod
+      - source_labels: [__meta_kubernetes_pod_node_name]
+        action: replace
+        target_label: node
+      # 서비스 이름 라벨 (app 라벨에서 추출)
+      - source_labels: [__meta_kubernetes_pod_label_app]
+        action: replace
+        target_label: service
+
+  # MySQL Exporter 전용 Job (job_name 은 런타임(deploy.sh)과 일치: 'mysql')
+  - job_name: 'mysql'
+    scrape_interval: 15s
+    kubernetes_sd_configs:
+      - role: endpoints
+        namespaces:
+          names: ['${NAMESPACE}']
+    relabel_configs:
+      # static(deploy-sh) / 자동 탐색(auto-discovery) 두 경로를 같은 job 으로, db-instance
+      # 라벨이 있는 Service 의 metrics 포트 endpoint 만 수집한다.
+      - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_service_label_managed_by, __meta_kubernetes_service_label_exporter_type, __meta_kubernetes_endpoint_port_name, __meta_kubernetes_service_label_db_instance]
+        action: keep
+        regex: '[^;]+;(auto-discovery|deploy-sh);mysql;metrics;[^;]+'
+      - source_labels: [__meta_kubernetes_endpoint_ready]
+        action: keep
+        regex: 'true'
+      - source_labels: [__meta_kubernetes_service_label_db_instance]
+        regex: (.+)
+        target_label: db_instance
+      - source_labels: [__meta_kubernetes_service_label_db_instance]
+        regex: (.+)
+        target_label: instance
+      - target_label: db_engine
+        replacement: 'aurora_mysql'
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_service_label_account_id]
+        regex: (.+)
+        target_label: account_id
+      - source_labels: [__meta_kubernetes_service_label_region]
+        regex: (.+)
+        target_label: region
+      # DB-ROLE-SYNC-1: Aurora writer/reader. 값이 있을 때만 라벨 생성(없으면 미스킵 대상이거나
+      # 아직 discovery.sh 가 역할을 동기화하기 전 — 빈 문자열로 덮어쓰지 않음).
+      - source_labels: [__meta_kubernetes_service_label_db_role]
+        regex: (.+)
+        target_label: db_role
+
+  # PostgreSQL Exporter 전용 Job (job_name 은 런타임(deploy.sh)과 일치: 'postgresql')
+  - job_name: 'postgresql'
+    scrape_interval: 15s
+    kubernetes_sd_configs:
+      - role: endpoints
+        namespaces:
+          names: ['${NAMESPACE}']
+    relabel_configs:
+      # static(deploy-sh) / 자동 탐색(auto-discovery) 두 경로를 같은 job 으로, db-instance
+      # 라벨이 있는 Service 의 metrics 포트 endpoint 만 수집한다.
+      - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_service_label_managed_by, __meta_kubernetes_service_label_exporter_type, __meta_kubernetes_endpoint_port_name, __meta_kubernetes_service_label_db_instance]
+        action: keep
+        regex: '[^;]+;(auto-discovery|deploy-sh);postgresql;metrics;[^;]+'
+      - source_labels: [__meta_kubernetes_endpoint_ready]
+        action: keep
+        regex: 'true'
+      - source_labels: [__meta_kubernetes_service_label_db_instance]
+        regex: (.+)
+        target_label: db_instance
+      - source_labels: [__meta_kubernetes_service_label_db_instance]
+        regex: (.+)
+        target_label: instance
+      - target_label: db_engine
+        replacement: 'aurora_postgresql'
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_service_label_account_id]
+        regex: (.+)
+        target_label: account_id
+      - source_labels: [__meta_kubernetes_service_label_region]
+        regex: (.+)
+        target_label: region
+      # DB-ROLE-SYNC-1: Aurora/RDS Multi-AZ DB Cluster writer/reader.
+      - source_labels: [__meta_kubernetes_service_label_db_role]
+        regex: (.+)
+        target_label: db_role
+
+  # Redis Exporter 전용 Job (job_name 은 런타임(deploy.sh)과 일치: 'redis')
+  - job_name: 'redis'
+    scrape_interval: 15s
+    kubernetes_sd_configs:
+      - role: endpoints
+        namespaces:
+          names: ['${NAMESPACE}']
+    relabel_configs:
+      # static(deploy-sh) / 자동 탐색(auto-discovery) 두 경로를 같은 job 으로, db-instance
+      # 라벨이 있는 Service 의 metrics 포트 endpoint 만 수집한다.
+      - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_service_label_managed_by, __meta_kubernetes_service_label_exporter_type, __meta_kubernetes_endpoint_port_name, __meta_kubernetes_service_label_db_instance]
+        action: keep
+        regex: '[^;]+;(auto-discovery|deploy-sh);redis;metrics;[^;]+'
+      - source_labels: [__meta_kubernetes_endpoint_ready]
+        action: keep
+        regex: 'true'
+      - source_labels: [__meta_kubernetes_service_label_db_instance]
+        regex: (.+)
+        target_label: db_instance
+      - source_labels: [__meta_kubernetes_service_label_db_instance]
+        regex: (.+)
+        target_label: instance
+      - target_label: db_engine
+        replacement: 'elasticache_redis'
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_service_label_account_id]
+        regex: (.+)
+        target_label: account_id
+      - source_labels: [__meta_kubernetes_service_label_region]
+        regex: (.+)
+        target_label: region
+      - source_labels: [__meta_kubernetes_pod_annotation_dbops_aws_scrape_interval, __meta_kubernetes_pod_annotation_dbops_aws_scrape_timeout]
+        regex: '((?:[1-9]|[1-5][0-9]|60)s);((?:[1-9]|[1-5][0-9]|60)s)'
+        replacement: '$1'
+        target_label: __scrape_interval__
+      - source_labels: [__meta_kubernetes_pod_annotation_dbops_aws_scrape_interval, __meta_kubernetes_pod_annotation_dbops_aws_scrape_timeout]
+        regex: '((?:[1-9]|[1-5][0-9]|60)s);((?:[1-9]|[1-5][0-9]|60)s)'
+        replacement: '$2'
+        target_label: __scrape_timeout__
+
+  # SQL Server Exporter 전용 Job (job_name 은 런타임(deploy.sh)과 일치: 'mssql')
+  - job_name: 'mssql'
+    scrape_interval: 15s
+    kubernetes_sd_configs:
+      - role: endpoints
+        namespaces:
+          names: ['${NAMESPACE}']
+    relabel_configs:
+      # static(deploy-sh) / 자동 탐색(auto-discovery) 두 경로를 같은 job 으로, db-instance
+      # 라벨이 있는 Service 의 metrics 포트 endpoint 만 수집한다.
+      - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_service_label_managed_by, __meta_kubernetes_service_label_exporter_type, __meta_kubernetes_endpoint_port_name, __meta_kubernetes_service_label_db_instance]
+        action: keep
+        regex: '[^;]+;(auto-discovery|deploy-sh);sqlserver;metrics;[^;]+'
+      - source_labels: [__meta_kubernetes_endpoint_ready]
+        action: keep
+        regex: 'true'
+      - source_labels: [__meta_kubernetes_service_label_db_instance]
+        regex: (.+)
+        target_label: db_instance
+      - source_labels: [__meta_kubernetes_service_label_db_instance]
+        regex: (.+)
+        target_label: instance
+      - target_label: db_engine
+        replacement: 'rds_sqlserver'
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_service_label_account_id]
+        regex: (.+)
+        target_label: account_id
+      - source_labels: [__meta_kubernetes_service_label_region]
+        regex: (.+)
+        target_label: region
+
+  # 커스텀(sql_exporter 사이드카, 9399) 전용 Job — 기본 Exporter job 과 분리 유지
+  - job_name: 'mysql-sqlexporter'
+    scrape_interval: 30s
+    scrape_timeout: 25s
+    kubernetes_sd_configs:
+      - role: endpoints
+        namespaces:
+          names: ['${NAMESPACE}']
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_service_label_component]
+        action: keep
+        regex: sql-exporter-sidecar
+      - source_labels: [__meta_kubernetes_service_label_exporter_type]
+        action: keep
+        regex: mysql
+      - source_labels: [__meta_kubernetes_endpoint_port_name]
+        action: keep
+        regex: sqlexp
+      - source_labels: [__meta_kubernetes_endpoint_ready]
+        action: keep
+        regex: 'true'
+      - source_labels: [__meta_kubernetes_service_label_db_instance]
+        action: keep
+        regex: (.+)
+      - source_labels: [__meta_kubernetes_service_label_db_instance]
+        target_label: db_instance
+      - source_labels: [__meta_kubernetes_service_label_db_instance]
+        target_label: instance
+      - target_label: db_engine
+        replacement: 'aurora_mysql'
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      # DB-ROLE-SYNC-1: Aurora writer/reader (메인 mysql job 과 동일 Service 라벨 재사용).
+      - source_labels: [__meta_kubernetes_service_label_db_role]
+        regex: (.+)
+        target_label: db_role
+
+  # 커스텀(sql_exporter 사이드카, 9399) 전용 Job — 기본 Exporter job 과 분리 유지
+  - job_name: 'mssql-sqlexporter'
+    scrape_interval: 30s
+    scrape_timeout: 25s
+    kubernetes_sd_configs:
+      - role: endpoints
+        namespaces:
+          names: ['${NAMESPACE}']
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_service_label_component]
+        action: keep
+        regex: sql-exporter-sidecar
+      - source_labels: [__meta_kubernetes_service_label_exporter_type]
+        action: keep
+        regex: sqlserver
+      - source_labels: [__meta_kubernetes_endpoint_port_name]
+        action: keep
+        regex: sqlexp
+      - source_labels: [__meta_kubernetes_endpoint_ready]
+        action: keep
+        regex: 'true'
+      - source_labels: [__meta_kubernetes_service_label_db_instance]
+        action: keep
+        regex: (.+)
+      - source_labels: [__meta_kubernetes_service_label_db_instance]
+        target_label: db_instance
+      - source_labels: [__meta_kubernetes_service_label_db_instance]
+        target_label: instance
+      - target_label: db_engine
+        replacement: 'rds_sqlserver'
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+
+# =============================================================================
+# Target Sharding Mode (대규모 환경용)
+# =============================================================================
+# 50+ DB 인스턴스 환경에서는 단일 Prometheus로 수집 부하 감당이 어렵습니다.
+# 아래 두 가지 모드 중 선택하세요:
+#
+# [모드 1] 단일 Prometheus (기본, DB 50개 미만)
+#   - 현재 설정 그대로 사용
+#   - config.yaml의 monitoring.shard_count: 1
+#
+# [모드 2] hashmod 샤딩 (DB 50개 이상 권장)
+#   - prometheus/target-sharding.yaml의 StatefulSet 사용
+#   - config.yaml의 monitoring.shard_count: 4 (권장값)
+#   - 각 Pod이 전체 타겟의 1/N만 스크래핑
+#   - 모든 Pod이 동일 AMP로 remote_write → 데이터 통합 유지
+#
+# 샤딩 전환 방법:
+#   1. config.yaml에서 monitoring.shard_count를 원하는 수로 변경
+#   2. kubectl apply -f prometheus/target-sharding.yaml
+#   3. 기존 단일 Prometheus Deployment는 유지 또는 scale-down
+#
+# 참조: prometheus/target-sharding.yaml
+# =============================================================================

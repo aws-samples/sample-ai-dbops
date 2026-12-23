@@ -1,0 +1,16 @@
+{
+  "ChangeEvents": [
+    {"EventId": "evt-0001", "EventName": "UpdateDeployment", "ChangeEventType": "DEPLOYMENT",
+     "Timestamp": "2026-11-17T09:10:00Z", "AccountId": "111122223333", "Region": "us-east-1",
+     "UserName": "deployer@example.com",
+     "Entity": {"Type": "Service", "Name": "order-api", "Environment": "eks:shop-cluster/shop"}},
+    {"EventId": "evt-0002", "EventName": "PatchConfigMap", "ChangeEventType": "CONFIGURATION",
+     "Timestamp": "2026-11-17T09:20:00Z", "AccountId": "111122223333", "Region": "us-east-1",
+     "UserName": "assumed-role/ExampleOperator/alex",
+     "Entity": {"Type": "Service", "Name": "order-api", "Environment": "eks:shop-cluster/shop"}},
+    {"EventId": "evt-0003", "EventName": "ScaleDeployment", "ChangeEventType": "DEPLOYMENT",
+     "Timestamp": "2026-11-17T09:30:00Z", "AccountId": "111122223333", "Region": "us-east-1",
+     "UserName": "",
+     "Entity": {"Type": "Service", "Name": "order-api", "Environment": "eks:shop-cluster/shop"}}
+  ]
+}

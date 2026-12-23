@@ -1,0 +1,426 @@
+{
+  "__doc__": "SQL Server Overview Dashboard - 프로덕션 모니터링 플랫폼",
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": "-- Grafana --",
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "SQL Server 상세 모니터링 - Batch Requests, PLE, Buffer Cache, Wait Stats, TempDB",
+  "editable": true,
+  "gnetId": null,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "title": "Batch Requests/sec / 초당 배치 요청 수",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10
+          },
+          "unit": "ops"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sqlserver:batch_requests_per_second:max{instance=~\"$instance\"}",
+          "legendFormat": "Batch Requests/sec",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "Page Life Expectancy (PLE) / 페이지 수명 예상치",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "id": 2,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10
+          },
+          "unit": "s",
+          "thresholds": {
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 300
+              },
+              {
+                "color": "green",
+                "value": 1000
+              }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "sqlserver:page_life_expectancy:max{instance=~\"$instance\"}",
+          "legendFormat": "PLE (seconds)",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "Buffer Cache Hit Ratio (%) / 버퍼 캐시 적중률",
+      "type": "gauge",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 8
+      },
+      "id": 3,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 90
+              },
+              {
+                "color": "green",
+                "value": 99
+              }
+            ]
+          },
+          "unit": "percent",
+          "max": 100
+        }
+      },
+      "targets": [
+        {
+          "expr": "sqlserver:buffer_cache_hit_ratio:max{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "Deadlocks / 교착 상태",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 8
+      },
+      "id": 4,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "red"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 20,
+            "drawStyle": "bars"
+          },
+          "unit": "ops"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sqlserver:deadlocks_per_second:max{instance=~\"$instance\"}",
+          "legendFormat": "Deadlocks/sec",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "User Connections / 사용자 연결 수",
+      "type": "stat",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 8
+      },
+      "id": 5,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 500
+              },
+              {
+                "color": "red",
+                "value": 1000
+              }
+            ]
+          },
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sqlserver:user_connections:max{instance=~\"$instance\"}",
+          "legendFormat": "Connections",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "Wait Stats (Top Waits) / 상위 대기 통계",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "id": 6,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10
+          },
+          "unit": "ms"
+        }
+      },
+      "targets": [
+        {
+          "expr": "topk(5, dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{instance=~\"$instance\"})",
+          "legendFormat": "{{wait_type}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "TempDB Usage / TempDB 사용량",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "id": 7,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15
+          },
+          "unit": "decmbytes"
+        }
+      },
+      "targets": [
+        {
+          "expr": "sqlserver:tempdb_space_used_mb:max{instance=~\"$instance\"}",
+          "legendFormat": "TempDB Used (MB)",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "CPU Utilization (%) / CPU 사용률",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "id": 8,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "yellow"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15
+          },
+          "unit": "percent",
+          "max": 100,
+          "thresholds": {
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 70
+              },
+              {
+                "color": "red",
+                "value": 90
+              }
+            ]
+          }
+        }
+      },
+      "targets": [
+        {
+          "expr": "rds:cpu_utilization_percent:max{db_instance=~\"$db_instance\"}",
+          "legendFormat": "{{dimension_DBInstanceIdentifier}} CPU %",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "title": "SQL Compilations & Recompilations / SQL 컴파일 및 재컴파일",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "id": 9,
+      "datasource": "${DS_PROMETHEUS}",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10
+          },
+          "unit": "ops"
+        }
+      },
+      "targets": [
+        {
+          "expr": "dbha:sqlserver_rt_sql_compilations_sec_cntr_value:rate5m{instance=~\"$instance\"}",
+          "legendFormat": "Compilations/sec",
+          "refId": "A"
+        },
+        {
+          "expr": "dbha:sqlserver_rt_sql_recompilations_sec_cntr_value:rate5m{instance=~\"$instance\"}",
+          "legendFormat": "Re-Compilations/sec",
+          "refId": "B"
+        }
+      ],
+      "description": "✅ sql_exporter (burningalchemist) 메트릭 사용 — sqlserver_rt_sql_compilations_sec_cntr_value / sqlserver_rt_sql_recompilations_sec_cntr_value (realtime-metrics.yaml)"
+    }
+  ],
+  "schemaVersion": 38,
+  "style": "dark",
+  "tags": [
+    "sqlserver",
+    "mssql",
+    "database",
+    "production"
+  ],
+  "templating": {
+    "list": [
+      {
+        "allValue": ".*",
+        "current": {},
+        "datasource": "${DS_PROMETHEUS}",
+        "definition": "label_values(dbha:mssql_up:max, instance)",
+        "hide": 0,
+        "includeAll": true,
+        "label": "Instance",
+        "multi": true,
+        "name": "instance",
+        "query": "label_values(dbha:mssql_up:max, instance)",
+        "refresh": 2,
+        "regex": "",
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "allValue": ".*",
+        "current": {},
+        "datasource": "${DS_PROMETHEUS}",
+        "definition": "label_values(dbha:mssql_up:max, instance)",
+        "hide": 0,
+        "includeAll": true,
+        "label": "DB Instance (CloudWatch)",
+        "multi": true,
+        "name": "db_instance",
+        "query": "label_values(rds:cpu_utilization_percent:max, db_instance)",
+        "refresh": 2,
+        "regex": "",
+        "sort": 1,
+        "type": "query"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "Asia/Seoul",
+  "title": "SQL Server Overview (sql_exporter 상세)",
+  "uid": "sqlserver-overview-prod",
+  "version": 1
+}

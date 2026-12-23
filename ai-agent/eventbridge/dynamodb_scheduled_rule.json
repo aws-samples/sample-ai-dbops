@@ -1,0 +1,16 @@
+{
+  "Description": "Scheduled DynamoDB Health Check — 매 1시간마다 상태 점검",
+  "ScheduleExpression": "rate(1 hour)",
+  "Targets": [
+    {
+      "Id": "ddb-scheduled-health-check",
+      "Arn": "arn:aws:lambda:ap-northeast-2:123456789012:function:aiops-ddb-invoke-harness",
+      "Input": "{\"source\":\"eventbridge_schedule\",\"check_type\":\"scheduled_health_check\",\"db_engine\":\"dynamodb\",\"scope\":\"all_tables\"}",
+      "DeadLetterConfig": {"Arn": "arn:aws:sqs:ap-northeast-2:123456789012:aiops-ddb-dlq"},
+      "RetryPolicy": {"MaximumEventAgeInSeconds": 600, "MaximumRetryAttempts": 1}
+    }
+  ],
+  "State": "DISABLED",
+  "Name": "aiops-ddb-scheduled-health-check",
+  "Tags": [{"Key": "Project", "Value": "aiops"}, {"Key": "Engine", "Value": "dynamodb"}]
+}

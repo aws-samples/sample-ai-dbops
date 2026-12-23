@@ -1,0 +1,57 @@
+-- Manual, read-only diagnostic for self-managed MySQL (clone plugin). NOT a scrape config.
+-- Status: D (Deferred default-off), NEW feature (not a baseline-matrix supplement).
+--
+-- D4/9-field requirements:
+--   collects_and_diagnoses: Last/current native MySQL clone operation lifecycle
+--                           state (NOT_STARTED/IN_PROGRESS/COMPLETED/FAILED),
+--                           source, timing and error -- useful to confirm whether
+--                           a clone-based provisioning/backup-seed operation
+--                           actually completed, is stuck, or failed silently.
+--   script_path:            custom-metrics/mysql/optional-clone-status-diagnostics.sql
+--   enable:                 on-demand only, run right after/during a clone operation
+--   disable:                default state, no action needed (not wired to any tier)
+--   default_off_reason:     performance_schema.clone_status only has 1 row (the most
+--                           recent clone op) -- low cost BUT only meaningful immediately
+--                           around a clone event, not useful as a continuous time series;
+--                           also requires the clone plugin to be installed, which is
+--                           NOT the default or even applicable on every target
+--   load_source:            performance_schema.clone_status (and clone_progress for
+--                           per-stage detail)
+--   interval:               on-demand only -- do not schedule
+--   scope:                  MySQL >= 8.0.17 self-managed with the clone plugin
+--                           installed (INSTALL PLUGIN clone SONAME 'mysql_clone.so').
+--                           NOT applicable to Aurora MySQL -- Aurora provisions/clones
+--                           at the storage layer outside the MySQL clone plugin, so
+--                           this table will not exist or will be empty there; this
+--                           query is for self-managed MySQL targets only.
+--   timeout_and_guards:     SELECT only, single tiny system table (<=1 row) -- no empirical
+--                           cost measurement taken (미측정). MAX_EXECUTION_TIME hint included defensively.
+--
+-- Excluded candidates considered and rejected (not implemented, with reason):
+--   - Aurora/RDS automated backup success/failure status: not exposed via any SQL
+--     table (information_schema/performance_schema) -- this is purely an AWS control-
+--     plane concept (RDS/Aurora API, CloudWatch), not a MySQL-server-visible fact.
+--     Implementing a "backup activity" row here would require AWS API calls, which
+--     is out of scope for a custom-metrics *.sql file (would belong in ai-agent tools
+--     with boto3, not this SQL diagnostics file).
+--   - Binary-log based PITR metadata (oldest/newest binlog, GTID purged range): already
+--     substantially covered by existing MY-046 (binlog size, △) and MY-047 (GTID, X)
+--     judgments above -- adding a redundant row here would inflate the resolved-cell
+--     count without a genuinely new diagnostic capability, which is explicitly
+--     prohibited by the lead's "수량 맞추려고 중복 행 추가 금지" instruction.
+
+-- COLUMN CORRECTION (2026-10-15, lead flagged execution-failure risk):
+-- BINLOG_STATUS is not a real column on performance_schema.clone_status and would
+-- cause this query to fail at execution time. Not independently re-verified against
+-- live official MySQL documentation in this pass (dev.mysql.com returns 403, no
+-- wayback snapshot found for the clone-plugin-status page) -- the bad column is
+-- removed rather than replaced with an unverified guess. Only the columns already
+-- used in this file's own header comment (ID, PID, STATE, BEGIN_TIME, END_TIME,
+-- SOURCE, DESTINATION, ERROR_NO, ERROR_MESSAGE) are kept, since those match the
+-- queried fields reflected in the SELECT list exactly. Re-verify BINLOG_FILE/
+-- BINLOG_POSITION/GTID_EXECUTED columns against an actual MySQL >=8.0.17 instance
+-- (SHOW COLUMNS FROM performance_schema.clone_status) before adding them back.
+SELECT /*+ MAX_EXECUTION_TIME(500) */
+       ID, PID, STATE, BEGIN_TIME, END_TIME, SOURCE, DESTINATION,
+       ERROR_NO, ERROR_MESSAGE
+FROM performance_schema.clone_status;

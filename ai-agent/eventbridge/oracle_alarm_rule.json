@@ -1,0 +1,25 @@
+{
+  "Description": "RDS Oracle CloudWatch Alarm (aiops-oracle- prefix) → Lambda → AgentCore Harness",
+  "EventPattern": {
+    "source": ["aws.cloudwatch"],
+    "detail-type": ["CloudWatch Alarm State Change"],
+    "detail": {
+      "alarmName": [{"prefix": "aiops-oracle-"}],
+      "state": {"value": ["ALARM"]}
+    }
+  },
+  "Targets": [
+    {
+      "Id": "invoke-oracle-harness-lambda",
+      "Arn": "arn:aws:lambda:ap-northeast-2:123456789012:function:aiops-oracle-invoke-harness",
+      "DeadLetterConfig": {"Arn": "arn:aws:sqs:ap-northeast-2:123456789012:aiops-oracle-dlq"},
+      "RetryPolicy": {"MaximumEventAgeInSeconds": 300, "MaximumRetryAttempts": 2}
+    }
+  ],
+  "State": "DISABLED",
+  "Name": "aiops-oracle-alarm-to-harness",
+  "Tags": [
+    {"Key": "Project", "Value": "aiops"},
+    {"Key": "Engine", "Value": "oracle"}
+  ]
+}

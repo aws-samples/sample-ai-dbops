@@ -1,0 +1,644 @@
+{
+ "source": "DBOPS_메트릭_로그_기반_트러블슈팅_Custom표시_20261025.pptx",
+ "engine": "sqlserver",
+ "cases": [
+  {
+   "case_id": "SS-TS-001",
+   "engine": "sqlserver",
+   "title": "블로킹 체인 급증",
+   "actions": [
+    {
+     "action_id": "SS-TS-001-A01",
+     "text": "장기 트랜잭션 세션을 수동 식별 후 애플리케이션/배치 커밋 주기 단축"
+    },
+    {
+     "action_id": "SS-TS-001-A02",
+     "text": "운영자 판단 하에 KILL 대상 결정(자동 조치 없음)"
+    }
+   ],
+   "situation": "동시 요청 지연, 애플리케이션 타임아웃 증가, blocking_session_id>0 세션 다수 발생.",
+   "cause_path": "한 세션이 잠금을 보유한 채 장시간 커밋/롤백하지 않으면 뒤따르는 세션들이 같은 리소스에 순차적으로 대기 큐로 쌓이며 체인이 깊어진다. 루트 차단자가 해소되지 않으면 체인 전체가 선형적으로 지연된다.",
+   "metric_reason": "sqlserver_rt_blocking_sessions/sqlserver_rt_blocking_chain(realtime, 1분 미만 간격)이 blocking_session_id 기준 차단 세션 수와 체인 최대 깊이를 실시간 수집한다. …",
+   "log_evidence": "블로킹 체인 급증 자체를 직접 가리키는 전용 로그 메시지는 없음 ; 메트릭 추세/임계값 이탈로 1차 탐지하고, 필요 시 get_sqlserver_error_log 또는 …",
+   "differential_checks": "차단자 ID+login_time 재대조→lock_wait_targets의 waiter/owner·객체 확인. 음수 ID는 특수 소유자.",
+   "do_not_conclude": "집계 시계열만으로 SQL 원문/실행대상은 알 수 없다. 별도 온디맨드 세션/락 도구는 query_hash·query_plan_hash와 login_time·객체 후보를 반환한다. SQL 원문·실행 승인은 제공하지 않는다."
+  },
+  {
+   "case_id": "SS-TS-002",
+   "engine": "sqlserver",
+   "title": "데드락 급증 및 재시도 폭증",
+   "actions": [
+    {
+     "action_id": "SS-TS-002-A01",
+     "text": "반복 테이블/인덱스에 대한 접근 순서 표준화(애플리케이션 레벨)"
+    },
+    {
+     "action_id": "SS-TS-002-A02",
+     "text": "격리수준 하향/NOLOCK 영향은 운영자가 개별 판단"
+    }
+   ],
+   "situation": "애플리케이션 재시도 로그 급증, 데드락 카운터(E0) 상승.",
+   "cause_path": "두 트랜잭션이 반대 순서로 리소스를 잠그면 데드락 모니터가 희생자를 강제 종료(1205)한다. system_health XEvent에 양쪽 세션의 잠금 그래프가 XML로 기록된다.",
+   "metric_reason": "두 트랜잭션이 반대 순서로 리소스를 잠그면 데드락 모니터가 희생자를 강제 종료(1205)한다. 이 내부적 변화가 실제 수집 지표에는 다음과 같이 반영된다 ; E0 데드락 카운터(mssql_deadlocks)는 발생 '횟수'만 제공한다. …",
+   "log_evidence": "system_health XEvent가 원본이나 상시 적재 분석 도구는 없음(에러로그는 심각도 16+ 중심, 데드락은 통상 별도 severity).",
+   "differential_checks": "E0 데드락 카운터 추세로 급증 시점 확인; 필요 시 optional-deadlock-xel-ondemand.sql을 운영자가 직접 실행해 XEvent 파일에서 전문 추출",
+   "do_not_conclude": "데드락 양측 세션 SQL 전문/잠금 모드의 상시 캡처 경로는 기본 배선에 없음 ; opt-in SQL 실행 필요. / 상시 자동 수집 경로 없음 ; opt-in, 실행 시점에만 유효."
+  },
+  {
+   "case_id": "SS-TS-003",
+   "engine": "sqlserver",
+   "title": "CPU 압력 및 runnable 큐 증가",
+   "actions": [
+    {
+     "action_id": "SS-TS-003-A01",
+     "text": "상위 CPU 소비 쿼리의 실행계획/인덱스 적합성 검토"
+    },
+    {
+     "action_id": "SS-TS-003-A02",
+     "text": "과도한 재컴파일 유발 쿼리는 파라미터화 검토"
+    }
+   ],
+   "situation": "CPUUtilization 상승과 함께 응답 지연, SOS_SCHEDULER_YIELD 대기 증가.",
+   "cause_path": "논리 CPU 수를 초과하는 동시 실행 요청은 스케줄러 runnable 큐에서 대기하고, SQL Compilations/Re-Compilations가 늘면 CPU 소비가 가속되어 악순환된다.",
+   "metric_reason": "CW CPUUtilization(인스턴스 레벨, 원인 불명)과 sqlserver_std_scheduler_pressure(runnable_tasks_count)를 함께 봐야 'CPU가 왜 높은지' 설명 가능 ; CW만으로는 runnable 큐 적체를 볼 수 없다.",
+   "log_evidence": "CPU 압력 및 runnable 큐 증가 자체를 직접 가리키는 전용 로그 메시지는 없음 ; 메트릭 추세/임계값 이탈로 1차 탐지하고, 필요 시 get_sqlserver_error_log 또는 …",
+   "differential_checks": "CW CPUUtilization과 sqlserver_std_scheduler_pres sure 동시 상승 확인; sqlserver_std_top_sql_by_cpu 로 상위 소비 쿼리 식별",
+   "do_not_conclude": "재컴파일 폭증의 원인 쿼리(파라미터 스니핑 등) 전문은 Query Store 연계 필요, 이 지표만으로는 식별 불가. / CW/Custom 모두 라이브 미검증 표기 ; 실제 배선 확인 필요."
+  },
+  {
+   "case_id": "SS-TS-004",
+   "engine": "sqlserver",
+   "title": "쿼리 메모리 그랜트 대기 및 Top SQL by 메모리 그랜트",
+   "actions": [
+    {
+     "action_id": "SS-TS-004-A01",
+     "text": "메모리 그랜트를 많이 요구하는 쿼리의 추정 행수(cardinality estimate)"
+    },
+    {
+     "action_id": "SS-TS-004-A02",
+     "text": "맥스 서버 메모리/동시성 설정 변경은 운영자 판단"
+    }
+   ],
+   "situation": "대용량 정렬/해시 조인 쿼리 지연, RESOURCE_SEMAPHORE 대기 발생.",
+   "cause_path": "옵티마이저 추정 메모리보다 실제 필요 메모리가 크거나 동시에 많은 쿼리가 그랜트를 요청하면 Memory Grants Pending이 쌓여 대기한다.",
+   "metric_reason": "옵티마이저 추정 메모리보다 실제 필요 메모리가 크거나 동시에 많은 쿼리가 그랜트를 요청하면 Memory Grants Pending이 쌓여 대기한다. 이 내부적 변화가 실제 수집 지표에는 다음과 같이 반영된다 ; 워크북/구 재고 표기(SS-012 Custom X)는 소스와 불일치한다 ; …",
+   "log_evidence": "쿼리 메모리 그랜트 대기 및 Top SQL by 메모리 그랜트 자체를 직접 가리키는 전용 로그 메시지는 없음 ; 메트릭 추세/임계값 이탈로 1차 탐지하고, 필요 시 …",
+   "differential_checks": "sqlserver_std_top_sql_by_grant로 누적 상위 그랜트 소비 쿼리 식별(이미 base에서 수집 중); CW/DI Memory Grants Pending으로 현재 인스턴스 레벨 압박 확인",
+   "do_not_conclude": "세션 단위 '현재' 그랜트 대기(SS-007)는 기본 배선에 없음 ; Top SQL by grant는 누적 집계이지 실시간 대기열이 아님. / 워크북 상 SS-012 Custom=X는 소스와 불일치(실제 base 존재) ; 이번 감사에서 정정. …"
+  },
+  {
+   "case_id": "SS-TS-005",
+   "engine": "sqlserver",
+   "title": "버퍼풀 PLE/Hit Ratio 저하",
+   "actions": [
+    {
+     "action_id": "SS-TS-005-A01",
+     "text": "구조적 메모리 부족이면 인스턴스 클래스 상향 검토"
+    },
+    {
+     "action_id": "SS-TS-005-A02",
+     "text": "비효율 스캔(인덱스 누락) 쿼리 우선 튜닝으로 버퍼 압력 완화"
+    }
+   ],
+   "situation": "Page Life Expectancy 급락, 물리 I/O 증가, 응답시간 저하.",
+   "cause_path": "버퍼풀 메모리보다 작업셋이 커지면 페이지 교체(lazy writer/checkpoint)가 빈번해져 PLE가 떨어지고 디스크 I/O가 증가한다.",
+   "metric_reason": "버퍼풀 메모리보다 작업셋이 커지면 페이지 교체(lazy writer/checkpoint)가 빈번해져 PLE가 떨어지고 디스크 I/O가 증가한다. 이 내부적 변화가 실제 수집 지표에는 다음과 같이 반영된다 ; …",
+   "log_evidence": "버퍼풀 PLE/Hit Ratio 저하 자체를 직접 가리키는 전용 로그 메시지는 없음 ; 메트릭 추세/임계값 이탈로 1차 탐지하고, 필요 시 get_sqlserver_error_log 또는 …",
+   "differential_checks": "CW/DI 또는 E+의 PLE 시계열과 CW 메모리(Freeable) 교차 확인; sqlserver_std_buffer_ mgr_stalls로 free list stall 발생 여부 확인",
+   "do_not_conclude": "해당 지표가 보여주는 것은 집계 수치뿐이며, 그 원인이 된 개별 SQL 문/세션 컨텍스트까지는 로그 없이 수치만으로 완전히 특정되지 않는 경우가 있음 ; 필요 시 checks의 보조 경로로 추가 확인. …"
+  },
+  {
+   "case_id": "SS-TS-006",
+   "engine": "sqlserver",
+   "title": "TempDB 공간 고갈 및 세션별 경합",
+   "actions": [
+    {
+     "action_id": "SS-TS-006-A01",
+     "text": "버전 스토어 비대화 시 장기 열린 트랜잭션 우선 종료 검토"
+    },
+    {
+     "action_id": "SS-TS-006-A02",
+     "text": "대량 정렬 쿼리의 tempdb 의존도를 인덱스/쿼리 재작성으로 완화"
+    }
+   ],
+   "situation": "tempdb 로그/데이터 파일 공간 부족 경고, PAGELATCH 대기 증가.",
+   "cause_path": "대량 정렬/해시/버전 스토어 사용이 몰리면 tempdb의 user/internal/version store 영역이 급증하고, 동시에 많은 세션이 tempdb 할당 페이지에 경합하면 PAGELATCH 대기가 발생한다.",
+   "metric_reason": "대량 정렬/해시/버전 스토어 사용이 몰리면 tempdb의 user/internal/version store 영역이 급증하고, 동시에 많은 세션이 tempdb 할당 페이지에 경합하면 PAGELATCH 대기가 발생한다. …",
+   "log_evidence": "TempDB 공간 고갈 및 세션별 경합 자체를 직접 가리키는 전용 로그 메시지는 없음 ; 메트릭 추세/임계값 이탈로 1차 탐지하고, 필요 시 get_sqlserver_error_log 또는 …",
+   "differential_checks": "sqlserver_rt_tempdb_contention과 sqlserver_std_te mpdb_file_config로 공간/경합 동시 확인; sqlserver_deep_tempdb_usage(deep.yaml)로 세션별 사용량 상세 조회",
+   "do_not_conclude": "PAGELATCH 경합의 구체 페이지 타입(PFS/GAM/SGAM) 식별은 Custom도 제공하지 않음(합산 집계 한계, SS-043 비고). / PAGELATCH 경합은 합산 집계만 가능, 페이지 단위 식별 불가."
+  },
+  {
+   "case_id": "SS-TS-007",
+   "engine": "sqlserver",
+   "title": "오래된 스냅샷 보유 트랜잭션(버전 스토어 정리 차단)",
+   "actions": [
+    {
+     "action_id": "SS-TS-007-A01",
+     "text": "장기 트랜잭션 유발 배치/리포트 쿼리의 커밋 주기 단축"
+    },
+    {
+     "action_id": "SS-TS-007-A02",
+     "text": "운영자 판단 하에 세션 종료(자동 조치 없음)"
+    }
+   ],
+   "situation": "tempdb 버전 스토어 용량 지속 증가, 정리가 진행되지 않음.",
+   "cause_path": "SNAPSHOT/READ_COMMITTED_SNAPSHOT 격리에서 오래 열린 트랜잭션이 하나라도 있으면 그보다 이전 버전 레코드를 모두 보존해야 하므로 버전 스토어가 정리되지 않는다.",
+   "metric_reason": "SNAPSHOT/READ_COMMITTED_SNAPSHOT 격리에서 오래 열린 트랜잭션이 하나라도 있으면 그보다 이전 버전 레코드를 모두 보존해야 하므로 버전 스토어가 정리되지 않는다. 이 내부적 변화가 실제 수집 지표에는 다음과 같이 반영된다 ; …",
+   "log_evidence": "오래된 스냅샷 보유 트랜잭션(버전 스토어 정리 차단) 자체를 직접 가리키는 전용 로그 메시지는 없음 ; 메트릭 추세/임계값 이탈로 1차 탐지하고, 필요 시 get_sqlserver_error_log 또는 …",
+   "differential_checks": "sqlserver_rt_version_store_age로 최장 보유 트랜잭션 나이 확인; 해당 세션ID를 수동 조회해 애플리케이션 패턴 파악",
+   "do_not_conclude": "귀책 세션의 구체 SQL 문맥(무엇을 하다 오래 열렸는지)까지는 추적하지 않음 ; 세션 ID만 식별. / 세션 귀책까지만 제공, 애플리케이션 코드 경로까지는 추적 불가."
+  },
+  {
+   "case_id": "SS-TS-008",
+   "engine": "sqlserver",
+   "title": "Plan Cache 오염 및 Ad-hoc 단일사용 남발",
+   "actions": [
+    {
+     "action_id": "SS-TS-008-A01",
+     "text": "forced parameterization 또는 애플리케이션 파라미터화 전환 검토"
+    },
+    {
+     "action_id": "SS-TS-008-A02",
+     "text": "계획 캐시 플러시는 영향 범위가 크므로 운영자가 신중히 판단"
+    }
+   ],
+   "situation": "Plan Cache Hit Ratio 저하, 메모리 클럭 중 SQL CACHESTORE 비중 급증.",
+   "cause_path": "파라미터화되지 않은 Ad-hoc SQL이 반복 실행되면 매번 새 계획이 캐시에 적재되고 재사용되지 않아 캐시가 오염되며 컴파일 오버헤드와 메모리 압박이 동시에 증가한다.",
+   "metric_reason": "파라미터화되지 않은 Ad-hoc SQL이 반복 실행되면 매번 새 계획이 캐시에 적재되고 재사용되지 않아 캐시가 오염되며 컴파일 오버헤드와 메모리 압박이 동시에 증가한다. 이 내부적 변화가 실제 수집 지표에는 다음과 같이 반영된다 ; …",
+   "log_evidence": "Plan Cache 오염 및 Ad-hoc 단일사용 남발 자체를 직접 가리키는 전용 로그 메시지는 없음 ; 메트릭 추세/임계값 이탈로 1차 탐지하고, 필요 시 get_sqlserver_error_log 또는 …",
+   "differential_checks": "sqlserver_std_plan_cache_hit_ratio(standard)로 1차 확인; sqlserver_deep_plan_cache_bloat(deep) 로 단일사용 계획 비율 확인",
+   "do_not_conclude": "실행계획 원문 자체의 상시 캡처/회귀 비교는 '완전동등 경로 없음'(SS-013) ; 변화 포착은 가능해도 전문 저장은 제한적. / Custom 단독 경로 ; CW/DI와 같은 지표 경로는 없으나, alert/error 로그나 AWS 콘솔의 단일 메트릭 …"
+  },
+  {
+   "case_id": "SS-TS-009",
+   "engine": "sqlserver",
+   "title": "재컴파일 압력 급증",
+   "actions": [
+    {
+     "action_id": "SS-TS-009-A01",
+     "text": "임시 테이블 반복 생성/변경 패턴을 영구 테이블/테이블 변수로 전환"
+    },
+    {
+     "action_id": "SS-TS-009-A02",
+     "text": "통계 자동 업데이트 빈도가 과도하면 임계값 조정 검토"
+    }
+   ],
+   "situation": "SQL Re-Compilations/sec 급증, CPU 사용률 동반 상승.",
+   "cause_path": "통계 자동 업데이트, 임시 테이블 스키마 변경, SET 옵션 변경 반복 시 캐시된 계획이 무효화되어 재컴파일이 빈발한다.",
+   "metric_reason": "통계 자동 업데이트, 임시 테이블 스키마 변경, SET 옵션 변경 반복 시 캐시된 계획이 무효화되어 재컴파일이 빈발한다. 이 내부적 변화가 실제 수집 지표에는 다음과 같이 반영된다 ; CW/DI(라이브 미검증)가 재컴파일 카운터를 제공하나 '무엇이' 유발하는지는 …",
+   "log_evidence": "재컴파일 압력 급증 자체를 직접 가리키는 전용 로그 메시지는 없음 ; 메트릭 추세/임계값 이탈로 1차 탐지하고, 필요 시 get_sqlserver_error_log 또는 …",
+   "differential_checks": "CW/DI SQL Re-Compilations/sec 추세 확인; sqlserver_deep_plan_recompile_pressure로 재컴파일 원인 쿼리 식별",
+   "do_not_conclude": "해당 지표가 보여주는 것은 집계 수치뿐이며, 그 원인이 된 개별 SQL 문/세션 컨텍스트까지는 로그 없이 수치만으로 완전히 특정되지 않는 경우가 있음 ; 필요 시 checks의 보조 경로로 추가 확인. …"
+  },
+  {
+   "case_id": "SS-TS-010",
+   "engine": "sqlserver",
+   "title": "Query Store 기반 실행계획 회귀",
+   "actions": [
+    {
+     "action_id": "SS-TS-010-A01",
+     "text": "Query Store의 강제 계획(force plan)으로 이전 양호 계획 고정 검토"
+    },
+    {
+     "action_id": "SS-TS-010-A02",
+     "text": "근본 원인(통계 노후화 등) 해소 후 강제 계획 해제"
+    }
+   ],
+   "situation": "특정 쿼리의 평균 실행시간이 계단식으로 증가, CPU/IO 패턴 변화.",
+   "cause_path": "통계 갱신이나 매개변수 민감 계획(parameter sniffing)으로 옵티마이저가 더 비효율적인 계획을 선택하면 Query Store 이력에서 회귀 시점 전후 성능 차이가 뚜렷하게 나타난다.",
+   "metric_reason": "Query Store 조회(SS-014, deep 'declared/wired', SS-015 standard sqlserver_std_query_store_status)는 base/deep에서 가능하나 '회귀 후보 자동 탐지'(SS-081)는 …",
+   "log_evidence": "Query Store 기반 실행계획 회귀 자체를 직접 가리키는 전용 로그 메시지는 없음 ; 메트릭 추세/임계값 이탈로 1차 탐지하고, 필요 시 get_sqlserver_error_log 또는 …",
+   "differential_checks": "sqlserver_deep_query_store_top_cpu/deep_plan_re gressions(deep)로 1차 확인; 필요 시 운영자가 optional-gap-completion-20261015.yaml을 명시적으로 추가 …",
+   "do_not_conclude": "SS-081 자동 회귀 탐지는 기본 비활성 ; 미활성 상태를 '회귀 없음'으로 오판하면 안 됨.; SS-014는 'Query Store가 DB별로 비활성이면 공집합'(ALTER DATABASE SET QUERY_STORE=ON 필요). …"
+  },
+  {
+   "case_id": "SS-TS-011",
+   "engine": "sqlserver",
+   "title": "잠금 대기 유형 분포 및 에스컬레이션",
+   "actions": [
+    {
+     "action_id": "SS-TS-011-A01",
+     "text": "잠금 에스컬레이션이 빈발하는 트랜잭션의 배치 크기 축소(ROWLOCK"
+    },
+    {
+     "action_id": "SS-TS-011-A02",
+     "text": "인덱스 설계로 범위 스캔 축소"
+    }
+   ],
+   "situation": "특정 테이블에 대한 쓰기 지연, LCK_M_* 대기 유형 비중 증가.",
+   "cause_path": "행 단위 잠금이 임계치(기본 약 5000개)를 넘거나 메모리 압박이 있으면 테이블/페이지 수준으로 에스컬레이션되어 동시성이 급격히 떨어진다.",
+   "metric_reason": "wait_type별 실시간 분포(SS-004)와 dm_tran_locks 기반 잠금 유형 분포(SS-017)는 optional-gap-completion-20261015.yaml의 sqlserver_gapc_lock_mode_distribution으로만 제공되며 opt-in(D, 기본OFF) ; …",
+   "log_evidence": "잠금 대기 유형 분포 및 에스컬레이션 자체를 직접 가리키는 전용 로그 메시지는 없음 ; 메트릭 추세/임계값 이탈로 1차 탐지하고, 필요 시 get_sqlserver_error_log 또는 …",
+   "differential_checks": "CW/DI 잠금 에스컬레이션 카운터로 발생 여부 1차 확인; standard 티어의 잠금 대기 카운터(SS-064)로 기본 추세 확인; 필요 시 sqlserver_gapc_lock_mode_ distribution을 명시적으로 추가 …",
+   "do_not_conclude": "잠금 유형별 상세 분포(SS-004/017)는 기본 비활성이므로 활성화 전까지는 '에스컬레이션 발생' 사실만 알고 원인 잠금 유형은 모른다.; dm_tran_locks 접근에는 VIEW SERVER STATE 권한이 필요(opt-in 파일 주석 명시). …"
+  },
+  {
+   "case_id": "SS-TS-012",
+   "engine": "sqlserver",
+   "title": "가용성 그룹(AG) 복제본 지연/건강 저하",
+   "actions": [
+    {
+     "action_id": "SS-TS-012-A01",
+     "text": "log_send_queue_kb가 주로 쌓이면(transport 지연) 1차-보조 복제본 간"
+    },
+    {
+     "action_id": "SS-TS-012-A02",
+     "text": "redo_queue_kb가 주로 쌓이면(apply 지연) 보조 복제본의 디스크 I/O/CPU 자원이"
+    },
+    {
+     "action_id": "SS-TS-012-A03",
+     "text": "동기 커밋 복제본 수가 과도해 1차 쓰기 성능에 영향을 주면, 가용성"
+    }
+   ],
+   "situation": "읽기 복제본 지연 증가, redo queue 적체, 쿼럼 경고.",
+   "cause_path": "동기/비동기 커밋 복제본은 로그 전송(log_send_queue_kb)과 redo 적용(redo_queue_kb)이라는 서로 다른 단계에서 각각 지연될 수 있다. log_send_queue_kb만 크면 1차 복제본이 생성한 로그가 보조 복제본으로 아직 전달되지 못한 것(네트워크 대역폭/지연 문제, …",
+   "metric_reason": "동기/비동기 커밋 복제본은 로그 전송(log_send_queue_kb)과 redo 적용(redo_queue_kb)이라는 서로 다른 단계에서 각각 지연될 수 있다. 이 내부적 변화가 실제 수집 지표에는 다음과 같이 반영된다 ; …",
+   "log_evidence": "가용성 그룹(AG) 복제본 지연/건강 저하 자체를 직접 가리키는 전용 로그 메시지는 없음 ; 메트릭 추세/임계값 이탈로 1차 탐지하고, 필요 시 get_sqlserver_error_log 또는 …",
+   "differential_checks": "CW/DI RDS 읽기 복제본 지연(SS-048)으로 1차 확인; sqlserver_std_ag_sync_lag(standard, base)에서 log_send_queue_kb와 redo_queue_kb를 분리해서 비교 ; …",
+   "do_not_conclude": "AG 클러스터 쿼럼 상태(WSFC)는 완전 공백(SS-047) ; 이것이 AG 영역의 가장 큰 가시성 공백이며 opt-in으로도 메워지지 않음. / WSFC 쿼럼은 완전 공백. …"
+  },
+  {
+   "case_id": "SS-TS-013",
+   "engine": "sqlserver",
+   "title": "로그 재사용 대기(Log Reuse Wait) 및 트랜잭션 로그 …",
+   "actions": [
+    {
+     "action_id": "SS-TS-013-A01",
+     "text": "LOG_BACKUP 원인이면 로그 백업 Job 정상 동작 확인 후 수동 백업"
+    },
+    {
+     "action_id": "SS-TS-013-A02",
+     "text": "ACTIVE_TRANSACTION 원인이면 장기 트랜잭션 식별 후 커밋/롤백 유도"
+    },
+    {
+     "action_id": "SS-TS-013-A03",
+     "text": "파일 자동증가 설정이 비현실적으로 작으면 조정 검토"
+    }
+   ],
+   "situation": "9002(트랜잭션 로그가 가득 찼습니다) 오류, 쓰기 작업 전면 중단.",
+   "cause_path": "LOG_BACKUP, ACTIVE_TRANSACTION, AVAILABILITY_REPLICA 등 Log Reuse Wait 원인이 해소되지 않으면 VLF가 재사용되지 못해 로그가 계속 증가하다가 디스크/최대크기 한도에서 9002로 전체 쓰기가 멈춘다.",
+   "metric_reason": "LOG_BACKUP, ACTIVE_TRANSACTION, AVAILABILITY_REPLICA 등 Log Reuse Wait 원인이 해소되지 않으면 VLF가 재사용되지 못해 로그가 계속 증가하다가 디스크/최대크기 한도에서 9002로 전체 쓰기가 멈춘다. …",
+   "log_evidence": "9002 오류는 get_sqlserver_error_log(log_group=/a ws/rds/instance/{id}/error)에서 포착 가능하나 사후적(이미 쓰기가 멈춘 뒤) 신호다.",
+   "differential_checks": "sqlserver_std_log_space_usage로 Percent Log Used 추세 확인; Log Reuse Wait 원인(LOG_BACKUP이면 백업 체인, ACTIVE_TRANSACTION이면 장기 트랜잭션, …",
+   "do_not_conclude": "9002 발생 '이전' 조짐을 로그만으로는 조기 경보하기 어려움 ; Log Reuse Wait 원인 유형 지표(Custom)를 선제 모니터링해야 함. / 에러로그 기반 포착은 사후적. 원인 유형 분류는 Custom 단일 경로이며 라이브 미검증."
+  },
+  {
+   "case_id": "SS-TS-014",
+   "engine": "sqlserver",
+   "title": "데이터 파일 공간 부족 및 자동증가 소진",
+   "actions": [
+    {
+     "action_id": "SS-TS-014-A01",
+     "text": "자동증가를 퍼센트 대신 고정 크기(MB)로 전환해 예측 가능하게 설정"
+    },
+    {
+     "action_id": "SS-TS-014-A02",
+     "text": "스토리지 증설 또는 데이터 아카이빙은 운영자 판단"
+    }
+   ],
+   "situation": "파일 자동확장 반복 이벤트, 결국 공간 부족으로 쓰기 실패.",
+   "cause_path": "테이블/인덱스가 지속 증가하는데 파일 자동증가 단위가 작거나 디스크 여유공간이 줄어들면 자동증가 반복(증가 중 I/O 정지)이 발생하다가 결국 디스크 한도에 도달한다.",
+   "metric_reason": "테이블/인덱스가 지속 증가하는데 파일 자동증가 단위가 작거나 디스크 여유공간이 줄어들면 자동증가 반복(증가 중 I/O 정지)이 발생하다가 결국 디스크 한도에 도달한다. 이 내부적 변화가 실제 수집 지표에는 다음과 같이 반영된다 ; …",
+   "log_evidence": "데이터 파일 공간 부족 및 자동증가 소진 자체를 직접 가리키는 전용 로그 메시지는 없음 ; 메트릭 추세/임계값 이탈로 1차 탐지하고, 필요 시 get_sqlserver_error_log 또는 …",
+   "differential_checks": "CW/DI 스토리지 여유 공간 추세 확인(선제 경보); sqlserver_std_file_growth_config로 자동증가 설정값 확인; sqlserver_deep_database_file_sizes(de ep)로 파일별 사용량 상세 …",
+   "do_not_conclude": "파일별 자동증가 이벤트 발생 시점을 로그로 상시 추적하는 경로는 기본 배선에 없음. / 자동증가 '이벤트' 자체의 로그 기반 추적 경로 부재."
+  },
+  {
+   "case_id": "SS-TS-015",
+   "engine": "sqlserver",
+   "title": "로그인 실패(18456) 및 연결 거부 급증",
+   "actions": [
+    {
+     "action_id": "SS-TS-015-A01",
+     "text": "자격증명 로테이션/권한 변경이 원인이면 해당 변경 롤백 또는 권한"
+    },
+    {
+     "action_id": "SS-TS-015-A02",
+     "text": "연결 풀 한도 초과가 원인이면 애플리케이션 연결 풀 크기 조정 검토"
+    }
+   ],
+   "situation": "18456 로그인 실패 오류 급증, 애플리케이션 연결 풀 소진.",
+   "cause_path": "자격증명 만료, 방화벽/보안그룹 변경, 연결 한도(max connections) 초과가 겹치면 짧은 시간에 다수의 로그인 실패/연결 거부가 발생한다.",
+   "metric_reason": "자격증명 만료, 방화벽/보안그룹 변경, 연결 한도(max connections) 초과가 겹치면 짧은 시간에 다수의 로그인 실패/연결 거부가 발생한다. 이 내부적 변화가 실제 수집 지표에는 다음과 같이 반영된다 ; …",
+   "log_evidence": "get_sqlserver_error_log(severity_filter='Error' 또는 'Login failed')로 18456류 메시지 조회 가능.",
+   "differential_checks": "CW/DI 연결 실패/거부 이벤트 카운터로 1차 감지; get_sqlserver_error_log로 18456 메시지 상세 조회(최근 60분, severity_filter 조정)",
+   "do_not_conclude": "로그 메시지만으로 '어느 IP/애플리케이션'에서 반복 실패하는지 구조화된 집계는 기본 제공되지 않음 ; Logs Insights 쿼리를 운영자가 직접 확장해야 함. …"
+  },
+  {
+   "case_id": "SS-TS-016",
+   "engine": "sqlserver",
+   "title": "I/O 손상 오류(823/824/825, 체크섬 검증 실패)",
+   "actions": [
+    {
+     "action_id": "SS-TS-016-A01",
+     "text": "824(논리 손상)이면 최신 정상 백업으로부터 페이지/파일 복원 검토 ;"
+    },
+    {
+     "action_id": "SS-TS-016-A02",
+     "text": "823(OS I/O 실패)이면 스토리지/볼륨 상태를 AWS 측에서 우선 확인"
+    },
+    {
+     "action_id": "SS-TS-016-A03",
+     "text": "825 재시도가 반복되면 스토리지 저하 조짐으로 선제 조치 검토"
+    }
+   ],
+   "situation": "823/824/825 오류, '검증 실패(체크섬)' 메시지, 특정 페이지 접근 시 일관된 실패.",
+   "cause_path": "스토리지 계층에서 쓰기 중 손상·비트플립이 발생하면 페이지 체크섬 검증 실패(824)하거나 OS 레벨 I/O 자체가 실패(823)한다. 825는 재시도 후 복구된 I/O(경고성)로 823/824보다 심각도가 낮다.",
+   "metric_reason": "스토리지 계층에서 쓰기 중 손상·비트플립이 발생하면 페이지 체크섬 검증 실패(824)하거나 OS 레벨 I/O 자체가 실패(823)한다. 이 내부적 변화가 실제 수집 지표에는 다음과 같이 반영된다 ; 823/824/825 구분은 메트릭(카운터) 경로가 없다 ; …",
+   "log_evidence": "get_sqlserver_error_log(severity_filter='Error' 또는 'Severity: 2[4-5]')로 탐지. …",
+   "differential_checks": "get_sqlserver_error_log로 823/824/825 키워드 검색(최근 60분, 필요 시 period 확장); 오류에 명시된 PageId/파일을 근거로 DBCC CHECKDB를 운영자가 수동 실행해 손상 범위 확인",
+   "do_not_conclude": "823/824/825를 구분하는 전용 파서나 손상 페이지 ID의 테이블/인덱스 역매핑 자동화는 기본 배선에 없음 ; DBCC CHECKDB 연계는 수동. / 823/824/825 구분 전용 지표 없음 ; …"
+  },
+  {
+   "case_id": "SS-TS-017",
+   "engine": "sqlserver",
+   "title": "인스턴스 재시작 후 긴 복구(RECOVERY) 지연",
+   "actions": [
+    {
+     "action_id": "SS-TS-017-A01",
+     "text": "복구가 비정상적으로 길면 강제 종료/재시작은 상황을 악화시킬 수 있어"
+    },
+    {
+     "action_id": "SS-TS-017-A02",
+     "text": "재발 방지를 위해 체크포인트 빈도(recovery interval)를 운영자가 재검토"
+    }
+   ],
+   "situation": "인스턴스 재기동 후 데이터베이스가 'In Recovery' 상태로 오래 머무르며 연결 불가.",
+   "cause_path": "비정상 종료 전 커밋되지 않은 트랜잭션이 많거나 로그 파일이 매우 크면, 재시작 시 REDO/UNDO 단계가 길어져 데이터베이스가 복구를 완료할 때까지 사용할 수 없다.",
+   "metric_reason": "비정상 종료 전 커밋되지 않은 트랜잭션이 많거나 로그 파일이 매우 크면, 재시작 시 REDO/UNDO 단계가 길어져 데이터베이스가 복구를 완료할 때까지 사용할 수 없다. 이 내부적 변화가 실제 수집 지표에는 다음과 같이 반영된다 ; …",
+   "log_evidence": "get_sqlserver_error_log로 'Recovery' 또는 'percent complete' 키워드 검색 가능(사후/진행 중 모두 조회 가능하나 전용 파서 없음, 텍스트 매칭 의존).",
+   "differential_checks": "get_sqlserver_error_log로 최근 재시작 시점 이후 'Recovery' 키워드 검색; 장기화 시 CHECKPOINT 빈도/로그 크기가 비정상적으로 컸는지 과거 sqlserver_std_log_space_usage …",
+   "do_not_conclude": "recovery_progress는 활성복구 집계, 완전한 단계별 이력/ETA 보장은 아님. 별도 설정값은 초 환산 상한목표(주기 아님), 0=자동관리. DB target_recovery_time>0 우선; 로그 교차. 결측 NO_DATA·설정만으로 원인/조치 확정 금지."
+  },
+  {
+   "case_id": "SS-TS-018",
+   "engine": "sqlserver",
+   "title": "백업 실패 및 SQL Agent Job 실패",
+   "actions": [
+    {
+     "action_id": "SS-TS-018-A01",
+     "text": "백업 대상 디스크/S3 경로 접근 권한 및 여유공간 확인"
+    },
+    {
+     "action_id": "SS-TS-018-A02",
+     "text": "반복 실패 시 백업 전략(전체/차등/로그 주기)을 운영자가 재검토"
+    }
+   ],
+   "situation": "백업 작업 실패 알림, RPO 위반 위험, Job 이력에 실패 상태 누적.",
+   "cause_path": "백업 디바이스 접근 실패, 디스크 공간 부족, 백업 중 타임아웃 등으로 Job이 실패하면 RPO가 벌어지고, 로그 백업 실패가 겹치면 '로그 가득 참(9002)' 케이스로 직결된다.",
+   "metric_reason": "백업 디바이스 접근 실패, 디스크 공간 부족, 백업 중 타임아웃 등으로 Job이 실패하면 RPO가 벌어지고, 로그 백업 실패가 겹치면 '로그 가득 참(9002)' 케이스로 직결된다. 이 내부적 변화가 실제 수집 지표에는 다음과 같이 반영된다 ; …",
+   "log_evidence": "get_sqlserver_error_log 또는 CW/DI 이벤트 로그에서 Job 실패 메시지 조회 가능(로그 보조 근거 수준).",
+   "differential_checks": "CW/DI 이벤트 로그 또는 에러로그에서 Job 실패 메시지 확인; 실패 원인(디스크 공간/권한/타임아웃)을 로그 본문에서 수동 분류",
+   "do_not_conclude": "백업 작업 자체의 성공/실패를 메트릭(시계열 카운터)으로 수집하는 경로는 없음 ; 로그 텍스트 매칭에만 의존하므로 Job 이름 패턴이 바뀌면 탐지가 누락될 수 있음. …"
+  },
+  {
+   "case_id": "SS-TS-019",
+   "engine": "sqlserver",
+   "title": "로그 가득 참(9002) vs 데이터 파일 가득 참(1101/1105…",
+   "actions": [
+    {
+     "action_id": "SS-TS-019-A01",
+     "text": "9002 계열이면 '로그 가득 참' 케이스의 조치(로그 백업/장기 트랜잭션"
+    },
+    {
+     "action_id": "SS-TS-019-A02",
+     "text": "1101/1105 계열이면 디스크 증설 또는 자동증가 단위/한도 조정을 검토"
+    }
+   ],
+   "situation": "쓰기 작업 전면 실패, 오류 코드로 로그 공간 문제와 데이터 공간 문제를 구분해야 대응 방향이 달라짐.",
+   "cause_path": "9002(트랜잭션 로그 가득)는 Log Reuse Wait 원인 해소가 핵심이고, 1101/1105(데이터/파일그룹 공간 부족)는 디스크 증설 또는 자동증가 설정이 핵심이다. 두 오류를 혼동하면 잘못된 조치(로그 백업만 반복)로 시간을 낭비할 수 있다.",
+   "metric_reason": "9002(트랜잭션 로그 가득)는 Log Reuse Wait 원인 해소가 핵심이고, 1101/1105(데이터/파일그룹 공간 부족)는 디스크 증설 또는 자동증가 설정이 핵심이다. 이 내부적 변화가 실제 수집 지표에는 다음과 같이 반영된다 ; 두 오류 모두 전용 카운터가 없고 로그 키워드로만 구분된다 ; …",
+   "log_evidence": "get_sqlserver_error_log로 '9002' 또는 '1101' 또는 '1105' 키워드 직접 검색 필요(기본 severity_filter만으로 는 구분되지 않을 수 있어 인자를 명시적으로 오류 …",
+   "differential_checks": "먼저 sqlserver_std_log_space_usage(로그 공간)와 CW/DI 스토리지 여유공간(전체 볼륨)을 함께 확인; 에러로그에서 정확한 오류 코드 문자열(9002/1101/110 5)을 검색해 어느 계열인지 확정",
+   "do_not_conclude": "오류 코드별 자동 분류/알림 분기는 없음 ; 운영자가 로그 본문을 읽고 9002 계열인지 1101/1105 계열인지 직접 판별해야 한다. / 오류 코드 구분은 로그 키워드 검색에 전적으로 의존 ; 자동 분류 로직 없음."
+  },
+  {
+   "case_id": "SS-TS-020",
+   "engine": "sqlserver",
+   "title": "Top SQL 리소스 소비 다축 분석(CPU/논리읽기/경과시간)",
+   "actions": [
+    {
+     "action_id": "SS-TS-020-A01",
+     "text": "과점 쿼리의 실행계획 재검토, 필요한 인덱스 추가는 '누락 인덱스'"
+    },
+    {
+     "action_id": "SS-TS-020-A02",
+     "text": "경과시간 중심 이슈(I/O 대기 등)가 의심되면 wait_stats 케이스와 교차"
+    }
+   ],
+   "situation": "특정 쿼리군이 리소스를 과점, 전체 처리량 저하.",
+   "cause_path": "동일 워크로드라도 정렬 축(CPU/논리읽기/경과시간)에 따라 '가해 쿼리' 순위가 달라질 수 있어 한 축만 보면 진단을 놓칠 수 있다.",
+   "metric_reason": "경과시간/실행횟수 자체의 독립 정렬 TOP-N은 기본 배선에 없고(SS-062 비고: CPU/논리읽기 정렬 결과의 부가 컬럼으로만 노출), CPU(SS-011)/논리읽기(SS-061) 축은 standard 티어 sqlserver_std_top_sql_by_cpu/by_reads로 base 제공.",
+   "log_evidence": "Top SQL 리소스 소비 다축 분석(CPU/논리읽기/경과시간) 자체를 직접 가리키는 전용 로그 메시지는 없음 ; 메트릭 추세/임계값 이탈로 1차 탐지하고, 필요 시 …",
+   "differential_checks": "sqlserver_std_top_sql_by_cpu / sqlserver_std_top_s ql_by_reads 두 뷰를 모두 확인; CW/DI Top SQL(라이브 미검증)과 교차 비교",
+   "do_not_conclude": "경과시간만을 독립 기준으로 정렬한 Top-N 뷰는 존재하지 않음 ; CPU 또는 논리읽기 정렬 결과에 보조 컬럼으로만 포함되어, 경과시간이 가장 크지만 CPU/읽기가 작은 쿼리는 누락될 수 있음. …"
+  },
+  {
+   "case_id": "SS-TS-021",
+   "engine": "sqlserver",
+   "title": "누락/미사용 인덱스 및 단편화",
+   "actions": [
+    {
+     "action_id": "SS-TS-021-A01",
+     "text": "반복적으로 제안되는 missing index는 영향도 검증 후 생성 검토"
+    },
+    {
+     "action_id": "SS-TS-021-A02",
+     "text": "미사용 인덱스는 운영 영향 확인 후 비활성화/삭제 검토(삭제는"
+    }
+   ],
+   "situation": "특정 쿼리의 논리읽기 급증 또는 스캔 비중 증가, 인덱스 유지보수 비용 대비 효용 저하.",
+   "cause_path": "워크로드 변화로 기존 인덱스가 더 이상 선택되지 않거나(미사용), 선택도가 떨어지는 인덱스가 유지보수 비용만 발생시킬 수 있다. missing index DMV에 같은 제안이 반복 누적되면 실제 결손일 가능성이 높다.",
+   "metric_reason": "워크로드 변화로 기존 인덱스가 더 이상 선택되지 않거나(미사용), 선택도가 떨어지는 인덱스가 유지보수 비용만 발생시킬 수 있다. 이 내부적 변화가 실제 수집 지표에는 다음과 같이 반영된다 ; 이 네 지표 모두 E0/E+/CW/DI에는 없고 deep.yaml의 Custom 단일 …",
+   "log_evidence": "누락/미사용 인덱스 및 단편화 자체를 직접 가리키는 전용 로그 메시지는 없음 ; 메트릭 추세/임계값 이탈로 1차 탐지하고, 필요 시 get_sqlserver_error_log 또는 …",
+   "differential_checks": "sqlserver_deep_missing_indexes/unused_indexes/i ndex_fragmentation(deep)로 세 지표 동시 확인; 인스턴스 재시작 시 사용 통계가 리셋됨을 감안해 관찰 기간 확인",
+   "do_not_conclude": "LIMITED 모드로만 단편화를 측정(SS-039)하므로 SAMPLED/DETAILED 대비 정밀도가 낮다는 한계가 명시되어 있음. / Custom 단일 경로, 인스턴스 재시작 시 통계 리셋, 단편화는 LIMITED 모드 정밀도 한계."
+  },
+  {
+   "case_id": "SS-TS-022",
+   "engine": "sqlserver",
+   "title": "세션 격리수준 분포 및 Idle 세션 누적",
+   "actions": [
+    {
+     "action_id": "SS-TS-022-A01",
+     "text": "idle 세션이 특정 애플리케이션 풀에서 집중되면 해당 애플리케이션의"
+    },
+    {
+     "action_id": "SS-TS-022-A02",
+     "text": "격리수준이 의도와 다르게 설정된 세션이 있으면 애플리케이션 연결"
+    }
+   ],
+   "situation": "연결 수는 많은데 활성 작업은 적음, 커넥션 풀 고갈 의심.",
+   "cause_path": "애플리케이션이 커넥션을 반환하지 않거나 트랜잭션을 닫지 않은 채 idle 상태로 유지하면 연결 한도에 다가가고, 격리수준이 섞여 있으면 버전 스토어 압박 케이스와도 연결된다.",
+   "metric_reason": "두 지표 모두 standard.yaml의 Custom base 경로(sqlserver_std_isolation_level_dist, sqlserver_std_idle_sessions)이며 E0/E+/CW/DI 어디에도 없다.",
+   "log_evidence": "세션 격리수준 분포 및 Idle 세션 누적 자체를 직접 가리키는 전용 로그 메시지는 없음 ; 메트릭 추세/임계값 이탈로 1차 탐지하고, 필요 시 get_sqlserver_error_log 또는 …",
+   "differential_checks": "sqlserver_std_isolation_level_dist / sqlserver_std_id le_sessions로 격리수준 분포와 idle 세션 최대 유지시간 확인",
+   "do_not_conclude": "해당 지표가 보여주는 것은 집계 수치뿐이며, 그 원인이 된 개별 SQL 문/세션 컨텍스트까지는 로그 없이 수치만으로 완전히 특정되지 않는 경우가 있음 ; 필요 시 checks의 보조 경로로 추가 확인. …"
+  },
+  {
+   "case_id": "SS-TS-023",
+   "engine": "sqlserver",
+   "title": "사용자 연결 처리량 이상 및 앱/호스트/로그인별 연결 분해",
+   "actions": [
+    {
+     "action_id": "SS-TS-023-A01",
+     "text": "로그인/로그아웃이 과도하면 애플리케이션 커넥션 풀링 설정(pool size,"
+    },
+    {
+     "action_id": "SS-TS-023-A02",
+     "text": "특정 소스(앱/호스트)에서 연결이 집중되면 해당 애플리케이션 배포"
+    }
+   ],
+   "situation": "User Connections 급증/급락, Transactions/sec 패턴 변화, 특정 앱/호스트에서 연결 집중 의심.",
+   "cause_path": "배포/배치 윈도우, 장애 재시도 폭주, 커넥션 누수가 있으면 연결 수와 트랜잭션 처리량의 상관관계가 평소 패턴에서 벗어난다.",
+   "metric_reason": "워크북/구 재고(metric_inventory) 표기가 SS-060(앱/호스트/로그인별 연결)을 'not implemented'로 설명하나 실제 소스는 다르다 ; standard.yaml의 sqlserver_std_connections_by_source(주석 없음, …",
+   "log_evidence": "사용자 연결 처리량 이상 및 앱/호스트/로그인별 연결 분해 자체를 직접 가리키는 전용 로그 메시지는 없음 ; 메트릭 추세/임계값 이탈로 1차 탐지하고, 필요 시 get_sqlserver_error_log …",
+   "differential_checks": "CW/DI 또는 E0 User Connections 시계열로 1차 이상 탐지; sqlserver_std_connections_by_source로 앱/호스트/로그인별 연결 수 분해(이미 base에서 수집 중); …",
+   "do_not_conclude": "세션별 CPU/메모리/IO 개별값까지는 앱/호스트/로그인 분해에 포함되지 않음 ; 연결 '수'만 분해, 리소스 소비는 별도 Top SQL 케이스와 교차 필요. / 워크북상 SS-060/SS-050이 미구현으로 보이나 실제 base에 존재 ; …"
+  },
+  {
+   "case_id": "SS-TS-024",
+   "engine": "sqlserver",
+   "title": "네트워크 처리량/스왑 이상 및 Total vs Target …",
+   "actions": [
+    {
+     "action_id": "SS-TS-024-A01",
+     "text": "스왑 발생 시 인스턴스 메모리 부족이 구조적인지 일시적 피크인지 구분"
+    },
+    {
+     "action_id": "SS-TS-024-A02",
+     "text": "대용량 결과셋 전송 쿼리는 페이징/스트리밍으로 전환 검토"
+    }
+   ],
+   "situation": "네트워크 처리량 급증 또는 스왑 사용량 발생(비정상 메모리 압박 신호), DB 프로세스 커밋 메모리와 목표치 격차.",
+   "cause_path": "대용량 결과셋 반복 전송이나 메모리 부족으로 OS가 스왑을 사용하면 쿼리 응답시간이 비선형적으로 악화된다. Total vs Target Server Memory 격차도 메모리 압박의 선행 신호다.",
+   "metric_reason": "대용량 결과셋 반복 전송이나 메모리 부족으로 OS가 스왑을 사용하면 쿼리 응답시간이 비선형적으로 악화된다. 이 내부적 변화가 실제 수집 지표에는 다음과 같이 반영된다 ; 네트워크 처리량(SS-073), 스왑 사용량(SS-074)은 CW/DI(라이브 미검증)만 제공. …",
+   "log_evidence": "네트워크 처리량/스왑 이상 및 Total vs Target Server Memory 자체를 직접 가리키는 전용 로그 메시지는 없음 ; …",
+   "differential_checks": "CW/DI 네트워크 처리량 및 스왑 사용량 추세 확인; sqlserver_std_server_memory로 Total vs Target Memory 격차 확인(base에서 이미 수집 중, 워크북 X 표기와 불일치)",
+   "do_not_conclude": "호스트 집계만으로 원인 SQL/세션 확정 불가. CPU Top20의 total_rows label 소비는 보조; 캐시생존 누적·완료실행, 최근 rate/bytes 아님. hash+DB 식별·캐시연령/축출 확인 후 교차. SS-026 base 정정 유지; 자동조치 없음."
+  },
+  {
+   "case_id": "SS-TS-025",
+   "engine": "sqlserver",
+   "title": "Access Methods 이상(과도한 Full Scan/Page …",
+   "actions": [
+    {
+     "action_id": "SS-TS-025-A01",
+     "text": "풀스캔이 집중되는 쿼리에 대해 인덱스 추가 검토"
+    },
+    {
+     "action_id": "SS-TS-025-A02",
+     "text": "순차적이지 않은 GUID 등 키로 인한 page split이면 키 설계 재검토"
+    }
+   ],
+   "situation": "Full Scans/sec, Page Splits/sec 급증, 인덱스 유지보수 비용 증가.",
+   "cause_path": "인덱스 누락으로 풀스캔이 늘거나, 순차적이지 않은 키로 인한 페이지 분할이 빈발하면 쓰기 성능과 인덱스 파편화가 동시에 악화된다.",
+   "metric_reason": "standard.yaml의 Custom base 경로(sqlserver_std_access_methods, 주석 'SS-027')가 유일한 상시 경로이며 CW/DI는 보조적 신호만 제공한다.",
+   "log_evidence": "Access Methods 이상(과도한 Full Scan/Page Split) 자체를 직접 가리키는 전용 로그 메시지는 없음 ; 메트릭 추세/임계값 이탈로 1차 탐지하고, 필요 시 …",
+   "differential_checks": "sqlserver_std_access_methods로 Full Scans/Page Splits/Forwarded Records 추세 확인; 급증 시점을 '누락 인덱스' 케이스와 교차",
+   "do_not_conclude": "해당 지표가 보여주는 것은 집계 수치뿐이며, 그 원인이 된 개별 SQL 문/세션 컨텍스트까지는 로그 없이 수치만으로 완전히 특정되지 않는 경우가 있음 ; 필요 시 checks의 보조 경로로 추가 확인. …"
+  },
+  {
+   "case_id": "SS-TS-026",
+   "engine": "sqlserver",
+   "title": "워커 스레드 고갈 및 THREADPOOL 대기",
+   "actions": [
+    {
+     "action_id": "SS-TS-026-A01",
+     "text": "장기 블로킹 체인 해소가 선행 조치(블로킹 체인 케이스 참조)"
+    },
+    {
+     "action_id": "SS-TS-026-A02",
+     "text": "병렬 쿼리의 과도한 DOP 설정이 원인이면 MAXDOP 조정 검토"
+    }
+   ],
+   "situation": "신규 요청이 연결조차 되지 않거나 극심한 지연, THREADPOOL 대기 유형 발생.",
+   "cause_path": "max worker threads 설정값에 도달할 정도로 동시 실행/블로킹 요청이 누적되면 신규 작업에 배정할 워커가 없어 THREADPOOL 대기가 발생하며 통상 심각한 인시던트의 전조다.",
+   "metric_reason": "max worker threads 설정값에 도달할 정도로 동시 실행/블로킹 요청이 누적되면 신규 작업에 배정할 워커가 없어 THREADPOOL 대기가 발생하며 통상 심각한 인시던트의 전조다. 이 내부적 변화가 실제 수집 지표에는 다음과 같이 반영된다 ; …",
+   "log_evidence": "워커 스레드 고갈 및 THREADPOOL 대기 자체를 직접 가리키는 전용 로그 메시지는 없음 ; 메트릭 추세/임계값 이탈로 1차 탐지하고, 필요 시 get_sqlserver_error_log 또는 …",
+   "differential_checks": "sqlserver_std_scheduler_pressure로 runnable_tasks_count 추세와 THREADPOOL 대기 발생 여부 확인; 블로킹 체인 케이스와 교차해 워커를 묶어두는 근본 원인 파악",
+   "do_not_conclude": "워커 스레드 고갈 직전 '어떤 요청들이 워커를 점유하는지' 세부 귀속까지는 이 지표만으로 부족 ; 블로킹 체인 케이스와 교차 필요. / 전용 메트릭 없음, 블로킹 체인 케이스와 중복 조사 필요할 수 있음."
+  },
+  {
+   "case_id": "SS-TS-027",
+   "engine": "sqlserver",
+   "title": "파일 I/O 지연 및 대기 디스크 I/O",
+   "actions": [
+    {
+     "action_id": "SS-TS-027-A01",
+     "text": "특정 파일에 I/O가 집중되면 파일그룹 분산 또는 스토리지 IOPS/처리량"
+    },
+    {
+     "action_id": "SS-TS-027-A02",
+     "text": "tempdb 파일 I/O 집중이면 TempDB 케이스와 연계"
+    }
+   ],
+   "situation": "특정 데이터/로그 파일의 읽기/쓰기 지연 증가, I/O 지연 경고.",
+   "cause_path": "스토리지 계층의 처리량/IOPS 한도에 근접하거나 특정 파일에 I/O가 집중되면 파일별 지연이 불균등하게 증가한다.",
+   "metric_reason": "파일별 I/O 지연(SS-032)은 standard.yaml의 sqlserver_std_file_io(base)가 가장 세분화된 정보를 제공하고, CW/DI는 인스턴스 레벨 대기 디스크 I/O(SS-067)/I/O 지연 경고(SS-076)만 제공한다. 지연=rate(io_stall)/rate(num_of_ios)>0 매칭, 분모 1고정 아님",
+   "log_evidence": "파일 I/O 지연 및 대기 디스크 I/O 자체를 직접 가리키는 전용 로그 메시지는 없음 ; 메트릭 추세/임계값 이탈로 1차 탐지하고, 필요 시 get_sqlserver_error_log 또는 …",
+   "differential_checks": "sqlserver_std_file_io로 데이터/로그 파일별 읽기·쓰기 latency 확인; CW/DI 인스턴스 레벨 디스크 I/O 지연과 교차해 특정 파일 편중 여부 판단",
+   "do_not_conclude": "RDS Enhanced Monitoring(프로세스/핸들/스레드 단위 OS 지표)은 SQL Server 엔진 지표 경로와 별도 설정이 필요한 기능으로, 활성화돼 있지 않으면 OS 프로세스 레벨 상세는 보지 못하고 엔진 레벨 파일 I/O 지표로만 추정해야 …"
+  },
+  {
+   "case_id": "SS-TS-028",
+   "engine": "sqlserver",
+   "title": "Snapshot 격리 업데이트 충돌",
+   "actions": [
+    {
+     "action_id": "SS-TS-028-A01",
+     "text": "핫 로우 갱신이 집중되는 테이블은 격리수준을 READ_COMMITTED_SNA"
+    }
+   ],
+   "situation": "업데이트 충돌 오류, SNAPSHOT 격리 트랜잭션 실패 증가.",
+   "cause_path": "SNAPSHOT 격리에서 한 트랜잭션이 읽은 이후 다른 트랜잭션이 같은 행을 먼저 커밋하면 update conflict로 실패한다. 동시 갱신이 많은 핫 로우에서 빈발한다.",
+   "metric_reason": "SNAPSHOT update conflict 자체는 로그/직접 진단으로 확인한다. 현재 저장소에는 sqlserver_std_snapshot_isola tion 정의가 없다. sqlserver_rt_version_store_age의 활성 snapshot 트랜잭션 수·수명은 보조 정보이며 update conflict 발생 카운터나 원인 세션을 제공하지 않는다.",
+   "log_evidence": "Snapshot 격리 업데이트 충돌 자체를 직접 가리키는 전용 로그 메시지는 없음 ; 메트릭 추세/임계값 이탈로 1차 탐지하고, 필요 시 get_sqlserver_error_log 또는 …",
+   "differential_checks": "standard.yaml에서 update conflict 비율 추세 확인",
+   "do_not_conclude": "충돌이 발생한 구체 행/키 값까지는 식별하지 않음 ; 충돌 '비율'만 제공. / Custom 단일 경로, 구체 행 식별 불가."
+  },
+  {
+   "case_id": "SS-TS-029",
+   "engine": "sqlserver",
+   "title": "힙 테이블 Forwarded Record 누적 및 Page …",
+   "actions": [
+    {
+     "action_id": "SS-TS-029-A01",
+     "text": "힙 테이블이면 클러스터형 인덱스 추가 또는 주기적 재구성(ALTER"
+    },
+    {
+     "action_id": "SS-TS-029-A02",
+     "text": "가변 길이 컬럼 UPDATE로 행 크기가 자주 커지면 초기 FILLFACTOR"
+    }
+   ],
+   "situation": "힙(클러스터형 인덱스 없는 테이블) 스캔 성능 저하, 동일 테이블에서 Page Split도 함께 증가.",
+   "cause_path": "힙 테이블의 행이 UPDATE로 커지면 원래 페이지에 들어가지 못해 다른 페이지로 이동(forwarded record)하고 원래 위치에는 포인터만 남는다. 스캔 시 포인터를 따라가는 추가 I/O가 발생하며, 동시에 가변 길이 컬럼이 포함된 비힙 테이블에서는 같은 원인(행 크기 증가)이 page …",
+   "metric_reason": "힙 테이블의 행이 UPDATE로 커지면 원래 페이지에 들어가지 못해 다른 페이지로 이동(forwarded record)하고 원래 위치에는 포인터만 남는다. 이 내부적 변화가 실제 수집 지표에는 다음과 같이 반영된다 ; …",
+   "log_evidence": "힙 테이블 Forwarded Record 누적 및 Page Split 상호작용 자체를 직접 가리키는 전용 로그 메시지는 없음 ; 메트릭 추세/임계값 이탈로 1차 탐지하고, 필요 시 …",
+   "differential_checks": "sqlserver_std_access_methods로 Page Splits/sec가 상승한 시점 확인; 해당 시점에 UPDATE가 집중된 테이블을 애플리케이션 로그/배포 이력과 교차",
+   "do_not_conclude": "forwarded record 개수 자체를 테이블 단위로 집계하는 전용 Custom 쿼리가 명시적으로 확인되지 않음(SS-040이 △ 수준) ; 정밀 식별에는 한계가 있음을 명시. …"
+  },
+  {
+   "case_id": "SS-TS-030",
+   "engine": "sqlserver",
+   "title": "I/O 손상 833(비정상적으로 긴 I/O 대기) 포함 스토리지 …",
+   "actions": [
+    {
+     "action_id": "SS-TS-030-A01",
+     "text": "833이 반복되면 동일 시점 파일 I/O latency(sqlserver_std_file_io)를"
+    },
+    {
+     "action_id": "SS-TS-030-A02",
+     "text": "특정 파일그룹에 집중되면 해당 파일그룹 분산 또는 스토리지"
+    }
+   ],
+   "situation": "833 경고('I/O 요청이 15초 이상 걸리고 있습니다') 반복, 체감 응답 저하와 823/824 발생 전 선행 신호로 관찰되는 경우.",
+   "cause_path": "833은 손상이 아니라 '비정상적으로 긴 I/O 완료 시간(15초 초과)'에 대한 경고다. 스토리지 계층의 지연/포화, 일시적 네트워크 스토리지 혼잡 등 여러 원인으로 발생할 수 있다. 823(I/O 실패)·824(체크섬 실패)와는 서로 다른 조건에서 발생하는 별개의 메시지이며, 833이 반드시 …",
+   "metric_reason": "스토리지 I/O가 지연되면 SQL Server는 OS에 요청한 디스크 I/O가 완료될 때까지 대기하게 되고, 이 대기가 15초를 넘으면 엔진이 833 메시지를 에러로그에 남긴다 ; 즉 전용 카운터가 아니라 '대기 시간이 임계값을 넘었다'는 이벤트성 로그 신호다. …",
+   "log_evidence": "get_sqlserver_error_log(severity_filter 조정, '833' 또는 'taking longer than 15 seconds' 키워드)로 탐지 가능.",
+   "differential_checks": "get_sqlserver_error_log로 833 키워드 검색; 동일 시점 sqlserver_std_file_io(standard)의 파일별 latency와 교차해 실제 지연 파일 특정",
+   "do_not_conclude": "833 발생 빈도를 시계열 카운터로 집계하는 전용 경로는 없음 ; 매 발생 건을 로그에서 개별 검색해야 하며 빈도 추세화는 운영자가 직접 구성해야 한다. / 833 전용 집계 경로 없음, 로그 키워드 검색에 의존. …"
+  }
+ ]
+}

@@ -1,0 +1,43 @@
+{
+  "Comment": "AIOps - 매시간 정기 점검 Lambda 트리거",
+  "Description": "매시간 정각에 InvokeHarness Lambda를 호출하여 전체 인스턴스 정기 점검을 수행합니다.",
+  "Name": "aiops-scheduled-health-check",
+  "State": "DISABLED",
+  "ScheduleExpression": "rate(1 hour)",
+  "FlexibleTimeWindow": {
+    "Mode": "FLEXIBLE",
+    "MaximumWindowInMinutes": 5
+  },
+  "Targets": [
+    {
+      "Id": "invoke-harness-lambda-scheduled",
+      "Arn": "arn:aws:lambda:ap-northeast-2:123456789012:function:aiops-invoke-harness",
+      "Input": "{\"source\": \"aws.scheduler\", \"detail-type\": \"Scheduled Event\", \"detail\": {\"trigger\": \"scheduled\"}}",
+      "RetryPolicy": {
+        "MaximumRetryAttempts": 1,
+        "MaximumEventAgeInSeconds": 600
+      },
+      "DeadLetterConfig": {
+        "Arn": "arn:aws:sqs:ap-northeast-2:123456789012:aiops-dlq"
+      }
+    }
+  ],
+  "Tags": [
+    {
+      "Key": "Project",
+      "Value": "AIOps"
+    },
+    {
+      "Key": "Environment",
+      "Value": "Production"
+    },
+    {
+      "Key": "ManagedBy",
+      "Value": "ai-agent"
+    },
+    {
+      "Key": "Schedule",
+      "Value": "hourly"
+    }
+  ]
+}

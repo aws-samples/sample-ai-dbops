@@ -1,0 +1,141 @@
+{
+  "cluster": "fixture-cluster",
+  "evaluated_at": 1800000000,
+  "max_age_seconds": 90,
+  "expected": [
+    {
+      "labels": {
+        "job": "mysql-sqlexporter",
+        "cluster": "fixture-cluster",
+        "namespace": "observability",
+        "db_instance": "fixture-db",
+        "db_engine": "aurora_mysql"
+      },
+      "min_healthy_replicas": 2,
+      "max_replicas": 2,
+      "metrics": [
+        "mysql_std_fixture_gauge"
+      ]
+    }
+  ],
+  "targets": {
+    "status": "success",
+    "data": {
+      "activeTargets": [
+        {
+          "labels": {
+            "job": "mysql-sqlexporter",
+            "cluster": "fixture-cluster",
+            "namespace": "observability",
+            "db_instance": "fixture-db",
+            "db_engine": "aurora_mysql",
+            "instance": "fixture-db",
+            "pod": "fixture-pod-1"
+          },
+          "scrapeUrl": "http://10.0.0.1:9399/metrics",
+          "health": "up",
+          "lastError": "",
+          "lastScrape": "2027-01-15T08:00:00Z"
+        },
+        {
+          "labels": {
+            "job": "mysql-sqlexporter",
+            "cluster": "fixture-cluster",
+            "namespace": "observability",
+            "db_instance": "fixture-db",
+            "db_engine": "aurora_mysql",
+            "instance": "fixture-db",
+            "pod": "fixture-pod-2"
+          },
+          "scrapeUrl": "http://10.0.0.2:9399/metrics",
+          "health": "up",
+          "lastError": "",
+          "lastScrape": "2027-01-15T08:00:00Z"
+        }
+      ]
+    }
+  },
+  "queries": {
+    "mysql_std_fixture_gauge{cluster=\"fixture-cluster\",db_engine=\"aurora_mysql\",db_instance=\"fixture-db\",job=\"mysql-sqlexporter\",namespace=\"observability\"}": {
+      "timestamp_query": "timestamp(mysql_std_fixture_gauge{cluster=\"fixture-cluster\",db_engine=\"aurora_mysql\",db_instance=\"fixture-db\",job=\"mysql-sqlexporter\",namespace=\"observability\"})",
+      "response": {
+        "status": "success",
+        "data": {
+          "resultType": "vector",
+          "result": [
+            {
+              "metric": {
+                "job": "mysql-sqlexporter",
+                "cluster": "fixture-cluster",
+                "namespace": "observability",
+                "db_instance": "fixture-db",
+                "db_engine": "aurora_mysql",
+                "instance": "fixture-db",
+                "pod": "fixture-pod-1",
+                "__name__": "mysql_std_fixture_gauge"
+              },
+              "value": [
+                1800000000,
+                "0"
+              ]
+            },
+            {
+              "metric": {
+                "job": "mysql-sqlexporter",
+                "cluster": "fixture-cluster",
+                "namespace": "observability",
+                "db_instance": "fixture-db",
+                "db_engine": "aurora_mysql",
+                "instance": "fixture-db",
+                "pod": "fixture-pod-2",
+                "__name__": "mysql_std_fixture_gauge"
+              },
+              "value": [
+                1800000000,
+                "0"
+              ]
+            }
+          ]
+        }
+      },
+      "timestamp_response": {
+        "status": "success",
+        "data": {
+          "resultType": "vector",
+          "result": [
+            {
+              "metric": {
+                "job": "mysql-sqlexporter",
+                "cluster": "fixture-cluster",
+                "namespace": "observability",
+                "db_instance": "fixture-db",
+                "db_engine": "aurora_mysql",
+                "instance": "fixture-db",
+                "pod": "fixture-pod-1"
+              },
+              "value": [
+                1800000000,
+                "1800000000"
+              ]
+            },
+            {
+              "metric": {
+                "job": "mysql-sqlexporter",
+                "cluster": "fixture-cluster",
+                "namespace": "observability",
+                "db_instance": "fixture-db",
+                "db_engine": "aurora_mysql",
+                "instance": "fixture-db",
+                "pod": "fixture-pod-2"
+              },
+              "value": [
+                1800000000,
+                "1800000000"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

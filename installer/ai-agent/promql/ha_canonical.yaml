@@ -1,0 +1,78 @@
+# ─────────────────────────────────────────────────────────────────────
+# Exporter HA canonical query contract (AI consumer side) — contract v1
+# ─────────────────────────────────────────────────────────────────────
+#
+# 익스포터 레플리카 2 개가 같은 DB 를 독립적으로 스크랩한다. AI 판정과 차트는 같은
+# 집계 규약을 쓴다.
+#
+#   집계자         : max (사용자는 max/avg 둘 다 수용 가능하다고 했고, 구현은 max 를
+#                    택했다 — 차트와 AI 판정에서 피크가 묻히지 않는다. 평균으로 바꾸려면
+#                    rules 의 dbha: 계층부터 함께 바꿔야 한다(소비자 단독 변경 불가).)
+#   생존 게이트     : 레플리카별 up==1 + up 샘플 나이 + 원시 샘플 나이 + NaN/Inf 제외를
+#                    **max 집계 전에** 적용한다. rules 의 recording-rules-ha-canonical.yaml
+#                    술어와 동일하다. 게이트가 없으면 죽은 익스포터의 높은 옛 값이
+#                    살아있는 레플리카의 낮은 현재값을 가린다.
+#   CloudWatch 계열 : aws_* / rds: / elasticache: / dynamodb: 는 익스포터 이중화 대상이
+#                    아니므로 생존 게이트를 걸지 않는다(규약 cloudwatch_note 와 동일).
+#   카운터         : 레플리카별 rate(raw[5m]) 를 먼저 계산한 뒤 max
+#   의미적 sum/count : 레플리카 중복 제거 **이후**에만
+#   소스 시각      : recording rule/질의 평가 시각이 아니라 원본 샘플 시각
+#   전부 사망      : 빈 벡터 → NO_DATA (0 으로 채우지 않는다)
+#
+# recorded 이름은 **rules 소유자가 발행**하며 아래 map_path 의 리터럴 값을 그대로
+# 쓴다(이 파일이나 코드가 이름을 만들어내지 않는다).
+#   gauge   : dbha:<RAW_METRIC>:max
+#   counter : dbha:<RAW_METRIC>:rate5m   (rate_safe=false 면 rate 로 감싸지 않는다)
+#   소스시각 : dbha:<RAW_METRIC>:observed_at  (유닉스초, 레플리카 중 live 샘플의 min)
+#
+# map_path 파일이 아직 없으면(배포 전/패키징 누락 등) 모든 메트릭은 query-time 경로로
+# 간다 — 질의 시점에 같은 규약(`max without(<replica_labels>)`, rate-then-max, 위 생존
+# 게이트)을 적용하고 소스 시각은 같은 술어로 거른 `timestamp(<raw>)` 의 min 으로 읽는다.
+# 이름을 추측하지 않으므로 존재하지 않는 시계열을 조회해 조용히 NO_DATA 가 되는 일이 없다.
+# 이때 신선도 창은 맵이 없어도 규약과 같은 90 초다(모듈 기본값 = contract
+# freshness_seconds). 300 처럼 넉넉한 값을 쓰면 rules 보다 오래 죽은 값을 들고 있게 된다.
+#
+# 적용 범위(중요):
+#   - AI 자동 입력 경로는 정규 경로만 쓴다: get_engine_metrics(canonical=True, 기본),
+#     query_amp_canonical(), evidence_chain / baseline_verify 의 Prometheus 단계.
+#   - query_amp() / query_amp_range() 는 사람이 쓰는 **자유 질의 탈출구**로 남겨 두며
+#     HA 정규화·신선도 게이트를 적용하지 않는다. 자동 판정 입력으로 쓰면 안 된다.
+#   - get_engine_metrics(canonical=False) 역시 기존 동작 비교용이며 자동 판정 입력이
+#     아니다(레플리카 2 개면 AMBIGUOUS 로 떨어지거나 죽은 값을 집어올 수 있다).
+version: 1
+
+recorded:
+  # auto: map_path 에 있는 메트릭만 recorded 이름으로 질의한다(없으면 query-time).
+  # off : 항상 query-time 경로만 쓴다.
+  mode: auto
+  # rules 소유 파일(두 저장소에서 동일). 이 디렉터리(ai-agent/promql) 기준 상대 경로.
+  map_path: ../../prometheus/ha/ha-query-map.json
+
+# 아래 라벨/신선도 값은 **rules 소유 맵의 contract 블록을 기본으로 상속**한다
+# (`contract.stripped_labels` / `contract.consumer_carry_labels` /
+#  `contract.freshness_seconds`). 여기서 명시하면 그 값이 우선하지만, 그러면 두 곳이
+# 갈라질 수 있으므로 기본은 주석 처리해 두고 맵을 단일 출처로 쓴다.
+#
+# 레플리카/스케줄링 축 — 집계에서 떨어뜨리는 라벨(규약 v1, 맵 contract 와 동일).
+# replica_labels:
+#   - pod
+#   - node
+#   - container
+#   - endpoint
+#   - pod_template_hash
+
+# by() 가 없는 의미적 sum/count 에 보존할 신원 라벨(맵 contract.consumer_carry_labels).
+# 신원 라벨을 지우고 합산하면 account/region/DB 를 가로질러 더해진다.
+# identity_labels:
+#   - account_id
+#   - region
+#   - namespace
+#   - job
+#   - instance
+#   - db_instance
+#   - db_engine
+
+# 원본 소스 시각 신선도 허용치(초). 이보다 오래된 값은 "현재값"으로 쓰지 않는다
+# (값은 버리고 observed_at 은 남겨 원인을 진단할 수 있게 한다).
+# 기본값은 맵 contract.freshness_seconds(= 90)를 상속한다. 맵이 없어도 90 을 쓴다.
+# max_age_seconds: 90

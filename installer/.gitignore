@@ -1,0 +1,55 @@
+# ── Deploy-generated resolved config (may contain real subnet IDs, OIDC, ARNs) ──
+*-resolved.yaml
+eks-cluster-resolved.yaml
+.deploy-state.env
+.deploy-state*.env
+
+# ── Temp / trust policies with account-specific values ──
+/tmp/*.json
+*.tmp
+
+# ── Local credentials / env ──
+.env
+.env.*
+*.pem
+*.key
+credentials
+config.local.yaml
+
+# ── OS / editor ──
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.vscode/
+.idea/
+
+# ── Python ──
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# ── Logs ──
+*.log
+
+# ── AI DBOps Tier 1 트리거 배포 산출물 (실 계정/ARN 포함, 커밋 금지) ──
+ai-agent/setup/.generated-trigger-deployment.yaml
+ai-agent/setup/.generated-trigger-iam-policy.json
+# 배포 흔적 marker — cleanup 보호용 로컬 상태
+ai-agent/setup/.trigger-deployed
+
+# Local daily deployment artifacts
+ai-agent/setup/.generated-daily-deployment.yaml
+ai-agent/setup/.generated-daily-iam-policy.json
+ai-agent/setup/.daily-deployed
+
+# Lambda policy rendered from DB log config (account-specific, never commit)
+ai-agent/setup/.generated-iam_policy.json
+
+# deploy.sh / app-signals generated state (contains account IDs, OIDC IDs)
+.generated/
+
+# installer console state (draft, generated config, job logs, kubeconfigs)
+.console/

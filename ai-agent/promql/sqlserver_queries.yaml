@@ -1,0 +1,353 @@
+# ─────────────────────────────────────────────────────────────────────
+# SQL Server PromQL Queries
+# ─────────────────────────────────────────────────────────────────────
+#
+# SQL Server 하이브리드 관측 기반:
+#   - awaragi(mssql-exporter): mssql_up/connections/deadlocks/batch_requests/page_life_expectancy/database_filesize
+#   - sql_exporter 사이드카(custom-metrics/sqlserver): sqlserver_rt_*/sqlserver_std_*/sqlserver_deep_*
+# awaragi 미제공 메트릭(mssql_waitstats/sql_compilations_total/io_stall/tempdb/server_memory 등)은
+#   사이드카 메트릭으로 재배선됨. {{instance}} 플레이스홀더는 런타임에 치환.
+# ─────────────────────────────────────────────────────────────────────
+
+metrics:
+  # ─── Page Life Expectancy (PLE) ── awaragi 제공 ────────────────
+  page_life_expectancy:
+    query: |
+      mssql_page_life_expectancy{instance="{{instance}}"}
+    description: "Page Life Expectancy (초) — 버퍼 풀에 페이지가 머무는 시간"
+    unit: seconds
+    threshold: 300
+    direction: lower_is_worse
+
+  # ─── Batch Requests ── awaragi 가 gauge 로 노출(_total 없음). 값이 /sec 레이트인지
+  #   기동 후 누적인지는 awaragi 버전에 따라 다를 수 있어 라이브 2회 스크레이프로
+  #   단조증가 여부 확인 후 확정할 것. 누적이면 rate(...[5m]) 로 감싸고 threshold 재설정.
+  batch_requests_rate:
+    query: |
+      mssql_batch_requests{instance="{{instance}}"}
+    description: "초당 배치 요청 수"
+    unit: count/sec
+    threshold: 5000
+
+  # ─── Compilations ── 'SQL Compilations/sec' 카운터는 누적값 → rate() 필요 ──
+  sql_compilations_rate:
+    query: |
+      rate(sqlserver_rt_sql_compilations_sec_cntr_value{instance="{{instance}}"}[5m])
+    description: "초당 SQL 컴파일 수 (사이드카 누적 카운터 → rate, AUDIT M05)"
+    unit: count/sec
+    threshold: 100
+
+  sql_recompilations_rate:
+    query: |
+      rate(sqlserver_rt_sql_recompilations_sec_cntr_value{instance="{{instance}}"}[5m])
+    description: "초당 SQL 재컴파일 수 (사이드카 누적 카운터 → rate, AUDIT M05)"
+    unit: count/sec
+    threshold: 50
+
+  # ─── Wait Stats ── sql_exporter 사이드카(sqlserver_std_wait_stats, counter) ──
+  wait_time_total:
+    query: |
+      sum without(wait_type) (rate(sqlserver_std_wait_stats_wait_time_ms{instance="{{instance}}"}[5m]))
+    description: "총 대기 시간 (ms/sec)"
+    unit: milliseconds/sec
+
+  signal_waits_pct:
+    query: |
+      rate(sqlserver_std_wait_stats_signal_wait_time_ms{instance="{{instance}}"}[5m])
+      / (rate(sqlserver_std_wait_stats_wait_time_ms{instance="{{instance}}"}[5m]) + 0.001)
+      * 100
+    description: "Signal Wait 비율 (%) — CPU 큐 대기"
+    unit: percent
+    threshold: 15.0
+
+  pageio_latch_wait:
+    query: |
+      sum without(wait_type) (
+        rate(sqlserver_std_wait_stats_wait_time_ms{instance="{{instance}}", wait_type=~"PAGEIOLATCH_SH|PAGEIOLATCH_EX"}[5m])
+      )
+    description: "Page I/O Latch 대기 (ms/sec) — 디스크 I/O 병목"
+    unit: milliseconds/sec
+    threshold: 100
+
+  lock_waits:
+    query: |
+      sum without(wait_type) (rate(sqlserver_std_wait_stats_wait_time_ms{instance="{{instance}}", wait_type=~"LCK_M_.*"}[5m]))
+    description: "Lock 대기 시간 (ms/sec)"
+    unit: milliseconds/sec
+    threshold: 50
+
+  # ─── Buffer Manager ── sql_exporter 사이드카 ──────────────────
+  buffer_cache_hit_ratio:
+    query: |
+      sqlserver_rt_buffer_cache_hit_ratio_hit_ratio{instance="{{instance}}"}
+    description: "Buffer Cache Hit Ratio (비율 0.0~1.0)"
+    unit: ratio
+    threshold: 0.95
+    direction: lower_is_worse
+
+  # ⚠️ checkpoint_pages / lazy_writes: awaragi/사이드카 모두 미수집.
+  #   필요 시 custom-metrics/sqlserver 에 sys.dm_os_performance_counters(Checkpoint pages/sec, Lazy writes/sec) 수집 추가.
+
+  # ─── TempDB ── sql_exporter 사이드카(sqlserver_deep_tempdb_usage, 8KB page) ──
+  tempdb_total_mb:
+    query: |
+      sqlserver_deep_tempdb_usage_total_pages{instance="{{instance}}"} * 8 / 1024
+    description: "TempDB 전체 크기 (MB) — 8KB page 환산"
+    unit: megabytes
+
+  tempdb_version_store_mb:
+    query: |
+      sqlserver_deep_tempdb_usage_version_store_pages{instance="{{instance}}"} * 8 / 1024
+    description: "TempDB Version Store (MB) — RCSI 환경 중요"
+    unit: megabytes
+
+  tempdb_io_stall:
+    query: |
+      sum(rate(sqlserver_std_file_io_io_stall_read_ms{instance="{{instance}}", database_name="tempdb"}[5m]))
+      + sum(rate(sqlserver_std_file_io_io_stall_write_ms{instance="{{instance}}", database_name="tempdb"}[5m]))
+    description: "TempDB I/O stall (ms/sec)"
+    unit: milliseconds/sec
+    threshold: 100
+
+  # ─── Connections ── awaragi 제공 ───────────────────────────────
+  user_connections:
+    query: |
+      sum without(database,state)(mssql_connections{instance="{{instance}}"})
+    description: "현재 사용자 연결 수"
+    unit: count
+    threshold: 200
+
+  # ─── Deadlocks ── awaragi 가 gauge 로 노출(_total 없음). 값이 누적이면 threshold 0.1 과
+  #   비교 시 기동 후 누적치라 상시 침해가 되므로, 라이브에서 단조증가 확인 시 rate(...[5m]) 로
+  #   감쌀 것(현재는 gauge 직접참조로 두 저장소 일치 유지).
+  deadlocks_rate:
+    query: |
+      mssql_deadlocks{instance="{{instance}}"}
+    description: "초당 Deadlock 발생률"
+    unit: count/sec
+    threshold: 0.1
+
+  # ─── Memory ── sql_exporter 사이드카 ──────────────────────────
+  memory_grants_pending:
+    query: |
+      sqlserver_rt_memory_grants_pending_cntr_value{instance="{{instance}}"}
+    description: "대기 중인 Memory Grant 수 (사이드카)"
+    unit: count
+    threshold: 1
+
+  memory_clerks_total_bytes:
+    query: |
+      sum(sqlserver_std_memory_clerks_size_bytes{instance="{{instance}}"})
+    description: "Memory Clerk 합계 (bytes) — 메모리 사용 근사"
+    unit: bytes
+  # ⚠️ Total/Target Server Memory (KB): awaragi/사이드카 모두 미수집.
+  #   필요 시 custom-metrics 에 sys.dm_os_performance_counters(Total/Target Server Memory) 수집 추가.
+
+# ─── Range Query 템플릿 ──────────────────────────────────────────
+range_queries:
+  ple_trend:
+    query: |
+      mssql_page_life_expectancy{instance="{{instance}}"}
+    description: "PLE 추이 (메모리 압박 감지)"
+    default_range: 6h
+    default_step: 300s
+
+  batch_requests_trend:
+    query: |
+      mssql_batch_requests{instance="{{instance}}"}
+    description: "배치 요청 추이"
+    default_range: 1h
+    default_step: 60s
+
+  wait_stats_trend:
+    query: |
+      topk(5, rate(sqlserver_std_wait_stats_wait_time_ms[5m]))
+    description: "Top 5 Wait Type 추이 (사이드카)"
+    default_range: 6h
+    default_step: 300s
+
+# ─────────────────────────────────────────────────────────────────────
+# label_metrics — 라벨 보존 bounded top-N 소비 경로(get_engine_label_metrics)
+# ─────────────────────────────────────────────────────────────────────
+#
+#   단일값 계약(metrics:)으로는 표현할 수 없는 **라벨 차원** 지표를 AI 가 읽는
+#   유일한 경로다. 허용목록 전용이며 호출자는 질의를 쓰지 못한다(키만 고른다).
+#   위 metrics:/range_queries: 집합과 기본 동작은 바뀌지 않는다.
+#
+#   계약
+#     - query 는 이 파일에만 있다. 자유 PromQL·사용자 입력 식 금지.
+#     - 반환 라벨은 아래 preserve_labels + HA 신원 라벨로 제한한다(그 외 폐기).
+#     - top_n 은 1..max_top_n, 미지정 시 default_top_n. 하드 상한은 코드 상수.
+#     - HA 레플리카 중복은 to_canonical 로 먼저 접고(max), 그 뒤 topk 한다.
+#     - NaN/Inf 는 값으로 쓰지 않는다(0 으로 채우지 않음).
+#     - 신선도는 원본 소스 시각으로 보고 max_age_seconds 를 넘으면 STALE.
+#     - 반환 계열 수가 상한에 닿으면 truncated=true 로 알린다.
+#
+#   [수집 근거] 아래 8 개는 sql_exporter 사이드카가 실제로 로드하는 collector
+#   (custom-metrics/sqlserver/realtime.yaml·standard.yaml)의 metric_name·type·
+#   key_labels·values 를 1:1 대조해 넣었다(2026-11-05 검증). deploy 는
+#   realtime/standard/deep 세 파일만 렌더해 ConfigMap 으로 싣는다
+#   (workshop deploy-all.sh / production deploy.sh).
+#
+#   [신선도 산출] max_age_seconds 는 수집 주기를 비틀어 맞춘 값이 아니다.
+#   신선도 판정의 기준인 observed_at 은 timestamp(<metric>) = **Prometheus 표본
+#   시각**이므로, 두 주기 중 표본 시각을 지배하는 것만 쓴다.
+#     - Prometheus 스크레이프 주기: job 'mssql-sqlexporter' 에 per-job
+#       scrape_interval 선언이 없어 prometheus 차트 전역 기본 60s 가 적용된다
+#       (deploy 가 --set 으로 덮지 않는다). 60s × 1.5 = 90s → 전 엔트리 90s.
+#       이 값은 ha_canonical.yaml 의 생존 게이트 90s 와 같다.
+#     - collector 실행 주기(min_interval): custom-metrics/monitoring-config.yaml
+#       tiers(realtime 10s / standard 60s / deep 3600s)를 render-tier-intervals.py
+#       가 주입한다. sql_exporter 는 min_interval 사이에는 **같은 값을 재노출**하므로
+#       이 주기는 '값 내용의 지연'이고 표본 시각에는 나타나지 않는다.
+#       이를 max_age 로 흡수하면(예: standard 180s) 신선도 판정이 실제보다
+#       느슨해지므로 흡수하지 않고 collector_interval_seconds 로 따로 드러낸다.
+#
+#   [한계 — 과장 금지]
+#     - 위 때문에 standard 계열은 "표본은 신선(≤90s)하지만 값 내용은 최대
+#       60s 이전 DB 상태"일 수 있다. AI 는 collector_interval_seconds 를 함께 읽어야
+#       한다. 이 간격을 줄이는 것은 collector/monitoring-config 변경이고 이 파일
+#       범위 밖이다.
+#     - sqlserver_rt_active_sessions_by_wait_session_count /
+#       sqlserver_rt_session_summary_session_count /
+#       sqlserver_std_top_sql_by_cpu_* /
+#       sqlserver_std_log_space_usage_used_log_pct 는
+#       recording-rules-ha-canonical.yaml 에 녹음 규칙이 없다. to_canonical 이
+#       질의시점에 같은 규약(max without(replica_labels) + 생존 게이트)으로 접으므로
+#       레플리카 중복은 생기지 않지만, coverage 는 recorded 가 아니라 query_time 이다.
+#     - 등급 의존: WORKSHOP_GRADE/monitoring.default_grade 기본값은 gold
+#       (realtime+standard+deep)다. silver 는 deep, bronze 는 standard+deep 가
+#       아예 수집되지 않아 standard 계열 4 개가 항구 NO_DATA 가 된다.
+#
+#   [미수집 → 넣지 않음] 아래는 수집기 정의 파일은 있으나 deploy 가 싣지 않거나
+#   라벨 증거가 없어 전량 제외했다. 선언만 두면 항구 NO_DATA 를 '정상'으로
+#   읽을 위험이 있다. 상세는 resumption-20261105/sqlserver-redis/GAPS_ko.md.
+#     - custom-metrics/sqlserver/optional-gap-completion-20261015.yaml
+#       (sqlserver_gapc_lock_mode_distribution_lock_count{resource_type,
+#        request_mode,request_status}) — 락 모드 분포. collector_name 이
+#       sqlserver_optional_gap_completion 이고 deploy 의 렌더 목록
+#       (realtime/standard/deep)에 없어 기본 배포에서 수집되지 않는다.
+#     - custom-metrics/sqlserver/optional-alwayson.yaml (sqlserver_opt_ag_*)
+#       — 라벨 없는 집계값이고 같은 이유로 미적재.
+#     - deep tier 라벨 지표(sqlserver_deep_missing_indexes_*,
+#       sqlserver_deep_index_fragmentation_*, sqlserver_deep_query_store_top_cpu_*,
+#       sqlserver_deep_database_file_sizes_*) — **미수집이 아니라 보류**다. gold
+#       에서 실제로 수집되고 표본 시각도 스크레이프 시각이라 90s 게이트를 통과한다.
+#       다만 collector 주기가 3600s 라 값 내용이 최대 1시간 이전 상태이고, 용량·인덱스
+#       설계용 지표라 '지금의 top-N' 으로 읽히면 오해를 만든다. 넣으려면
+#       collector_interval_seconds: 3600 을 명시해 지연을 드러내야 하며, 그 판단은
+#       이번 최소복구 범위 밖으로 둔다.
+# ─────────────────────────────────────────────────────────────────────
+
+label_metrics:
+  active_sessions_by_wait_type:
+    query: sqlserver_rt_active_sessions_by_wait_session_count{instance="{{instance}}"}
+    description: "Wait Type별 활성 세션 수 — 어떤 대기에 세션이 몰렸는지"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [wait_type]
+    direction: top
+    default_top_n: 5
+    max_top_n: 15
+    scrape_interval_seconds: 60
+    collector_interval_seconds: 10
+    max_age_seconds: 90
+    source_definition: custom-metrics/sqlserver/realtime.yaml#sqlserver_rt_active_sessions_by_wait_session_count
+
+  sessions_by_status:
+    query: sqlserver_rt_session_summary_session_count{instance="{{instance}}"}
+    description: "상태별 세션 수(running/runnable/suspended 등) — 대기 대 실행 분포"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [status]
+    direction: top
+    default_top_n: 5
+    max_top_n: 10
+    scrape_interval_seconds: 60
+    collector_interval_seconds: 10
+    max_age_seconds: 90
+    source_definition: custom-metrics/sqlserver/realtime.yaml#sqlserver_rt_session_summary_session_count
+
+  connections_by_database:
+    query: sqlserver_rt_connections_connection_count{instance="{{instance}}"}
+    description: "데이터베이스별 연결 수 — 특정 DB 연결 폭증 식별"
+    unit: count
+    metric_type: gauge
+    preserve_labels: [database_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 60
+    collector_interval_seconds: 10
+    max_age_seconds: 90
+    source_definition: custom-metrics/sqlserver/realtime.yaml#sqlserver_rt_connections_connection_count
+
+  wait_time_ms_by_wait_type:
+    query: rate(sqlserver_std_wait_stats_wait_time_ms{instance="{{instance}}"}[5m])
+    description: "Wait Type별 대기 시간 증가율 — 어느 대기가 시간을 먹는지"
+    unit: milliseconds/sec
+    metric_type: counter_rate
+    preserve_labels: [wait_type]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 60
+    collector_interval_seconds: 60
+    max_age_seconds: 90
+    source_definition: custom-metrics/sqlserver/standard.yaml#sqlserver_std_wait_stats_wait_time_ms
+
+  top_sql_by_avg_worker_time:
+    query: sqlserver_std_top_sql_by_cpu_avg_worker_time_ms{instance="{{instance}}"}
+    description: "실행당 평균 CPU 시간 상위 문장 — query_hash 식별자 보존(전문 아님)"
+    unit: milliseconds
+    metric_type: gauge
+    preserve_labels: [query_hash, database_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 60
+    collector_interval_seconds: 60
+    max_age_seconds: 90
+    source_definition: custom-metrics/sqlserver/standard.yaml#sqlserver_std_top_sql_by_cpu_avg_worker_time_ms
+
+  io_stall_read_ms_by_file:
+    query: rate(sqlserver_std_file_io_io_stall_read_ms{instance="{{instance}}"}[5m])
+    description: "파일별 읽기 I/O stall 증가율 — 어느 데이터/로그 파일이 막혔는지"
+    unit: milliseconds/sec
+    metric_type: counter_rate
+    preserve_labels: [database_name, file_type, physical_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 60
+    collector_interval_seconds: 60
+    max_age_seconds: 90
+    source_definition: custom-metrics/sqlserver/standard.yaml#sqlserver_std_file_io_io_stall_read_ms
+
+  memory_clerks_by_type:
+    query: sqlserver_std_memory_clerks_size_bytes{instance="{{instance}}"}
+    description: "Memory Clerk 종류별 할당량 — 어떤 구성요소가 메모리를 쥐었는지"
+    unit: bytes
+    metric_type: gauge
+    preserve_labels: [clerk_type]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 60
+    collector_interval_seconds: 60
+    max_age_seconds: 90
+    source_definition: custom-metrics/sqlserver/standard.yaml#sqlserver_std_memory_clerks_size_bytes
+
+  log_space_used_pct_by_database:
+    query: sqlserver_std_log_space_usage_used_log_pct{instance="{{instance}}"}
+    description: "데이터베이스별 트랜잭션 로그 사용률 — 로그 포화 임박 DB 식별"
+    unit: percent
+    metric_type: gauge
+    preserve_labels: [database_name]
+    direction: top
+    default_top_n: 5
+    max_top_n: 20
+    scrape_interval_seconds: 60
+    collector_interval_seconds: 60
+    max_age_seconds: 90
+    source_definition: custom-metrics/sqlserver/standard.yaml#sqlserver_std_log_space_usage_used_log_pct

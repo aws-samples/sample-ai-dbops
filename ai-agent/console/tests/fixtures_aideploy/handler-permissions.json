@@ -1,0 +1,996 @@
+{
+ "AWS::BedrockAgentCore::Gateway": {
+  "handlers": {
+   "create": [
+    "bedrock-agentcore:CreateGateway",
+    "bedrock-agentcore:CreateWorkloadIdentity",
+    "bedrock-agentcore:DeleteWorkloadIdentity",
+    "bedrock-agentcore:GetGateway",
+    "bedrock-agentcore:ListTagsForResource",
+    "bedrock-agentcore:SynchronizeGatewayTargets",
+    "bedrock-agentcore:TagResource",
+    "iam:PassRole",
+    "kms:CreateGrant",
+    "kms:Decrypt",
+    "kms:DescribeKey",
+    "kms:GenerateDataKey"
+   ],
+   "delete": [
+    "bedrock-agentcore:DeleteGateway",
+    "bedrock-agentcore:DeleteWorkloadIdentity",
+    "bedrock-agentcore:GetGateway"
+   ],
+   "list": [
+    "bedrock-agentcore:ListGateways"
+   ],
+   "read": [
+    "bedrock-agentcore:GetGateway",
+    "bedrock-agentcore:ListTagsForResource"
+   ],
+   "update": [
+    "bedrock-agentcore:GetGateway",
+    "bedrock-agentcore:ListTagsForResource",
+    "bedrock-agentcore:TagResource",
+    "bedrock-agentcore:UntagResource",
+    "bedrock-agentcore:UpdateGateway",
+    "iam:PassRole",
+    "kms:Decrypt",
+    "kms:DescribeKey",
+    "kms:GenerateDataKey",
+    "kms:ListGrants"
+   ]
+  },
+  "provisioning": "FULLY_MUTABLE"
+ },
+ "AWS::BedrockAgentCore::GatewayTarget": {
+  "handlers": {
+   "create": [
+    "apigateway:GET",
+    "bedrock-agentcore:CreateGatewayTarget",
+    "bedrock-agentcore:GetAgentRuntime",
+    "bedrock-agentcore:GetGatewayTarget",
+    "bedrock-agentcore:GetResourceOauth2Token",
+    "bedrock-agentcore:GetWorkloadAccessToken",
+    "bedrock-agentcore:GetWorkloadAccessTokenForUserId",
+    "bedrock-agentcore:SynchronizeGatewayTargets",
+    "bedrock-mantle:GetModel",
+    "bedrock-mantle:ListModels",
+    "bedrock:ListCustomModelDeployments",
+    "bedrock:ListFoundationModels",
+    "bedrock:ListImportedModels",
+    "bedrock:ListInferenceProfiles",
+    "bedrock:ListMarketplaceModelEndpoints",
+    "bedrock:ListPromptRouters",
+    "bedrock:ListProvisionedModelThroughputs",
+    "ec2:CreateNetworkInterface",
+    "ec2:DescribeSecurityGroups",
+    "ec2:DescribeSubnets",
+    "ec2:DescribeVpcs",
+    "iam:CreateServiceLinkedRole",
+    "kms:Decrypt",
+    "kms:GenerateDataKey",
+    "kms:ListGrants",
+    "s3:GetObject",
+    "secretsmanager:GetSecretValue",
+    "vpc-lattice:AssociateViaAWSService",
+    "vpc-lattice:CreateResourceConfiguration",
+    "vpc-lattice:CreateResourceGateway",
+    "vpc-lattice:CreateServiceNetworkResourceAssociation",
+    "vpc-lattice:DeleteResourceConfiguration",
+    "vpc-lattice:DeleteResourceGateway",
+    "vpc-lattice:DeleteServiceNetworkResourceAssociation",
+    "vpc-lattice:GetResourceConfiguration",
+    "vpc-lattice:GetServiceNetworkResourceAssociation",
+    "vpc-lattice:ListServiceNetworkResourceAssociations"
+   ],
+   "delete": [
+    "bedrock-agentcore:DeleteGatewayTarget",
+    "bedrock-agentcore:GetGatewayTarget",
+    "kms:Decrypt",
+    "kms:GenerateDataKey",
+    "kms:ListGrants",
+    "vpc-lattice:DeleteResourceConfiguration",
+    "vpc-lattice:DeleteResourceGateway",
+    "vpc-lattice:DeleteServiceNetworkResourceAssociation"
+   ],
+   "list": [
+    "bedrock-agentcore:ListGatewayTargets"
+   ],
+   "read": [
+    "bedrock-agentcore:GetGatewayTarget"
+   ],
+   "update": [
+    "apigateway:GET",
+    "bedrock-agentcore:GetAgentRuntime",
+    "bedrock-agentcore:GetGatewayTarget",
+    "bedrock-agentcore:GetResourceOauth2Token",
+    "bedrock-agentcore:GetWorkloadAccessToken",
+    "bedrock-agentcore:GetWorkloadAccessTokenForUserId",
+    "bedrock-agentcore:SynchronizeGatewayTargets",
+    "bedrock-agentcore:UpdateGatewayTarget",
+    "bedrock-mantle:GetModel",
+    "bedrock-mantle:ListModels",
+    "bedrock:ListCustomModelDeployments",
+    "bedrock:ListFoundationModels",
+    "bedrock:ListImportedModels",
+    "bedrock:ListInferenceProfiles",
+    "bedrock:ListMarketplaceModelEndpoints",
+    "bedrock:ListPromptRouters",
+    "bedrock:ListProvisionedModelThroughputs",
+    "ec2:CreateNetworkInterface",
+    "ec2:DescribeSecurityGroups",
+    "ec2:DescribeSubnets",
+    "ec2:DescribeVpcs",
+    "iam:CreateServiceLinkedRole",
+    "kms:Decrypt",
+    "kms:GenerateDataKey",
+    "kms:ListGrants",
+    "s3:GetObject",
+    "secretsmanager:GetSecretValue",
+    "vpc-lattice:AssociateViaAWSService",
+    "vpc-lattice:CreateResourceConfiguration",
+    "vpc-lattice:CreateResourceGateway",
+    "vpc-lattice:CreateServiceNetworkResourceAssociation",
+    "vpc-lattice:DeleteResourceConfiguration",
+    "vpc-lattice:DeleteResourceGateway",
+    "vpc-lattice:DeleteServiceNetworkResourceAssociation",
+    "vpc-lattice:GetResourceConfiguration",
+    "vpc-lattice:GetServiceNetworkResourceAssociation",
+    "vpc-lattice:ListServiceNetworkResourceAssociations"
+   ]
+  },
+  "provisioning": "FULLY_MUTABLE"
+ },
+ "AWS::BedrockAgentCore::Harness": {
+  "handlers": {
+   "create": [
+    "bedrock-agentcore:CreateAgentRuntime",
+    "bedrock-agentcore:CreateAgentRuntimeEndpoint",
+    "bedrock-agentcore:CreateHarness",
+    "bedrock-agentcore:CreateMemory",
+    "bedrock-agentcore:CreateWorkloadIdentity",
+    "bedrock-agentcore:DeleteAgentRuntime",
+    "bedrock-agentcore:DeleteAgentRuntimeEndpoint",
+    "bedrock-agentcore:DeleteMemory",
+    "bedrock-agentcore:DeleteWorkloadIdentity",
+    "bedrock-agentcore:GetAgentRuntime",
+    "bedrock-agentcore:GetAgentRuntimeEndpoint",
+    "bedrock-agentcore:GetHarness",
+    "bedrock-agentcore:GetMemory",
+    "bedrock-agentcore:TagResource",
+    "bedrock-agentcore:UpdateAgentRuntime",
+    "bedrock-agentcore:UpdateAgentRuntimeEndpoint",
+    "ec2:AssignIpv6Addresses",
+    "ec2:CreateNetworkInterface",
+    "ec2:CreateNetworkInterfacePermission",
+    "ec2:DescribeNetworkInterfaces",
+    "iam:CreateServiceLinkedRole",
+    "iam:PassRole",
+    "vpc-lattice:AssociateViaAWSService",
+    "vpc-lattice:CreateServiceNetworkResourceAssociation",
+    "vpc-lattice:GetResourceConfiguration",
+    "vpc-lattice:GetServiceNetworkResourceAssociation",
+    "vpc-lattice:ListServiceNetworkResourceAssociations"
+   ],
+   "delete": [
+    "bedrock-agentcore:CreateAgentRuntime",
+    "bedrock-agentcore:CreateAgentRuntimeEndpoint",
+    "bedrock-agentcore:CreateWorkloadIdentity",
+    "bedrock-agentcore:DeleteAgentRuntime",
+    "bedrock-agentcore:DeleteAgentRuntimeEndpoint",
+    "bedrock-agentcore:DeleteHarness",
+    "bedrock-agentcore:DeleteMemory",
+    "bedrock-agentcore:DeleteWorkloadIdentity",
+    "bedrock-agentcore:GetAgentRuntime",
+    "bedrock-agentcore:GetAgentRuntimeEndpoint",
+    "bedrock-agentcore:GetHarness",
+    "bedrock-agentcore:GetMemory",
+    "bedrock-agentcore:UpdateAgentRuntime",
+    "bedrock-agentcore:UpdateAgentRuntimeEndpoint"
+   ],
+   "list": [
+    "bedrock-agentcore:ListHarnesses"
+   ],
+   "read": [
+    "bedrock-agentcore:GetHarness",
+    "bedrock-agentcore:ListTagsForResource"
+   ],
+   "update": [
+    "bedrock-agentcore:CreateAgentRuntime",
+    "bedrock-agentcore:CreateAgentRuntimeEndpoint",
+    "bedrock-agentcore:CreateMemory",
+    "bedrock-agentcore:CreateWorkloadIdentity",
+    "bedrock-agentcore:DeleteAgentRuntime",
+    "bedrock-agentcore:DeleteAgentRuntimeEndpoint",
+    "bedrock-agentcore:DeleteMemory",
+    "bedrock-agentcore:DeleteWorkloadIdentity",
+    "bedrock-agentcore:GetAgentRuntime",
+    "bedrock-agentcore:GetAgentRuntimeEndpoint",
+    "bedrock-agentcore:GetHarness",
+    "bedrock-agentcore:GetMemory",
+    "bedrock-agentcore:ListTagsForResource",
+    "bedrock-agentcore:TagResource",
+    "bedrock-agentcore:UntagResource",
+    "bedrock-agentcore:UpdateAgentRuntime",
+    "bedrock-agentcore:UpdateAgentRuntimeEndpoint",
+    "bedrock-agentcore:UpdateHarness",
+    "bedrock-agentcore:UpdateMemory",
+    "ec2:AssignIpv6Addresses",
+    "ec2:CreateNetworkInterface",
+    "ec2:CreateNetworkInterfacePermission",
+    "ec2:DescribeNetworkInterfaces",
+    "iam:CreateServiceLinkedRole",
+    "iam:PassRole",
+    "vpc-lattice:AssociateViaAWSService",
+    "vpc-lattice:CreateServiceNetworkResourceAssociation",
+    "vpc-lattice:GetResourceConfiguration",
+    "vpc-lattice:GetServiceNetworkResourceAssociation",
+    "vpc-lattice:ListServiceNetworkResourceAssociations"
+   ]
+  },
+  "provisioning": "FULLY_MUTABLE"
+ },
+ "AWS::DynamoDB::Table": {
+  "handlers": {
+   "create": [
+    "dynamodb:AssociateTableReplica",
+    "dynamodb:BatchWriteItem",
+    "dynamodb:CreateTable",
+    "dynamodb:CreateTableReplica",
+    "dynamodb:DeleteItem",
+    "dynamodb:DescribeContinuousBackups",
+    "dynamodb:DescribeContributorInsights",
+    "dynamodb:DescribeImport",
+    "dynamodb:DescribeKinesisStreamingDestination",
+    "dynamodb:DescribeTable",
+    "dynamodb:DescribeTimeToLive",
+    "dynamodb:DisableKinesisStreamingDestination",
+    "dynamodb:EnableKinesisStreamingDestination",
+    "dynamodb:GetItem",
+    "dynamodb:GetResourcePolicy",
+    "dynamodb:ImportTable",
+    "dynamodb:ListTagsOfResource",
+    "dynamodb:PutItem",
+    "dynamodb:PutResourcePolicy",
+    "dynamodb:Query",
+    "dynamodb:Scan",
+    "dynamodb:TagResource",
+    "dynamodb:UpdateContinuousBackups",
+    "dynamodb:UpdateContributorInsights",
+    "dynamodb:UpdateItem",
+    "dynamodb:UpdateTable",
+    "dynamodb:UpdateTimeToLive",
+    "iam:CreateServiceLinkedRole",
+    "kinesis:DescribeStream",
+    "kinesis:PutRecords",
+    "kms:CreateGrant",
+    "kms:Decrypt",
+    "kms:DescribeKey",
+    "kms:Encrypt",
+    "kms:ListAliases",
+    "kms:RevokeGrant",
+    "logs:CreateLogGroup",
+    "logs:CreateLogStream",
+    "logs:DescribeLogGroups",
+    "logs:DescribeLogStreams",
+    "logs:PutLogEvents",
+    "logs:PutRetentionPolicy",
+    "s3:GetObject",
+    "s3:GetObjectMetadata",
+    "s3:ListBucket"
+   ],
+   "delete": [
+    "dynamodb:DeleteTable",
+    "dynamodb:DescribeTable"
+   ],
+   "list": [
+    "dynamodb:ListTables"
+   ],
+   "read": [
+    "dynamodb:DescribeContinuousBackups",
+    "dynamodb:DescribeContributorInsights",
+    "dynamodb:DescribeKinesisStreamingDestination",
+    "dynamodb:DescribeTable",
+    "dynamodb:DescribeTimeToLive",
+    "dynamodb:GetResourcePolicy",
+    "dynamodb:ListTagsOfResource"
+   ],
+   "update": [
+    "dynamodb:AssociateTableReplica",
+    "dynamodb:BatchWriteItem",
+    "dynamodb:CreateTable",
+    "dynamodb:CreateTableReplica",
+    "dynamodb:DeleteItem",
+    "dynamodb:DeleteResourcePolicy",
+    "dynamodb:DescribeContinuousBackups",
+    "dynamodb:DescribeContributorInsights",
+    "dynamodb:DescribeKinesisStreamingDestination",
+    "dynamodb:DescribeTable",
+    "dynamodb:DescribeTimeToLive",
+    "dynamodb:DisableKinesisStreamingDestination",
+    "dynamodb:EnableKinesisStreamingDestination",
+    "dynamodb:GetItem",
+    "dynamodb:GetResourcePolicy",
+    "dynamodb:ListTagsOfResource",
+    "dynamodb:PutItem",
+    "dynamodb:PutResourcePolicy",
+    "dynamodb:Query",
+    "dynamodb:Scan",
+    "dynamodb:TagResource",
+    "dynamodb:UntagResource",
+    "dynamodb:UpdateContinuousBackups",
+    "dynamodb:UpdateContributorInsights",
+    "dynamodb:UpdateItem",
+    "dynamodb:UpdateKinesisStreamingDestination",
+    "dynamodb:UpdateTable",
+    "dynamodb:UpdateTimeToLive",
+    "iam:CreateServiceLinkedRole",
+    "kinesis:DescribeStream",
+    "kinesis:PutRecords",
+    "kms:CreateGrant",
+    "kms:DescribeKey",
+    "kms:ListAliases",
+    "kms:RevokeGrant"
+   ]
+  },
+  "provisioning": "FULLY_MUTABLE"
+ },
+ "AWS::EC2::SecurityGroup": {
+  "handlers": {
+   "create": [
+    "ec2:AuthorizeSecurityGroupEgress",
+    "ec2:AuthorizeSecurityGroupIngress",
+    "ec2:CreateSecurityGroup",
+    "ec2:CreateTags",
+    "ec2:DescribeSecurityGroups",
+    "ec2:RevokeSecurityGroupEgress"
+   ],
+   "delete": [
+    "ec2:DeleteSecurityGroup",
+    "ec2:DescribeInstances",
+    "ec2:DescribeSecurityGroups"
+   ],
+   "list": [
+    "ec2:DescribeSecurityGroups"
+   ],
+   "read": [
+    "ec2:DescribeSecurityGroups"
+   ],
+   "update": [
+    "ec2:AuthorizeSecurityGroupEgress",
+    "ec2:AuthorizeSecurityGroupIngress",
+    "ec2:CreateTags",
+    "ec2:DeleteTags",
+    "ec2:DescribeSecurityGroups",
+    "ec2:RevokeSecurityGroupEgress",
+    "ec2:RevokeSecurityGroupIngress",
+    "ec2:UpdateSecurityGroupRuleDescriptionsEgress",
+    "ec2:UpdateSecurityGroupRuleDescriptionsIngress"
+   ]
+  },
+  "provisioning": "FULLY_MUTABLE"
+ },
+ "AWS::EC2::VPCEndpoint": {
+  "handlers": {
+   "create": [
+    "ec2:CreateTags",
+    "ec2:CreateVpcEndpoint",
+    "ec2:DeleteTags",
+    "ec2:DescribeSecurityGroups",
+    "ec2:DescribeSubnets",
+    "ec2:DescribeVpcEndpoints",
+    "ec2:DescribeVpcs",
+    "vpc-lattice:CreateServiceNetworkVpcEndpointAssociation",
+    "vpc-lattice:DescribeServiceNetworkVpcEndpointAssociation",
+    "vpce:AllowMultiRegion"
+   ],
+   "delete": [
+    "ec2:CreateTags",
+    "ec2:DeleteTags",
+    "ec2:DeleteVpcEndpoints",
+    "ec2:DescribeSecurityGroups",
+    "ec2:DescribeSubnets",
+    "ec2:DescribeVpcEndpoints",
+    "ec2:DescribeVpcs",
+    "vpc-lattice:DescribeServiceNetworkVpcEndpointAssociation",
+    "vpce:AllowMultiRegion"
+   ],
+   "list": [
+    "ec2:DescribeSecurityGroups",
+    "ec2:DescribeSubnets",
+    "ec2:DescribeVpcEndpoints",
+    "ec2:DescribeVpcs",
+    "vpc-lattice:DescribeServiceNetworkVpcEndpointAssociation"
+   ],
+   "read": [
+    "ec2:DescribeSecurityGroups",
+    "ec2:DescribeSubnets",
+    "ec2:DescribeVpcEndpoints",
+    "ec2:DescribeVpcs",
+    "vpc-lattice:DescribeServiceNetworkVpcEndpointAssociation"
+   ],
+   "update": [
+    "ec2:CreateTags",
+    "ec2:DeleteTags",
+    "ec2:DescribeSecurityGroups",
+    "ec2:DescribeSubnets",
+    "ec2:DescribeVpcEndpoints",
+    "ec2:DescribeVpcs",
+    "ec2:ModifyVpcEndpoint",
+    "vpc-lattice:CreateServiceNetworkVpcEndpointAssociation",
+    "vpc-lattice:DescribeServiceNetworkVpcEndpointAssociation",
+    "vpce:AllowMultiRegion"
+   ]
+  },
+  "provisioning": "FULLY_MUTABLE"
+ },
+ "AWS::Events::Rule": {
+  "handlers": {
+   "create": [
+    "events:DescribeRule",
+    "events:PutRule",
+    "events:PutTargets",
+    "events:TagResource",
+    "iam:PassRole"
+   ],
+   "delete": [
+    "events:DeleteRule",
+    "events:DescribeRule",
+    "events:ListTargetsByRule",
+    "events:RemoveTargets",
+    "iam:PassRole"
+   ],
+   "list": [
+    "events:ListRules"
+   ],
+   "read": [
+    "events:DescribeRule",
+    "events:ListTagsForResource",
+    "events:ListTargetsByRule",
+    "iam:PassRole"
+   ],
+   "update": [
+    "events:DescribeRule",
+    "events:PutRule",
+    "events:PutTargets",
+    "events:RemoveTargets",
+    "events:TagResource",
+    "events:UntagResource",
+    "iam:PassRole"
+   ]
+  },
+  "provisioning": "FULLY_MUTABLE"
+ },
+ "AWS::IAM::Role": {
+  "handlers": {
+   "create": [
+    "iam:AttachRolePolicy",
+    "iam:CreateRole",
+    "iam:GetRole",
+    "iam:GetRolePolicy",
+    "iam:PutRolePolicy",
+    "iam:TagRole",
+    "iam:UntagRole"
+   ],
+   "delete": [
+    "iam:DeleteRole",
+    "iam:DeleteRolePolicy",
+    "iam:DetachRolePolicy",
+    "iam:GetRole",
+    "iam:ListAttachedRolePolicies",
+    "iam:ListRolePolicies",
+    "iam:TagRole",
+    "iam:UntagRole"
+   ],
+   "list": [
+    "iam:ListRoles"
+   ],
+   "read": [
+    "iam:GetRole",
+    "iam:GetRolePolicy",
+    "iam:ListAttachedRolePolicies",
+    "iam:ListRolePolicies"
+   ],
+   "update": [
+    "iam:AttachRolePolicy",
+    "iam:DeleteRolePermissionsBoundary",
+    "iam:DeleteRolePolicy",
+    "iam:DetachRolePolicy",
+    "iam:PutRolePermissionsBoundary",
+    "iam:PutRolePolicy",
+    "iam:TagRole",
+    "iam:UntagRole",
+    "iam:UpdateAssumeRolePolicy",
+    "iam:UpdateRole",
+    "iam:UpdateRoleDescription"
+   ]
+  },
+  "provisioning": "FULLY_MUTABLE"
+ },
+ "AWS::KMS::Key": {
+  "handlers": {
+   "create": [
+    "kms:CreateKey",
+    "kms:DisableKey",
+    "kms:EnableKeyRotation",
+    "kms:PutKeyPolicy",
+    "kms:TagResource"
+   ],
+   "delete": [
+    "kms:DescribeKey",
+    "kms:ScheduleKeyDeletion"
+   ],
+   "list": [
+    "kms:DescribeKey",
+    "kms:ListKeys"
+   ],
+   "read": [
+    "kms:DescribeKey",
+    "kms:GetKeyPolicy",
+    "kms:GetKeyRotationStatus",
+    "kms:ListResourceTags"
+   ],
+   "update": [
+    "kms:DescribeKey",
+    "kms:DisableKey",
+    "kms:DisableKeyRotation",
+    "kms:EnableKey",
+    "kms:EnableKeyRotation",
+    "kms:ListResourceTags",
+    "kms:PutKeyPolicy",
+    "kms:TagResource",
+    "kms:UntagResource",
+    "kms:UpdateKeyDescription"
+   ]
+  },
+  "provisioning": "FULLY_MUTABLE"
+ },
+ "AWS::Lambda::Function": {
+  "handlers": {
+   "create": [
+    "ec2:DescribeSecurityGroups",
+    "ec2:DescribeSubnets",
+    "ec2:DescribeVpcs",
+    "ecr:BatchGetImage",
+    "ecr:GetDownloadUrlForLayer",
+    "elasticfilesystem:DescribeMountTargets",
+    "iam:PassRole",
+    "kms:CreateGrant",
+    "kms:Decrypt",
+    "kms:DescribeKey",
+    "kms:Encrypt",
+    "kms:GenerateDataKey",
+    "lambda:AssociateRuntimeAlias",
+    "lambda:CreateFunction",
+    "lambda:GetCodeSigningConfig",
+    "lambda:GetFunction",
+    "lambda:GetFunctionCodeSigningConfig",
+    "lambda:GetFunctionRecursionConfig",
+    "lambda:GetLayerVersion",
+    "lambda:GetRuntimeManagementConfig",
+    "lambda:PassCapacityProvider",
+    "lambda:PutFunctionConcurrency",
+    "lambda:PutFunctionRecursionConfig",
+    "lambda:PutFunctionScalingConfig",
+    "lambda:PutRuntimeManagementConfig",
+    "lambda:TagResource",
+    "s3:GetObject",
+    "s3:GetObjectVersion",
+    "s3files:ListMountTargets"
+   ],
+   "delete": [
+    "ec2:DescribeNetworkInterfaces",
+    "lambda:DeleteFunction",
+    "lambda:GetFunction"
+   ],
+   "list": [
+    "lambda:ListFunctions"
+   ],
+   "read": [
+    "kms:Decrypt",
+    "lambda:GetFunction",
+    "lambda:GetFunctionCodeSigningConfig",
+    "lambda:GetFunctionRecursionConfig",
+    "lambda:GetFunctionScalingConfig",
+    "lambda:GetRuntimeManagementConfig"
+   ],
+   "update": [
+    "ec2:DescribeSecurityGroups",
+    "ec2:DescribeSubnets",
+    "ec2:DescribeVpcs",
+    "ecr:BatchGetImage",
+    "ecr:GetDownloadUrlForLayer",
+    "elasticfilesystem:DescribeMountTargets",
+    "iam:PassRole",
+    "kms:CreateGrant",
+    "kms:Decrypt",
+    "kms:DescribeKey",
+    "kms:GenerateDataKey",
+    "lambda:AssociateRuntimeAlias",
+    "lambda:DeleteFunctionCodeSigningConfig",
+    "lambda:DeleteFunctionConcurrency",
+    "lambda:GetCodeSigningConfig",
+    "lambda:GetFunction",
+    "lambda:GetFunctionCodeSigningConfig",
+    "lambda:GetFunctionRecursionConfig",
+    "lambda:GetRuntimeManagementConfig",
+    "lambda:PassCapacityProvider",
+    "lambda:PublishVersion",
+    "lambda:PutFunctionCodeSigningConfig",
+    "lambda:PutFunctionConcurrency",
+    "lambda:PutFunctionRecursionConfig",
+    "lambda:PutFunctionScalingConfig",
+    "lambda:PutRuntimeManagementConfig",
+    "lambda:TagResource",
+    "lambda:UntagResource",
+    "lambda:UpdateFunctionCode",
+    "lambda:UpdateFunctionConfiguration",
+    "s3:GetObject",
+    "s3:GetObjectVersion",
+    "s3files:ListMountTargets"
+   ]
+  },
+  "provisioning": "FULLY_MUTABLE"
+ },
+ "AWS::Logs::LogGroup": {
+  "handlers": {
+   "create": [
+    "firehose:TagDeliveryStream",
+    "logs:CreateLogDelivery",
+    "logs:CreateLogGroup",
+    "logs:DescribeIndexPolicies",
+    "logs:DescribeLogGroups",
+    "logs:DescribeResourcePolicies",
+    "logs:GetDataProtectionPolicy",
+    "logs:PutBearerTokenAuthentication",
+    "logs:PutDataProtectionPolicy",
+    "logs:PutIndexPolicy",
+    "logs:PutResourcePolicy",
+    "logs:PutRetentionPolicy",
+    "logs:TagResource",
+    "s3:REST.PUT.OBJECT"
+   ],
+   "delete": [
+    "logs:DeleteDataProtectionPolicy",
+    "logs:DeleteLogGroup",
+    "logs:DescribeLogGroups"
+   ],
+   "list": [
+    "logs:DescribeLogGroups",
+    "logs:ListTagsForResource"
+   ],
+   "read": [
+    "logs:DescribeIndexPolicies",
+    "logs:DescribeLogGroups",
+    "logs:DescribeResourcePolicies",
+    "logs:GetDataProtectionPolicy",
+    "logs:ListTagsForResource"
+   ],
+   "update": [
+    "firehose:TagDeliveryStream",
+    "logs:AssociateKmsKey",
+    "logs:CreateLogDelivery",
+    "logs:DeleteIndexPolicy",
+    "logs:DeleteResourcePolicy",
+    "logs:DeleteRetentionPolicy",
+    "logs:DescribeLogGroups",
+    "logs:DescribeResourcePolicies",
+    "logs:DisassociateKmsKey",
+    "logs:GetDataProtectionPolicy",
+    "logs:ListTagsForResource",
+    "logs:PutBearerTokenAuthentication",
+    "logs:PutDataProtectionPolicy",
+    "logs:PutIndexPolicy",
+    "logs:PutLogGroupDeletionProtection",
+    "logs:PutResourcePolicy",
+    "logs:PutRetentionPolicy",
+    "logs:TagResource",
+    "logs:UntagResource",
+    "s3:REST.PUT.OBJECT"
+   ]
+  },
+  "provisioning": "FULLY_MUTABLE"
+ },
+ "AWS::S3::Bucket": {
+  "handlers": {
+   "create": [
+    "iam:PassRole",
+    "s3:CreateBucket",
+    "s3:CreateBucketMetadataTableConfiguration",
+    "s3:DeleteObject",
+    "s3:GetBucketAcl",
+    "s3:GetBucketMetadataTableConfiguration",
+    "s3:ListBucket",
+    "s3:PutAccelerateConfiguration",
+    "s3:PutAnalyticsConfiguration",
+    "s3:PutBucketAbac",
+    "s3:PutBucketCORS",
+    "s3:PutBucketDefaultStorageClass",
+    "s3:PutBucketLogging",
+    "s3:PutBucketNotification",
+    "s3:PutBucketObjectLockConfiguration",
+    "s3:PutBucketOwnershipControls",
+    "s3:PutBucketPublicAccessBlock",
+    "s3:PutBucketReplication",
+    "s3:PutBucketTagging",
+    "s3:PutBucketVersioning",
+    "s3:PutBucketWebsite",
+    "s3:PutEncryptionConfiguration",
+    "s3:PutIntelligentTieringConfiguration",
+    "s3:PutInventoryConfiguration",
+    "s3:PutLifecycleConfiguration",
+    "s3:PutMetricsConfiguration",
+    "s3:PutObjectAcl",
+    "s3:PutObjectLockConfiguration",
+    "s3:PutReplicationConfiguration",
+    "s3:TagResource",
+    "s3tables:CreateNamespace",
+    "s3tables:CreateTable",
+    "s3tables:CreateTableBucket",
+    "s3tables:GetTable",
+    "s3tables:GetTableMetadataLocation",
+    "s3tables:PutTableBucketPolicy",
+    "s3tables:PutTableEncryption",
+    "s3tables:PutTablePolicy",
+    "s3tables:UpdateTableMetadataLocation"
+   ],
+   "delete": [
+    "s3:DeleteBucket",
+    "s3:ListBucket"
+   ],
+   "list": [
+    "s3:ListAllMyBuckets"
+   ],
+   "read": [
+    "s3:GetAccelerateConfiguration",
+    "s3:GetAnalyticsConfiguration",
+    "s3:GetBucketAbac",
+    "s3:GetBucketCORS",
+    "s3:GetBucketDefaultStorageClass",
+    "s3:GetBucketLogging",
+    "s3:GetBucketMetadataTableConfiguration",
+    "s3:GetBucketNotification",
+    "s3:GetBucketObjectLockConfiguration",
+    "s3:GetBucketOwnershipControls",
+    "s3:GetBucketPublicAccessBlock",
+    "s3:GetBucketTagging",
+    "s3:GetBucketVersioning",
+    "s3:GetBucketWebsite",
+    "s3:GetEncryptionConfiguration",
+    "s3:GetIntelligentTieringConfiguration",
+    "s3:GetInventoryConfiguration",
+    "s3:GetLifecycleConfiguration",
+    "s3:GetMetricsConfiguration",
+    "s3:GetReplicationConfiguration",
+    "s3:ListBucket",
+    "s3:ListTagsForResource"
+   ],
+   "update": [
+    "iam:PassRole",
+    "s3:CreateBucketMetadataTableConfiguration",
+    "s3:DeleteBucketAnalyticsConfiguration",
+    "s3:DeleteBucketCors",
+    "s3:DeleteBucketEncryption",
+    "s3:DeleteBucketLifecycle",
+    "s3:DeleteBucketMetadataTableConfiguration",
+    "s3:DeleteBucketMetricsConfiguration",
+    "s3:DeleteBucketReplication",
+    "s3:DeleteBucketWebsite",
+    "s3:GetBucketMetadataTableConfiguration",
+    "s3:ListBucket",
+    "s3:PutAccelerateConfiguration",
+    "s3:PutAnalyticsConfiguration",
+    "s3:PutBucketAbac",
+    "s3:PutBucketAcl",
+    "s3:PutBucketCORS",
+    "s3:PutBucketDefaultStorageClass",
+    "s3:PutBucketLogging",
+    "s3:PutBucketNotification",
+    "s3:PutBucketObjectLockConfiguration",
+    "s3:PutBucketOwnershipControls",
+    "s3:PutBucketPublicAccessBlock",
+    "s3:PutBucketReplication",
+    "s3:PutBucketTagging",
+    "s3:PutBucketVersioning",
+    "s3:PutBucketWebsite",
+    "s3:PutEncryptionConfiguration",
+    "s3:PutIntelligentTieringConfiguration",
+    "s3:PutInventoryConfiguration",
+    "s3:PutLifecycleConfiguration",
+    "s3:PutMetricsConfiguration",
+    "s3:PutObjectLockConfiguration",
+    "s3:PutReplicationConfiguration",
+    "s3:TagResource",
+    "s3:UntagResource",
+    "s3:UpdateBucketMetadataAnnotationTableConfiguration",
+    "s3:UpdateBucketMetadataInventoryTableConfiguration",
+    "s3:UpdateBucketMetadataJournalTableConfiguration",
+    "s3tables:CreateNamespace",
+    "s3tables:CreateTable",
+    "s3tables:CreateTableBucket",
+    "s3tables:GetTable",
+    "s3tables:GetTableMetadataLocation",
+    "s3tables:PutTableBucketPolicy",
+    "s3tables:PutTableEncryption",
+    "s3tables:PutTablePolicy",
+    "s3tables:UpdateTableMetadataLocation"
+   ]
+  },
+  "provisioning": "FULLY_MUTABLE"
+ },
+ "AWS::S3::BucketPolicy": {
+  "handlers": {
+   "create": [
+    "s3:GetBucketPolicy",
+    "s3:PutBucketPolicy"
+   ],
+   "delete": [
+    "s3:DeleteBucketPolicy",
+    "s3:GetBucketPolicy"
+   ],
+   "list": [
+    "s3:GetBucketPolicy",
+    "s3:ListAllMyBuckets"
+   ],
+   "read": [
+    "s3:GetBucketPolicy"
+   ],
+   "update": [
+    "s3:GetBucketPolicy",
+    "s3:PutBucketPolicy"
+   ]
+  },
+  "provisioning": "FULLY_MUTABLE"
+ },
+ "AWS::SNS::Subscription": {
+  "handlers": {
+   "create": [
+    "iam:GetRole",
+    "iam:PassRole",
+    "sns:Subscribe"
+   ],
+   "delete": [
+    "sns:GetSubscriptionAttributes",
+    "sns:Unsubscribe"
+   ],
+   "list": [
+    "sns:ListSubscriptions"
+   ],
+   "read": [
+    "sns:GetSubscriptionAttributes"
+   ],
+   "update": [
+    "iam:GetRole",
+    "iam:PassRole",
+    "sns:SetSubscriptionAttributes"
+   ]
+  },
+  "provisioning": "FULLY_MUTABLE"
+ },
+ "AWS::SNS::Topic": {
+  "handlers": {
+   "create": [
+    "iam:GetRole",
+    "iam:PassRole",
+    "sns:CreateTopic",
+    "sns:GetTopicAttributes",
+    "sns:PutDataProtectionPolicy",
+    "sns:Subscribe",
+    "sns:TagResource"
+   ],
+   "delete": [
+    "sns:DeleteTopic",
+    "sns:GetTopicAttributes"
+   ],
+   "list": [
+    "sns:ListTopics"
+   ],
+   "read": [
+    "sns:GetDataProtectionPolicy",
+    "sns:GetTopicAttributes",
+    "sns:ListSubscriptionsByTopic",
+    "sns:ListTagsForResource"
+   ],
+   "update": [
+    "iam:GetRole",
+    "iam:PassRole",
+    "sns:GetDataProtectionPolicy",
+    "sns:GetTopicAttributes",
+    "sns:ListSubscriptionsByTopic",
+    "sns:ListTagsForResource",
+    "sns:PutDataProtectionPolicy",
+    "sns:SetTopicAttributes",
+    "sns:Subscribe",
+    "sns:TagResource",
+    "sns:Unsubscribe",
+    "sns:UntagResource"
+   ]
+  },
+  "provisioning": "FULLY_MUTABLE"
+ },
+ "AWS::SNS::TopicPolicy": {
+  "handlers": {
+   "create": [
+    "sns:SetTopicAttributes"
+   ],
+   "delete": [
+    "sns:SetTopicAttributes"
+   ],
+   "update": [
+    "sns:SetTopicAttributes"
+   ]
+  },
+  "provisioning": "NON_PROVISIONABLE"
+ },
+ "AWS::SecretsManager::Secret": {
+  "handlers": {
+   "create": [
+    "secretsmanager:CreateSecret",
+    "secretsmanager:DescribeSecret",
+    "secretsmanager:GetRandomPassword",
+    "secretsmanager:ReplicateSecretToRegions",
+    "secretsmanager:TagResource"
+   ],
+   "delete": [
+    "secretsmanager:DeleteSecret",
+    "secretsmanager:DescribeSecret",
+    "secretsmanager:RemoveRegionsFromReplication"
+   ],
+   "list": [
+    "secretsmanager:ListSecrets"
+   ],
+   "read": [
+    "secretsmanager:DescribeSecret",
+    "secretsmanager:GetSecretValue"
+   ],
+   "update": [
+    "secretsmanager:GetRandomPassword",
+    "secretsmanager:GetSecretValue",
+    "secretsmanager:RemoveRegionsFromReplication",
+    "secretsmanager:ReplicateSecretToRegions",
+    "secretsmanager:TagResource",
+    "secretsmanager:UntagResource",
+    "secretsmanager:UpdateSecret"
+   ]
+  },
+  "provisioning": "FULLY_MUTABLE"
+ },
+ "AWS::StepFunctions::StateMachine": {
+  "handlers": {
+   "create": [
+    "iam:PassRole",
+    "kms:DescribeKey",
+    "kms:GenerateDataKey",
+    "s3:GetObject",
+    "s3:GetObjectVersion",
+    "states:CreateStateMachine",
+    "states:DescribeStateMachine",
+    "states:TagResource"
+   ],
+   "delete": [
+    "states:DeleteStateMachine",
+    "states:DescribeStateMachine"
+   ],
+   "list": [
+    "states:ListStateMachines"
+   ],
+   "read": [
+    "kms:Decrypt",
+    "states:DescribeStateMachine",
+    "states:ListTagsForResource"
+   ],
+   "update": [
+    "iam:PassRole",
+    "kms:DescribeKey",
+    "kms:GenerateDataKey",
+    "s3:GetObject",
+    "s3:GetObjectVersion",
+    "states:ListTagsForResource",
+    "states:TagResource",
+    "states:UntagResource",
+    "states:UpdateStateMachine"
+   ]
+  },
+  "provisioning": "FULLY_MUTABLE"
+ }
+}

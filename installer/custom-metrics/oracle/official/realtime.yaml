@@ -1,0 +1,231 @@
+# Oracle realtime — 공식 Oracle exporter(observability-exporter) custom metrics (AUDIT C08)
+# 원본: custom-metrics/oracle/realtime.yaml · 노출명 oracledb_<context>_<컬럼>
+# scrapeinterval 10s: 이 주기 내 재요청은 캐시값 반환 (DB 실행 주기)
+metrics:
+- context: rt_active_sessions_by_wait
+  labels:
+  - wait_class
+  metricsdesc:
+    session_count: Active sessions in this wait class / 해당 대기 클래스의 활성 세션 수
+  request: |
+    SELECT
+      CASE WHEN state = 'WAITING' THEN wait_class ELSE 'CPU' END AS wait_class,
+      COUNT(*) AS session_count
+    FROM v$session
+    WHERE status = 'ACTIVE'
+      AND type = 'USER'
+      AND username IS NOT NULL
+    GROUP BY CASE WHEN state = 'WAITING' THEN wait_class ELSE 'CPU' END
+  scrapeinterval: 10s
+  querytimeout: 10s
+  ignorezeroresult: true
+- context: rt_sessions_summary
+  metricsdesc:
+    active_sessions: Active user sessions / 활성 사용자 세션 수
+    inactive_sessions: Inactive user sessions / 비활성 사용자 세션 수
+    total_sessions: Total user sessions / 전체 사용자 세션 수
+    max_session_duration_seconds: Longest active session duration (seconds) / 최장 활성 세션 시간(초)
+  request: |
+    SELECT
+      SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END) AS active_sessions,
+      SUM(CASE WHEN status = 'INACTIVE' THEN 1 ELSE 0 END) AS inactive_sessions,
+      COUNT(*) AS total_sessions,
+      COALESCE(MAX(CASE WHEN status = 'ACTIVE'
+        THEN (SYSDATE - sql_exec_start) * 86400 END), 0) AS max_session_duration_seconds
+    FROM v$session
+    WHERE type = 'USER'
+      AND username IS NOT NULL
+  scrapeinterval: 10s
+  querytimeout: 10s
+  ignorezeroresult: true
+- context: rt_sysstat_counters
+  metricsdesc:
+    user_commits: User commits / 사용자 커밋 수
+    user_rollbacks: User rollbacks / 사용자 롤백 수
+    parse_count_total: Total parse count / 전체 파싱 횟수
+    parse_count_hard: Hard parse count / 하드 파싱 횟수
+    execute_count: Execute count / 실행 횟수
+    physical_reads: Physical reads / 물리적 읽기 수
+    physical_writes: Physical writes / 물리적 쓰기 수
+    db_block_gets: DB block gets / DB 블록 가져오기 수
+    consistent_gets: Consistent gets / 일관성 읽기 수
+    redo_size: Redo size (bytes) / Redo 크기(바이트)
+  metricstype:
+    user_commits: counter
+    user_rollbacks: counter
+    parse_count_total: counter
+    parse_count_hard: counter
+    execute_count: counter
+    physical_reads: counter
+    physical_writes: counter
+    db_block_gets: counter
+    consistent_gets: counter
+    redo_size: counter
+  request: |
+    SELECT
+      MAX(CASE WHEN name = 'user commits' THEN value END) AS user_commits,
+      MAX(CASE WHEN name = 'user rollbacks' THEN value END) AS user_rollbacks,
+      MAX(CASE WHEN name = 'parse count (total)' THEN value END) AS parse_count_total,
+      MAX(CASE WHEN name = 'parse count (hard)' THEN value END) AS parse_count_hard,
+      MAX(CASE WHEN name = 'execute count' THEN value END) AS execute_count,
+      MAX(CASE WHEN name = 'physical reads' THEN value END) AS physical_reads,
+      MAX(CASE WHEN name = 'physical writes' THEN value END) AS physical_writes,
+      MAX(CASE WHEN name = 'db block gets' THEN value END) AS db_block_gets,
+      MAX(CASE WHEN name = 'consistent gets' THEN value END) AS consistent_gets,
+      MAX(CASE WHEN name = 'redo size' THEN value END) AS redo_size
+    FROM v$sysstat
+    WHERE name IN (
+      'user commits', 'user rollbacks',
+      'parse count (total)', 'parse count (hard)',
+      'execute count', 'physical reads', 'physical writes',
+      'db block gets', 'consistent gets', 'redo size'
+    )
+  scrapeinterval: 10s
+  querytimeout: 10s
+  ignorezeroresult: true
+- context: rt_blocking_sessions
+  metricsdesc:
+    blocked_count: Number of blocked sessions / 차단된 세션 수
+    blocking_count: Number of blocking sessions / 차단 유발 세션 수
+    max_wait_seconds: Longest blocked wait time (seconds) / 최장 차단 대기 시간(초)
+  request: |
+    SELECT
+      COUNT(*) AS blocked_count,
+      COUNT(DISTINCT blocking_session) AS blocking_count,
+      COALESCE(MAX(seconds_in_wait), 0) AS max_wait_seconds
+    FROM v$session
+    WHERE blocking_session IS NOT NULL
+      AND blocking_session > 0
+      AND status = 'ACTIVE'
+      AND type = 'USER'
+  scrapeinterval: 10s
+  querytimeout: 10s
+  ignorezeroresult: true
+- context: rt_system_events_by_class
+  labels:
+  - wait_class
+  metricsdesc:
+    total_waits: Total waits / 총 대기 횟수
+    time_waited_seconds: Total time waited (seconds) / 총 대기 시간(초)
+  metricstype:
+    total_waits: counter
+    time_waited_seconds: counter
+  request: |
+    SELECT
+      wait_class,
+      SUM(total_waits) AS total_waits,
+      SUM(time_waited) / 100 AS time_waited_seconds
+    FROM v$system_event
+    WHERE wait_class != 'Idle'
+    GROUP BY wait_class
+  scrapeinterval: 10s
+  querytimeout: 10s
+  ignorezeroresult: true
+- context: rt_consistent_read
+  labels:
+  - stat_name
+  metricsdesc:
+    value: V$SYSSTAT CR-related counter value / CR 관련 카운터 값
+  request: |
+    SELECT name AS stat_name, value
+    FROM v$sysstat
+
+    WHERE name IN (
+      'consistent changes',
+      'CR blocks created',
+      'data blocks consistent reads - undo records applied'
+    )
+  scrapeinterval: 10s
+  querytimeout: 10s
+  ignorezeroresult: true
+- context: rt_redo_contention
+  labels:
+  - stat_name
+  metricsdesc:
+    value: Redo-related counter value / redo 관련 카운터 값
+  request: |
+    SELECT name AS stat_name, value
+    FROM v$sysstat
+
+    WHERE name IN (
+      'redo entries',
+      'redo buffer allocation retries',
+      'redo log space requests',
+      'redo synch writes',
+      'redo synch time'
+    )
+  scrapeinterval: 10s
+  querytimeout: 10s
+  ignorezeroresult: true
+# ── GAP-EXPANSION (OR-6 보완형): 블로킹 체인 깊이/루트 세션 귀속 ──
+#   기존 rt_blocking_sessions 는 COUNT/COUNT(DISTINCT)/MAX(seconds_in_wait) 집계뿐이라
+#   체인 구조(누가 최상위인지)를 알 수 없다. CONNECT BY NOCYCLE 로 실제 체인을 전개하되
+#   세션 ID 는 라벨로 내보내지 않고 집계값만 노출한다(상세는 ai-agent/tools 온디맨드 레이어).
+#   라이선스: V$SESSION 만 사용 — Diagnostics Pack 불필요.
+- context: sup_blocking_chain
+  metricsdesc:
+    max_chain_depth: Deepest blocking chain length / 최장 블로킹 체인 깊이
+    root_blocker_count: Distinct root blocker sessions / 루트 블로커 세션 수
+    inactive_root_blocker_count: Root blockers in INACTIVE state / INACTIVE 상태 루트 블로커 수
+    root_max_idle_seconds: Max idle time of a root blocker (seconds) / 루트 블로커 최대 유휴 시간(초)
+  request: |
+    SELECT
+      COALESCE(MAX(lvl), 0) AS max_chain_depth,
+      COUNT(DISTINCT CASE WHEN is_leaf = 1 THEN sid END) AS root_blocker_count,
+      COALESCE(SUM(CASE WHEN is_leaf = 1 AND status = 'INACTIVE' THEN 1 ELSE 0 END), 0) AS inactive_root_blocker_count,
+      COALESCE(MAX(CASE WHEN is_leaf = 1 THEN last_call_et END), 0) AS root_max_idle_seconds
+    FROM (
+      SELECT sid, status, last_call_et, LEVEL AS lvl, CONNECT_BY_ISLEAF AS is_leaf
+      FROM (
+        SELECT sid, blocking_session, status, last_call_et
+        FROM v$session
+        WHERE type = 'USER'
+      )
+      START WITH blocking_session IS NOT NULL
+      CONNECT BY NOCYCLE PRIOR blocking_session = sid
+    )
+  scrapeinterval: 10s
+  querytimeout: 10s
+  ignorezeroresult: true
+# ── GAP-EXPANSION (OR-4 보완형): 고신호 대기 이벤트 단위 분해(고정 allowlist) ──
+#   베이스 익스포터 기본(default-metrics.toml context="wait_time")은 GV$SYSTEM_WAIT_CLASS 기반
+#   wait_class 단위이고, 기존 커스텀 std_system_events/rt_system_events_by_class 도 wait_class 단위다.
+#   event 단위 분해는 비어 있으나 V$SYSTEM_EVENT 전체를 노출하면 카디널리티가 폭발하므로
+#   진단 가치가 높은 이벤트만 고정 목록으로 제한한다(상한 13 시리즈).
+#   라이선스: V$SYSTEM_EVENT 는 Pack 종속 아님(ASH 와 무관한 결정적 누적값).
+- context: sup_wait_events_focus
+  labels:
+  - event_name
+  metricsdesc:
+    total_waits: Total waits for the event / 이벤트 총 대기 횟수
+    time_waited_seconds: Total time waited (seconds) / 총 대기 시간(초)
+    total_timeouts: Total timeouts / 총 타임아웃 횟수
+  metricstype:
+    total_waits: counter
+    time_waited_seconds: counter
+    total_timeouts: counter
+  request: |
+    SELECT
+      event AS event_name,
+      total_waits,
+      time_waited / 100 AS time_waited_seconds,
+      total_timeouts
+    FROM v$system_event
+    WHERE event IN (
+      'enq: TX - row lock contention',
+      'enq: TM - contention',
+      'buffer busy waits',
+      'latch: cache buffers chains',
+      'latch: shared pool',
+      'log file sync',
+      'log file switch (checkpoint incomplete)',
+      'log file switch (archiving needed)',
+      'log file switch completion',
+      'library cache lock',
+      'library cache pin',
+      'cursor: pin S wait on X',
+      'read by other session'
+    )
+  scrapeinterval: 10s
+  querytimeout: 10s
+  ignorezeroresult: true

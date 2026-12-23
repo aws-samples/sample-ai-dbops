@@ -1,0 +1,24 @@
+# ─────────────────────────────────────────────────────────────────────
+# TEST FIXTURE ONLY — not a deployment artifact.
+# ─────────────────────────────────────────────────────────────────────
+# rules 소유자가 발행할 recorded 계약(contract v1)의 **의미**를 AI 소비자 쪽에서
+# 오프라인 검증하기 위한 최소 fixture 다. 실제 배포 recording rule 은
+# `prometheus/` 아래 rules 소유자 파일이며, 이 파일은 `promtool test rules` 전용이다.
+#
+#   gauge   : dbha:<RAW>:max         = max without(replica labels) (RAW)
+#   counter : dbha:<RAW>:rate5m      = max without(replica labels) (rate(RAW[5m]))
+#   소스시각 : dbha:<RAW>:observed_at = min without(replica labels) (timestamp(RAW))
+groups:
+  - name: dbha_contract_fixture
+    interval: 1m
+    rules:
+      - record: dbha:mysql_global_status_threads_running:max
+        expr: max without(pod, node, container, endpoint, pod_template_hash) (mysql_global_status_threads_running)
+      - record: dbha:mysql_global_status_threads_running:observed_at
+        expr: min without(pod, node, container, endpoint, pod_template_hash) (timestamp(mysql_global_status_threads_running))
+      - record: dbha:mysql_global_status_queries:rate5m
+        expr: max without(pod, node, container, endpoint, pod_template_hash) (rate(mysql_global_status_queries[5m]))
+      - record: dbha:mysql_global_status_queries:max
+        expr: max without(pod, node, container, endpoint, pod_template_hash) (mysql_global_status_queries)
+      - record: dbha:mysql_global_status_queries:observed_at
+        expr: min without(pod, node, container, endpoint, pod_template_hash) (timestamp(mysql_global_status_queries))

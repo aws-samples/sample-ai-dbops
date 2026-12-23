@@ -1,0 +1,1092 @@
+# =============================================================================
+# CUSTOM-1 하이브리드로 배선됨 (WIRED via sidecar)
+# 이 파일(burningalchemist/sql_exporter 포맷)은 deploy.sh의 SQL Server Pod에
+# 추가된 sql_exporter 사이드카(포트 9399)가 collector_files 로 로드합니다.
+# awaragi(기본 지표, 4000)와 sql_exporter(커스텀 심층, 9399)가 같은 Pod에서 병행 수집.
+# Prometheus는 mssql-sqlexporter-<name> Service(annotation 9399)로 스크래핑.
+# =============================================================================
+# =============================================================================
+# SQL Server Tier B — Standard (분 단위, 1~60분 조절 가능)
+# SQL Server 티어 B — 표준 (분 단위, 1~60분 조절 가능)
+# =============================================================================
+# Top SQL, wait stats, index usage stats.
+# Top SQL, 대기 통계, 인덱스 사용 통계.
+#
+# Format: sql_exporter collector YAML
+# =============================================================================
+
+# CENTRAL-CONTRACT (AUDIT C04/C05/C06):
+#  - sql_exporter 0.14.3 계약: values 가 2개 이상이면 value_label 필수 → 값 컬럼별 단일 메트릭으로 분리
+#    (같은 SQL 은 queries/query_ref 로 공유하여 1회만 실행)
+#  - 노출 메트릭명 = <기존 metric_name>_<값 컬럼> — recording rule/AI/대시보드 조회명과 일치
+#  - min_interval: 60s — 이 tier 쿼리의 DB 실행 주기 (scrape 마다 실행되지 않음)
+#    주기 변경: scripts/deploy-custom-metrics.sh set-interval <tier> <value>
+
+collector_name: sqlserver_standard
+min_interval: 60s
+queries:
+- query_name: sqlserver_std_top_sql_by_cpu
+  query: |
+    -- R7-SQL-014: dm_exec_query_stats 는 plan/statement 별 다중 행 → 같은 query_hash 충돌.
+    --   query_hash+DB 로 집계하고 평균은 실행횟수 가중으로 재계산.
+    SELECT TOP 20
+      CONVERT(VARCHAR(64), qs.query_hash, 1) AS query_hash,
+      COALESCE(DB_NAME(MAX(st.dbid)), 'unknown') AS database_name,
+      SUM(qs.execution_count) AS execution_count,
+      SUM(qs.total_worker_time) / 1000 AS total_worker_time_ms,
+      SUM(qs.total_worker_time) / NULLIF(SUM(qs.execution_count), 0) / 1000 AS avg_worker_time_ms,
+      SUM(qs.total_elapsed_time) / 1000 AS total_elapsed_time_ms,
+      SUM(qs.total_elapsed_time) / NULLIF(SUM(qs.execution_count), 0) / 1000 AS avg_elapsed_time_ms,
+      SUM(qs.total_logical_reads) AS total_logical_reads,
+      SUM(qs.total_logical_writes) AS total_logical_writes,
+      SUM(qs.total_rows) AS total_rows
+    FROM sys.dm_exec_query_stats qs
+    OUTER APPLY sys.dm_exec_sql_text(qs.sql_handle) st
+    GROUP BY qs.query_hash
+    ORDER BY SUM(qs.total_worker_time) DESC
+- query_name: sqlserver_std_top_sql_by_reads
+  query: |
+    -- R7-SQL-014: query_hash+DB 집계
+    SELECT TOP 20
+      CONVERT(VARCHAR(64), qs.query_hash, 1) AS query_hash,
+      COALESCE(DB_NAME(MAX(st.dbid)), 'unknown') AS database_name,
+      SUM(qs.execution_count) AS execution_count,
+      SUM(qs.total_logical_reads) AS total_logical_reads,
+      SUM(qs.total_logical_reads) / NULLIF(SUM(qs.execution_count), 0) AS avg_logical_reads,
+      SUM(qs.total_worker_time) / 1000 AS total_worker_time_ms
+    FROM sys.dm_exec_query_stats qs
+    OUTER APPLY sys.dm_exec_sql_text(qs.sql_handle) st
+    GROUP BY qs.query_hash
+    ORDER BY SUM(qs.total_logical_reads) DESC
+- query_name: sqlserver_std_wait_stats
+  query: |
+    SELECT
+      wait_type,
+      waiting_tasks_count,
+      wait_time_ms,
+      signal_wait_time_ms
+    FROM sys.dm_os_wait_stats
+    WHERE wait_type NOT IN (
+      'SLEEP_TASK', 'BROKER_TASK_STOP', 'BROKER_IO_FLUSH',
+      'SQLTRACE_BUFFER_FLUSH', 'CLR_AUTO_EVENT', 'CLR_MANUAL_EVENT',
+      'LAZYWRITER_SLEEP', 'CHECKPOINT_QUEUE', 'WAITFOR',
+      'XE_TIMER_EVENT', 'XE_DISPATCH_WAIT', 'WAIT_FOR_RESULTS',
+      'BROKER_EVENTHANDLER', 'FT_IFTS_SCHEDULER_IDLE_WAIT',
+      'SQLTRACE_INCREMENTAL_FLUSH_SLEEP', 'REQUEST_FOR_DEADLOCK_SEARCH',
+      'LOGMGR_QUEUE', 'ONDEMAND_TASK_QUEUE', 'BROKER_TRANSMITTER',
+      'DBMIRROR_EVENTS_QUEUE', 'DIRTY_PAGE_POLL', 'HADR_FILESTREAM_IOMGR_IOCOMPLETION'
+    )
+      AND waiting_tasks_count > 0
+    ORDER BY wait_time_ms DESC
+- query_name: sqlserver_std_index_usage
+  query: |
+    -- 서버의 모든 사용자 데이터베이스에서 실행한다 (2026-12-05). 전에는 수집 연결의 데이터베이스 하나(보통 master)에서만
+    -- 실행해 업무 데이터베이스의 값이 비었다. 아래 @q 가 원래 쿼리이고, 접근할 수 있는 데이터베이스마다 그 안에서 실행해 모은다.
+    -- 모니터링 로그인이 사용자로 등록되지 않은 데이터베이스는 건너뛴다 (sqlserver_std_database_access_accessible = 0 으로 보인다).
+    -- 데이터베이스는 이름 순으로 50개까지다.
+    SET NOCOUNT ON;
+    DECLARE @r TABLE (database_name sysname NULL, schema_name sysname NULL, table_name sysname NULL, index_name sysname NULL, user_seeks bigint, user_scans bigint, user_lookups bigint, user_updates bigint);
+    DECLARE @db sysname, @proc nvarchar(300);
+    DECLARE @q nvarchar(max) = N'
+    SELECT TOP 30
+      DB_NAME(ius.database_id) AS database_name,
+      SCHEMA_NAME(o.schema_id) AS schema_name,
+      OBJECT_NAME(ius.object_id, ius.database_id) AS table_name,
+      COALESCE(i.name, ''HEAP'') AS index_name,
+      ius.user_seeks,
+      ius.user_scans,
+      ius.user_lookups,
+      ius.user_updates
+    FROM sys.dm_db_index_usage_stats ius
+    JOIN sys.objects o ON ius.object_id = o.object_id
+    JOIN sys.indexes i ON ius.object_id = i.object_id AND ius.index_id = i.index_id
+    WHERE ius.database_id = DB_ID()
+      AND o.type = ''U''
+    ORDER BY (ius.user_seeks + ius.user_scans + ius.user_lookups) DESC';
+    DECLARE dbs CURSOR LOCAL FAST_FORWARD FOR
+      SELECT TOP 50 name FROM sys.databases
+      WHERE database_id > 4 AND name <> N'rdsadmin' AND state = 0 AND HAS_DBACCESS(name) = 1
+      ORDER BY name;
+    OPEN dbs; FETCH NEXT FROM dbs INTO @db;
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+      SET @proc = QUOTENAME(@db) + N'.sys.sp_executesql';
+      BEGIN TRY INSERT INTO @r EXEC @proc @q; END TRY BEGIN CATCH END CATCH;
+      FETCH NEXT FROM dbs INTO @db;
+    END;
+    CLOSE dbs; DEALLOCATE dbs;
+    SELECT database_name, schema_name, table_name, index_name, user_seeks, user_scans, user_lookups, user_updates FROM @r;
+- query_name: sqlserver_std_file_io
+  query: |
+    SELECT
+      DB_NAME(vfs.database_id) AS database_name,
+      CASE WHEN mf.type_desc = 'ROWS' THEN 'DATA' ELSE mf.type_desc END AS file_type,
+      mf.physical_name,
+      vfs.num_of_reads,
+      vfs.num_of_writes,
+      vfs.num_of_bytes_read,
+      vfs.num_of_bytes_written,
+      vfs.io_stall_read_ms,
+      vfs.io_stall_write_ms
+    FROM sys.dm_io_virtual_file_stats(NULL, NULL) vfs
+    JOIN sys.master_files mf ON vfs.database_id = mf.database_id
+      AND vfs.file_id = mf.file_id
+    WHERE DB_NAME(vfs.database_id) NOT IN ('master', 'msdb', 'model')
+# ── GAP-EXPANSION (SS-4 공백형): 파일 자동증가 설정/증가 여유 (증가 "원인·한도" 귀속) ──
+#   베이스 익스포터 awaragi 는 mssql_database_filesize{database,logicalname,type,filename}(KB, 현재 크기)와
+#   mssql_log_growths(증가 이벤트 횟수)를 이미 제공하므로 "크기"는 중복이다.
+#   비어 있는 것은 "왜 못 줄어드나 / 더 늘 수 있나" 쪽: growth=0(자동증가 off), is_percent_growth(%증가),
+#   max_size 까지의 잔여 여유. CW 네이티브에도 SQL Server 용 트랜잭션 로그 크기 지표는 없다
+#   (TransactionLogsDiskUsage 는 PostgreSQL 전용).
+#   2026-10-15 수정(coverage-gaps-sqlserver.json CAND-02 평가 결과 적용): sys.database_files는 '접속 DB
+#   한정'이라는 알려진 제약이 있었다(과거 한계 서술). NR nri-mssql의 database-reserved-space 공백 검토
+#   과정에서, 이 한계를 sys.master_files(서버 범위 카탈로그 뷰, DB 연결/전환/순회 불필요 — CAND-03이
+#   지적한 'DB 커서 순회' 비용 패턴 없이 전체 DB를 한 번에 조회 가능, 공식 문서 확인)로 교체해 '연결된
+#   DB 1개만'에서 '인스턴스의 전체 DB'로 커버리지를 확장함. 쿼리 비용은 변화 없음(동일하게 메타데이터
+#   카탈로그 뷰 1회 조회, 데이터 페이지 스캔 없음).
+#   의도적 범위 제한(기술적 사유, 요청범위 핑계 아님): 이 메트릭은 '파일에 할당된(reserved) 크기'와
+#   'max_size까지 남은 여유'까지만 다루며, '그 할당 공간 중 실제 사용 중인 페이지(used space)' 비율은
+#   포함하지 않는다 — 실제 사용량(FILEPROPERTY('UsedExtentPercent') 또는 sys.dm_db_partition_stats)은
+#   DB별 컨텍스트 전환(USE) 또는 DB별 반복 호출이 필요해 CAND-03이 지적한 멀티DB 순회 비용 패턴과
+#   동일해지므로 저부하 기본 메트릭에서는 제외함(별도 opt-in 쿼리로 추가 검토 가능, 이번 배치엔 포함 안 함).
+- query_name: sqlserver_std_file_growth_config
+  query: |
+    SELECT
+      d.name AS database_name,
+      CASE WHEN mf.type_desc = 'ROWS' THEN 'DATA' ELSE mf.type_desc END AS file_type,
+      mf.name AS logical_name,
+      CASE WHEN mf.growth = 0 THEN 1 ELSE 0 END AS autogrowth_disabled,
+      CASE WHEN mf.is_percent_growth = 1 THEN 1 ELSE 0 END AS percent_growth,
+      CASE WHEN mf.max_size = -1 THEN -1
+           WHEN mf.max_size = 0 THEN 0
+           ELSE CAST((CAST(mf.max_size AS BIGINT) - mf.size) * 8.0 / 1024 AS DECIMAL(18,2)) END AS growth_headroom_mb
+    FROM sys.master_files mf
+    JOIN sys.databases d ON d.database_id = mf.database_id
+    WHERE d.state = 0
+    OPTION (MAXDOP 1)
+# ── GAP-EXPANSION (SS-2 보완형): tempdb 데이터파일 구성 (할당 경쟁의 구조적 원인) ──
+#   파일 수/균등 크기/퍼센트 증가 설정은 CW·익스포터·기존 커스텀 어디에도 없다.
+#   tempdb PAGELATCH 경쟁(SS-2)의 원인 귀속에 필요한 설정값 플래그만 노출한다.
+- query_name: sqlserver_std_tempdb_file_config
+  query: |
+    SELECT
+      COUNT(*) AS data_file_count,
+      CASE WHEN COUNT(DISTINCT size) = 1 THEN 1 ELSE 0 END AS size_uniform_flag,
+      CASE WHEN SUM(CASE WHEN is_percent_growth = 1 THEN 1 ELSE 0 END) > 0 THEN 1 ELSE 0 END AS percent_growth_flag
+    FROM tempdb.sys.database_files
+    WHERE type = 0
+    OPTION (MAXDOP 1)
+# ── GAP-EXPANSION (SS-1 보완형): 스케줄러 압력 / 워커 고갈 (sys.dm_os_schedulers) ──
+#   CW 네이티브·익스포터·기존 커스텀 어디에도 dm_os_schedulers 기반 신호가 없다.
+#   runnable_tasks_count(>0) = CPU 런 큐 대기, work_queue_count(>0) = 워커 스레드 고갈,
+#   pending_disk_io_count = 스케줄러별 보류 I/O. 세 값 모두 누적이 아닌 현재 순간
+#   스냅샷이므로 메트릭 타입은 gauge 다(rate() 파생 대상이 아님).
+#   대상 스케줄러 선별은 status = 'VISIBLE ONLINE' 으로 한다. 흔히 쓰이는
+#   scheduler_id < 255 조건은 CPU 가 256개를 넘는 장비에서 정상적인 사용자
+#   스케줄러를 잘라낸다(내부 전용 스케줄러의 문서화된 경계는 1048576 이며
+#   255 가 아니다). 또한 HIDDEN/OFFLINE 스케줄러도 status 조건으로 함께 제외된다.
+#   행이 없을 때 SUM 이 NULL 을 돌려주므로 COALESCE 로 0 을 보장한다
+#   (sql_exporter 는 NULL 값을 수집 오류로 처리).
+- query_name: sqlserver_std_scheduler_pressure
+  query: |
+    SELECT
+      COALESCE(SUM(CASE WHEN runnable_tasks_count > 0 THEN 1 ELSE 0 END), 0) AS schedulers_with_runnable_tasks,
+      COALESCE(SUM(runnable_tasks_count), 0) AS total_runnable_tasks,
+      COALESCE(SUM(CASE WHEN work_queue_count > 0 THEN 1 ELSE 0 END), 0) AS schedulers_with_queued_work,
+      COALESCE(SUM(work_queue_count), 0) AS total_work_queue_count,
+      COALESCE(SUM(pending_disk_io_count), 0) AS total_pending_disk_io_count
+    FROM sys.dm_os_schedulers
+    WHERE status = 'VISIBLE ONLINE'
+    OPTION (MAXDOP 1)
+
+
+# SS-064: Lock Waits/sec(PERF_COUNTER_BULK_COUNT, cntr_type=272696576, 누적 — rate() 대상),
+# Average Wait Time(ms)(PERF_AVERAGE_BULK, cntr_type=1073939712 — 반드시 쌍 카운터
+# 'Average Wait Time Base'(cntr_type=1073939712 base, 실제로는 완료된 대기 횟수 누적치)와 함께
+# raw/base 두 값을 그대로 노출하고, 참 평균은 PromQL에서 increase(raw)/increase(base) 로 계산한다
+# (SQL 쪽에서 이미 나눠진 값을 평균으로 오인해 그대로 노출하면 간격 평균이 아니라 틀린 값이 된다).
+# AWS RDS PI 20개 공식 카운터엔 Lock Waits/sec 자체가 없음(own-sqlserver-enhancement-plan.md §0.2) —
+# 이 custom 쿼리가 유일한 수집 경로. 부하: sys.dm_os_performance_counters 고정 소수 행 단일 조회, 저부하.
+- query_name: sqlserver_std_lock_waits
+  query: |
+    SELECT
+      MAX(CASE WHEN counter_name = 'Lock Waits/sec' THEN cntr_value END) AS lock_waits_per_sec,
+      MAX(CASE WHEN counter_name = 'Average Wait Time (ms)' THEN cntr_value END) AS avg_wait_time_ms_raw,
+      MAX(CASE WHEN counter_name = 'Average Wait Time Base' THEN cntr_value END) AS avg_wait_time_base
+    FROM sys.dm_os_performance_counters
+    WHERE object_name LIKE '%:Locks%' AND instance_name = '_Total'
+      AND counter_name IN ('Lock Waits/sec', 'Average Wait Time (ms)', 'Average Wait Time Base')
+
+# SS-029: Plan Cache Hit Ratio — PERF_LARGE_RAW_FRACTION이므로 raw/raw_base 두 값을 그대로 노출.
+- query_name: sqlserver_std_plan_cache_hit_ratio
+  query: |
+    SELECT
+      MAX(CASE WHEN counter_name = 'Cache Hit Ratio' THEN cntr_value END) AS hit_ratio_raw,
+      MAX(CASE WHEN counter_name = 'Cache Hit Ratio Base' THEN cntr_value END) AS hit_ratio_base
+    FROM sys.dm_os_performance_counters
+    WHERE object_name LIKE '%:Plan Cache%' AND instance_name = '_Total'
+      AND counter_name IN ('Cache Hit Ratio', 'Cache Hit Ratio Base')
+
+# SS-050: Logins/sec, Logouts/sec — SQLServer:General Statistics, 고정 소수 행, 저부하.
+- query_name: sqlserver_std_logins_logouts
+  query: |
+    SELECT
+      MAX(CASE WHEN counter_name = 'Logins/sec' THEN cntr_value END) AS logins_per_sec,
+      MAX(CASE WHEN counter_name = 'Logouts/sec' THEN cntr_value END) AS logouts_per_sec
+    FROM sys.dm_os_performance_counters
+    WHERE object_name LIKE '%:General Statistics%'
+      AND counter_name IN ('Logins/sec', 'Logouts/sec')
+
+# SS-027: Access Methods — Full Scans/sec는 AWS RDS PI 20개 공식 카운터에 없음(확인됨, §0.2),
+# Page Splits/Forwarded Records는 PI엔 있으나 이 저장소 custom YAML엔 전무 — 3개 모두 신규.
+- query_name: sqlserver_std_access_methods
+  query: |
+    SELECT
+      MAX(CASE WHEN counter_name = 'Full Scans/sec' THEN cntr_value END) AS full_scans_per_sec,
+      MAX(CASE WHEN counter_name = 'Page Splits/sec' THEN cntr_value END) AS page_splits_per_sec,
+      MAX(CASE WHEN counter_name = 'Forwarded Records/sec' THEN cntr_value END) AS forwarded_records_per_sec
+    FROM sys.dm_os_performance_counters
+    WHERE object_name LIKE '%:Access Methods%'
+      AND counter_name IN ('Full Scans/sec', 'Page Splits/sec', 'Forwarded Records/sec')
+
+# SS-034: Buffer Manager stalls — awaragi(E0)엔 lazy writes 존재하나 이 저장소 custom YAML엔 없음.
+- query_name: sqlserver_std_buffer_mgr_stalls
+  query: |
+    SELECT
+      MAX(CASE WHEN counter_name = 'Free list stalls/sec' THEN cntr_value END) AS free_list_stalls_per_sec,
+      MAX(CASE WHEN counter_name = 'Lazy writes/sec' THEN cntr_value END) AS lazy_writes_per_sec
+    FROM sys.dm_os_performance_counters
+    WHERE object_name LIKE '%:Buffer Manager%'
+      AND counter_name IN ('Free list stalls/sec', 'Lazy writes/sec')
+- query_name: sqlserver_std_session_resource
+  query: |
+    -- SS-002: 세션 리소스 사용 집계 (dm_exec_sessions, 저부하 메모리 DMV)
+    SELECT
+      CASE WHEN is_user_process = 1 THEN 'user' ELSE 'system' END AS process_type,
+      COUNT(*) AS session_count,
+      SUM(cpu_time) AS total_cpu_time_ms,
+      SUM(memory_usage) * 8 AS total_memory_kb,
+      SUM(reads) AS total_reads,
+      SUM(writes) AS total_writes,
+      SUM(logical_reads) AS total_logical_reads
+    FROM sys.dm_exec_sessions
+    GROUP BY is_user_process
+- query_name: sqlserver_std_query_memory_grants
+  query: |
+    -- SS-007: 쿼리 메모리 grant 집계 (dm_exec_query_memory_grants)
+    SELECT
+      COUNT(*) AS total_grants,
+      SUM(CASE WHEN grant_time IS NULL THEN 1 ELSE 0 END) AS pending_grants,
+      ISNULL(SUM(granted_memory_kb),0) AS granted_memory_kb,
+      ISNULL(SUM(requested_memory_kb),0) AS requested_memory_kb,
+      ISNULL(MAX(wait_time_ms),0) AS max_wait_time_ms
+    FROM sys.dm_exec_query_memory_grants
+- query_name: sqlserver_std_isolation_level_dist
+  query: |
+    -- SS-008: 세션 격리수준 분포 (dm_exec_sessions)
+    SELECT
+      CASE transaction_isolation_level
+        WHEN 0 THEN 'unspecified' WHEN 1 THEN 'read_uncommitted' WHEN 2 THEN 'read_committed'
+        WHEN 3 THEN 'repeatable_read' WHEN 4 THEN 'serializable' WHEN 5 THEN 'snapshot'
+        ELSE 'other' END AS isolation_level,
+      COUNT(*) AS session_count
+    FROM sys.dm_exec_sessions
+    WHERE is_user_process = 1
+    GROUP BY transaction_isolation_level
+- query_name: sqlserver_std_idle_sessions
+  query: |
+    -- SS-009: Idle 세션(sleeping + 오래된 last_request_end_time)
+    SELECT
+      COUNT(*) AS idle_session_count,
+      ISNULL(DATEDIFF(SECOND, MIN(last_request_end_time), GETDATE()),0) AS max_idle_seconds
+    FROM sys.dm_exec_sessions
+    WHERE is_user_process = 1 AND status = 'sleeping'
+      AND last_request_end_time < DATEADD(SECOND, -60, GETDATE())
+- query_name: sqlserver_std_top_sql_by_grant
+  query: |
+    -- SS-012: 메모리 grant 기준 Top SQL (query_hash 집계)
+    SELECT TOP 20
+      CONVERT(VARCHAR(64), qs.query_hash, 1) AS query_hash,
+      SUM(qs.execution_count) AS execution_count,
+      SUM(qs.total_grant_kb) AS total_grant_kb,
+      SUM(qs.total_used_grant_kb) AS total_used_grant_kb,
+      SUM(qs.total_ideal_grant_kb) AS total_ideal_grant_kb
+    FROM sys.dm_exec_query_stats qs
+    WHERE qs.total_grant_kb > 0
+    GROUP BY qs.query_hash
+    ORDER BY SUM(qs.total_grant_kb) DESC
+- query_name: sqlserver_std_query_store_status
+  query: |
+    -- 서버의 모든 사용자 데이터베이스에서 실행한다 (2026-12-05). 전에는 수집 연결의 데이터베이스 하나(보통 master)에서만
+    -- 실행해 업무 데이터베이스의 값이 비었다. 아래 @q 가 원래 쿼리이고, 접근할 수 있는 데이터베이스마다 그 안에서 실행해 모은다.
+    -- 모니터링 로그인이 사용자로 등록되지 않은 데이터베이스는 건너뛴다 (sqlserver_std_database_access_accessible = 0 으로 보인다).
+    -- 데이터베이스는 이름 순으로 50개까지다.
+    SET NOCOUNT ON;
+    DECLARE @r TABLE (database_name sysname NULL, qs_state varchar(20), current_storage_size_mb bigint, max_storage_size_mb bigint, used_pct decimal(9,2));
+    DECLARE @db sysname, @proc nvarchar(300);
+    DECLARE @q nvarchar(max) = N'
+    -- SS-015: Query Store 공간/상태
+    SELECT
+      DB_NAME() AS database_name,
+      CASE actual_state WHEN 0 THEN ''off'' WHEN 1 THEN ''read_only'' WHEN 2 THEN ''read_write'' ELSE ''other'' END AS qs_state,
+      ISNULL(current_storage_size_mb,0) AS current_storage_size_mb,
+      ISNULL(max_storage_size_mb,0) AS max_storage_size_mb,
+      CASE WHEN max_storage_size_mb>0 THEN CAST(current_storage_size_mb*100.0/max_storage_size_mb AS DECIMAL(5,2)) ELSE 0 END AS used_pct
+    FROM sys.database_query_store_options';
+    DECLARE dbs CURSOR LOCAL FAST_FORWARD FOR
+      SELECT TOP 50 name FROM sys.databases
+      WHERE database_id > 4 AND name <> N'rdsadmin' AND state = 0 AND HAS_DBACCESS(name) = 1
+      ORDER BY name;
+    OPEN dbs; FETCH NEXT FROM dbs INTO @db;
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+      SET @proc = QUOTENAME(@db) + N'.sys.sp_executesql';
+      BEGIN TRY INSERT INTO @r EXEC @proc @q; END TRY BEGIN CATCH END CATCH;
+      FETCH NEXT FROM dbs INTO @db;
+    END;
+    CLOSE dbs; DEALLOCATE dbs;
+    SELECT database_name, qs_state, current_storage_size_mb, max_storage_size_mb, used_pct FROM @r;
+- query_name: sqlserver_std_server_memory
+  query: |
+    -- SS-026: Total vs Target Server Memory (dm_os_performance_counters)
+    SELECT
+      MAX(CASE WHEN counter_name LIKE 'Total Server Memory%' THEN cntr_value END) AS total_server_memory_kb,
+      MAX(CASE WHEN counter_name LIKE 'Target Server Memory%' THEN cntr_value END) AS target_server_memory_kb
+    FROM sys.dm_os_performance_counters
+    WHERE counter_name LIKE 'Total Server Memory%' OR counter_name LIKE 'Target Server Memory%'
+- query_name: sqlserver_std_tempdb_session_usage
+  query: |
+    -- SS-042: 세션별 TempDB '순사용량'(net = alloc - dealloc, 집계 상위)
+    -- dm_db_session_space_usage 는 '완료된 task'의 카운터만 반영한다(실행 중 task 미반영 — dm_db_task_space_usage 영역).
+    -- 과거 alloc 만 합산하면 할당 후 전부 해제한 세션도 사용량으로 과대계상되므로 dealloc 을 차감한다.
+    -- 음수 절단은 CASE WHEN(전 버전 호환). GREATEST 는 SQL Server 2022(ver16)+ 전용이라 공통 수집기에서 회피.
+    -- 메트릭명(alloc_kb/user_objects_kb/internal_objects_kb)은 소비측 무변경을 위해 유지하되 '값은 net' 이다(help 참조).
+    SELECT TOP 20
+      su.session_id,
+      (CASE WHEN (su.user_objects_alloc_page_count - su.user_objects_dealloc_page_count) < 0 THEN 0
+            ELSE (su.user_objects_alloc_page_count - su.user_objects_dealloc_page_count) END
+       + CASE WHEN (su.internal_objects_alloc_page_count - su.internal_objects_dealloc_page_count) < 0 THEN 0
+            ELSE (su.internal_objects_alloc_page_count - su.internal_objects_dealloc_page_count) END) * 8 AS alloc_kb,
+      CASE WHEN (su.user_objects_alloc_page_count - su.user_objects_dealloc_page_count) < 0 THEN 0
+           ELSE (su.user_objects_alloc_page_count - su.user_objects_dealloc_page_count) END * 8 AS user_objects_kb,
+      CASE WHEN (su.internal_objects_alloc_page_count - su.internal_objects_dealloc_page_count) < 0 THEN 0
+           ELSE (su.internal_objects_alloc_page_count - su.internal_objects_dealloc_page_count) END * 8 AS internal_objects_kb
+    FROM sys.dm_db_session_space_usage su
+    WHERE (CASE WHEN (su.user_objects_alloc_page_count - su.user_objects_dealloc_page_count) < 0 THEN 0
+                ELSE (su.user_objects_alloc_page_count - su.user_objects_dealloc_page_count) END
+         + CASE WHEN (su.internal_objects_alloc_page_count - su.internal_objects_dealloc_page_count) < 0 THEN 0
+                ELSE (su.internal_objects_alloc_page_count - su.internal_objects_dealloc_page_count) END) > 0
+    ORDER BY (CASE WHEN (su.user_objects_alloc_page_count - su.user_objects_dealloc_page_count) < 0 THEN 0
+                   ELSE (su.user_objects_alloc_page_count - su.user_objects_dealloc_page_count) END
+            + CASE WHEN (su.internal_objects_alloc_page_count - su.internal_objects_dealloc_page_count) < 0 THEN 0
+                   ELSE (su.internal_objects_alloc_page_count - su.internal_objects_dealloc_page_count) END) DESC
+- query_name: sqlserver_std_log_space_usage
+  query: |
+    -- 서버의 모든 사용자 데이터베이스에서 실행한다 (2026-12-05). 전에는 수집 연결의 데이터베이스 하나(보통 master)에서만
+    -- 실행해 업무 데이터베이스의 값이 비었다. 아래 @q 가 원래 쿼리이고, 접근할 수 있는 데이터베이스마다 그 안에서 실행해 모은다.
+    -- 모니터링 로그인이 사용자로 등록되지 않은 데이터베이스는 건너뛴다 (sqlserver_std_database_access_accessible = 0 으로 보인다).
+    -- 데이터베이스는 이름 순으로 50개까지다.
+    SET NOCOUNT ON;
+    DECLARE @r TABLE (database_name sysname NULL, used_log_kb bigint, total_log_kb bigint, used_log_pct decimal(9,2));
+    DECLARE @db sysname, @proc nvarchar(300);
+    DECLARE @q nvarchar(max) = N'
+    -- SS-051: 트랜잭션 로그 사용률 (dm_db_log_space_usage, DB별)
+    SELECT
+      DB_NAME(database_id) AS database_name,
+      used_log_space_in_bytes / 1024 AS used_log_kb,
+      total_log_size_in_bytes / 1024 AS total_log_kb,
+      CAST(used_log_space_in_percent AS DECIMAL(5,2)) AS used_log_pct
+    FROM sys.dm_db_log_space_usage';
+    DECLARE dbs CURSOR LOCAL FAST_FORWARD FOR
+      SELECT TOP 50 name FROM sys.databases
+      WHERE database_id > 4 AND name <> N'rdsadmin' AND state = 0 AND HAS_DBACCESS(name) = 1
+      ORDER BY name;
+    OPEN dbs; FETCH NEXT FROM dbs INTO @db;
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+      SET @proc = QUOTENAME(@db) + N'.sys.sp_executesql';
+      BEGIN TRY INSERT INTO @r EXEC @proc @q; END TRY BEGIN CATCH END CATCH;
+      FETCH NEXT FROM dbs INTO @db;
+    END;
+    CLOSE dbs; DEALLOCATE dbs;
+    SELECT database_name, used_log_kb, total_log_kb, used_log_pct FROM @r;
+- query_name: sqlserver_std_connections_by_source
+  query: |
+    -- SS-060: 앱/호스트/로그인별 연결 수 (상위 집계)
+    SELECT TOP 30
+      ISNULL(host_name,'') AS host_name,
+      ISNULL(program_name,'') AS program_name,
+      ISNULL(login_name,'') AS login_name,
+      COUNT(*) AS connection_count
+    FROM sys.dm_exec_sessions
+    WHERE is_user_process = 1
+    GROUP BY host_name, program_name, login_name
+    ORDER BY COUNT(*) DESC
+- query_name: sqlserver_std_ag_replica_states
+  query: |
+    -- SS-046: Always On AG 복제본 상태 (AG 미구성 시 빈 결과)
+    -- 차원 보강: group_id/replica_id 를 라벨로 노출(같은 서버가 여러 AG 에 속할 때 시계열 충돌 방지).
+    SELECT
+      CONVERT(varchar(36), ars.group_id) AS group_id,
+      CONVERT(varchar(36), ars.replica_id) AS replica_id,
+      ar.replica_server_name,
+      CASE ars.role WHEN 1 THEN 'primary' WHEN 2 THEN 'secondary' ELSE 'resolving' END AS role,
+      CASE ars.synchronization_health WHEN 0 THEN 'not_healthy' WHEN 1 THEN 'partially_healthy' WHEN 2 THEN 'healthy' ELSE 'unknown' END AS sync_health,
+      ISNULL(ars.connected_state,0) AS connected_state
+    FROM sys.dm_hadr_availability_replica_states ars
+    JOIN sys.availability_replicas ar ON ars.replica_id = ar.replica_id
+- query_name: sqlserver_std_ag_sync_lag
+  query: |
+    -- SS-068: AG DB 동기화 지연 send/redo queue (AG 미구성 시 빈 결과)
+    -- 차원 보강: 같은 DB 가 여러 secondary replica 를 가질 때 행 충돌 방지 위해 replica_id/group_id/group_database_id 노출.
+    SELECT
+      CONVERT(varchar(36), drs.group_id) AS group_id,
+      CONVERT(varchar(36), drs.replica_id) AS replica_id,
+      CONVERT(varchar(36), drs.group_database_id) AS group_database_id,
+      DB_NAME(drs.database_id) AS database_name,
+      ISNULL(drs.log_send_queue_size,0) AS log_send_queue_kb,
+      ISNULL(drs.redo_queue_size,0) AS redo_queue_kb,
+      ISNULL(drs.redo_rate,0) AS redo_rate_kb_sec
+    FROM sys.dm_hadr_database_replica_states drs
+    WHERE drs.is_local = 0
+
+- query_name: sqlserver_std_database_access
+  query: |
+    -- 모니터링 로그인이 각 사용자 데이터베이스에 들어갈 수 있는지 (1 = 가능, 0 = 불가). 데이터베이스 단위 수집 쿼리는
+    -- 들어갈 수 있는 데이터베이스만 돈다: 0 인 데이터베이스는 인덱스 · Query Store · 파일 크기 지표가 비어 있다.
+    -- RDS 에서는 CONNECT ANY DATABASE 를 줄 수 없어, 데이터베이스마다 사용자로 등록해야 한다
+    -- (scripts/create-monitoring-user.sh sqlserver … 가 계정을 만들 때 있는 데이터베이스에 등록한다. 나중에 만든
+    -- 데이터베이스는 같은 스크립트를 --databases-only 로 다시 실행한다).
+    SELECT name AS database_name, CAST(ISNULL(HAS_DBACCESS(name), 0) AS int) AS accessible
+    FROM sys.databases
+    WHERE database_id > 4 AND name <> N'rdsadmin' AND state = 0
+metrics:
+- metric_name: sqlserver_std_top_sql_by_cpu_execution_count
+  type: gauge
+  help: Top SQL by total CPU time / 총 CPU 시간 기준 Top SQL [execution_count]
+  key_labels: &id001
+  - query_hash
+  - database_name
+  values:
+  - execution_count
+  query_ref: sqlserver_std_top_sql_by_cpu
+- metric_name: sqlserver_std_top_sql_by_cpu_total_worker_time_ms
+  type: gauge
+  help: Top SQL by total CPU time / 총 CPU 시간 기준 Top SQL [total_worker_time_ms]
+  key_labels: *id001
+  values:
+  - total_worker_time_ms
+  query_ref: sqlserver_std_top_sql_by_cpu
+- metric_name: sqlserver_std_top_sql_by_cpu_avg_worker_time_ms
+  type: gauge
+  help: Top SQL by total CPU time / 총 CPU 시간 기준 Top SQL [avg_worker_time_ms]
+  key_labels: *id001
+  values:
+  - avg_worker_time_ms
+  query_ref: sqlserver_std_top_sql_by_cpu
+- metric_name: sqlserver_std_top_sql_by_cpu_total_elapsed_time_ms
+  type: gauge
+  help: Top SQL by total CPU time / 총 CPU 시간 기준 Top SQL [total_elapsed_time_ms]
+  key_labels: *id001
+  values:
+  - total_elapsed_time_ms
+  query_ref: sqlserver_std_top_sql_by_cpu
+- metric_name: sqlserver_std_top_sql_by_cpu_avg_elapsed_time_ms
+  type: gauge
+  help: Top SQL by total CPU time / 총 CPU 시간 기준 Top SQL [avg_elapsed_time_ms]
+  key_labels: *id001
+  values:
+  - avg_elapsed_time_ms
+  query_ref: sqlserver_std_top_sql_by_cpu
+- metric_name: sqlserver_std_top_sql_by_cpu_total_logical_reads
+  type: gauge
+  help: Top SQL by total CPU time / 총 CPU 시간 기준 Top SQL [total_logical_reads]
+  key_labels: *id001
+  values:
+  - total_logical_reads
+  query_ref: sqlserver_std_top_sql_by_cpu
+- metric_name: sqlserver_std_top_sql_by_cpu_total_logical_writes
+  type: gauge
+  help: Top SQL by total CPU time / 총 CPU 시간 기준 Top SQL [total_logical_writes]
+  key_labels: *id001
+  values:
+  - total_logical_writes
+  query_ref: sqlserver_std_top_sql_by_cpu
+- metric_name: sqlserver_std_top_sql_by_cpu_total_rows
+  type: gauge
+  help: Top SQL by total CPU time / 총 CPU 시간 기준 Top SQL [total_rows]
+  key_labels: *id001
+  values:
+  - total_rows
+  query_ref: sqlserver_std_top_sql_by_cpu
+- metric_name: sqlserver_std_top_sql_by_reads_execution_count
+  type: gauge
+  help: Top SQL by logical reads / 논리 읽기 기준 Top SQL [execution_count]
+  key_labels: &id002
+  - query_hash
+  - database_name
+  values:
+  - execution_count
+  query_ref: sqlserver_std_top_sql_by_reads
+- metric_name: sqlserver_std_top_sql_by_reads_total_logical_reads
+  type: gauge
+  help: Top SQL by logical reads / 논리 읽기 기준 Top SQL [total_logical_reads]
+  key_labels: *id002
+  values:
+  - total_logical_reads
+  query_ref: sqlserver_std_top_sql_by_reads
+- metric_name: sqlserver_std_top_sql_by_reads_avg_logical_reads
+  type: gauge
+  help: Top SQL by logical reads / 논리 읽기 기준 Top SQL [avg_logical_reads]
+  key_labels: *id002
+  values:
+  - avg_logical_reads
+  query_ref: sqlserver_std_top_sql_by_reads
+- metric_name: sqlserver_std_top_sql_by_reads_total_worker_time_ms
+  type: gauge
+  help: Top SQL by logical reads / 논리 읽기 기준 Top SQL [total_worker_time_ms]
+  key_labels: *id002
+  values:
+  - total_worker_time_ms
+  query_ref: sqlserver_std_top_sql_by_reads
+- metric_name: sqlserver_std_wait_stats_waiting_tasks_count
+  type: counter
+  help: OS wait stats by type / 타입별 OS 대기 통계 [waiting_tasks_count]
+  key_labels: &id003
+  - wait_type
+  values:
+  - waiting_tasks_count
+  query_ref: sqlserver_std_wait_stats
+- metric_name: sqlserver_std_wait_stats_wait_time_ms
+  type: counter
+  help: OS wait stats by type / 타입별 OS 대기 통계 [wait_time_ms]
+  key_labels: *id003
+  values:
+  - wait_time_ms
+  query_ref: sqlserver_std_wait_stats
+- metric_name: sqlserver_std_wait_stats_signal_wait_time_ms
+  type: counter
+  help: OS wait stats by type / 타입별 OS 대기 통계 [signal_wait_time_ms]
+  key_labels: *id003
+  values:
+  - signal_wait_time_ms
+  query_ref: sqlserver_std_wait_stats
+- metric_name: sqlserver_std_index_usage_user_seeks
+  type: gauge
+  help: Index usage statistics / 인덱스 사용 통계 [user_seeks]
+  key_labels: &id004
+  - database_name
+  - schema_name
+  - table_name
+  - index_name
+  values:
+  - user_seeks
+  query_ref: sqlserver_std_index_usage
+- metric_name: sqlserver_std_index_usage_user_scans
+  type: gauge
+  help: Index usage statistics / 인덱스 사용 통계 [user_scans]
+  key_labels: *id004
+  values:
+  - user_scans
+  query_ref: sqlserver_std_index_usage
+- metric_name: sqlserver_std_index_usage_user_lookups
+  type: gauge
+  help: Index usage statistics / 인덱스 사용 통계 [user_lookups]
+  key_labels: *id004
+  values:
+  - user_lookups
+  query_ref: sqlserver_std_index_usage
+- metric_name: sqlserver_std_index_usage_user_updates
+  type: gauge
+  help: Index usage statistics / 인덱스 사용 통계 [user_updates]
+  key_labels: *id004
+  values:
+  - user_updates
+  query_ref: sqlserver_std_index_usage
+- metric_name: sqlserver_std_file_io_num_of_reads
+  type: counter
+  help: Database file I/O statistics / 데이터베이스 파일 I/O 통계 [num_of_reads]
+  key_labels: &id005
+  - database_name
+  - file_type
+  - physical_name
+  values:
+  - num_of_reads
+  query_ref: sqlserver_std_file_io
+- metric_name: sqlserver_std_file_io_num_of_writes
+  type: counter
+  help: Database file I/O statistics / 데이터베이스 파일 I/O 통계 [num_of_writes]
+  key_labels: *id005
+  values:
+  - num_of_writes
+  query_ref: sqlserver_std_file_io
+- metric_name: sqlserver_std_file_io_num_of_bytes_read
+  type: counter
+  help: Database file I/O statistics / 데이터베이스 파일 I/O 통계 [num_of_bytes_read]
+  key_labels: *id005
+  values:
+  - num_of_bytes_read
+  query_ref: sqlserver_std_file_io
+- metric_name: sqlserver_std_file_io_num_of_bytes_written
+  type: counter
+  help: Database file I/O statistics / 데이터베이스 파일 I/O 통계 [num_of_bytes_written]
+  key_labels: *id005
+  values:
+  - num_of_bytes_written
+  query_ref: sqlserver_std_file_io
+- metric_name: sqlserver_std_file_io_io_stall_read_ms
+  type: counter
+  help: Database file I/O statistics / 데이터베이스 파일 I/O 통계 [io_stall_read_ms]
+  key_labels: *id005
+  values:
+  - io_stall_read_ms
+  query_ref: sqlserver_std_file_io
+- metric_name: sqlserver_std_file_io_io_stall_write_ms
+  type: counter
+  help: Database file I/O statistics / 데이터베이스 파일 I/O 통계 [io_stall_write_ms]
+  key_labels: *id005
+  values:
+  - io_stall_write_ms
+  query_ref: sqlserver_std_file_io
+- metric_name: sqlserver_std_memory_clerks_size_bytes
+  type: gauge
+  help: Memory clerk allocation (bytes) / 메모리 클럭 할당(바이트) [size_bytes]
+  key_labels:
+  - clerk_type
+  values:
+  - size_bytes
+  query: |
+    SELECT TOP 15
+      type AS clerk_type,
+      SUM(pages_kb) * 1024 AS size_bytes
+    FROM sys.dm_os_memory_clerks
+    GROUP BY type
+    ORDER BY SUM(pages_kb) DESC
+# ── GAP-EXPANSION 메트릭 (SS-4 / SS-2) ──
+- metric_name: sqlserver_std_log_reuse_wait_active
+  type: gauge
+  help: Log truncation blocker reason per database (enum flag, 1=active) / DB별 로그 재사용 차단 사유(열거형 플래그) [active]
+  key_labels:
+  - database_name
+  - log_reuse_wait
+  values:
+  - active
+  query: |
+    SELECT TOP 50
+      name AS database_name,
+      log_reuse_wait_desc AS log_reuse_wait,
+      1 AS active
+    FROM sys.databases
+    WHERE state = 0
+      AND database_id <> 2
+      AND log_reuse_wait_desc <> 'NOTHING'
+    OPTION (MAXDOP 1)
+- metric_name: sqlserver_std_file_growth_config_autogrowth_disabled
+  type: gauge
+  help: Autogrowth disabled flag (growth=0) / 자동증가 비활성 플래그 [autogrowth_disabled]
+  key_labels: &gapexp001
+  - database_name
+  - file_type
+  - logical_name
+  values:
+  - autogrowth_disabled
+  query_ref: sqlserver_std_file_growth_config
+- metric_name: sqlserver_std_file_growth_config_percent_growth
+  type: gauge
+  help: Percent-growth flag / 퍼센트 증가 설정 플래그 [percent_growth]
+  key_labels: *gapexp001
+  values:
+  - percent_growth
+  query_ref: sqlserver_std_file_growth_config
+- metric_name: sqlserver_std_file_growth_config_growth_headroom_mb
+  type: gauge
+  help: Remaining growth headroom to max_size (MB, -1=unlimited) / max_size 까지 남은 증가 여유(MB, -1=무제한) [growth_headroom_mb]
+  key_labels: *gapexp001
+  values:
+  - growth_headroom_mb
+  query_ref: sqlserver_std_file_growth_config
+- metric_name: sqlserver_std_tempdb_file_config_data_file_count
+  type: gauge
+  help: tempdb data file count / tempdb 데이터파일 수 [data_file_count]
+  values:
+  - data_file_count
+  query_ref: sqlserver_std_tempdb_file_config
+- metric_name: sqlserver_std_tempdb_file_config_size_uniform_flag
+  type: gauge
+  help: 1 when all tempdb data files share one size / tempdb 데이터파일 크기 균등 여부 [size_uniform_flag]
+  values:
+  - size_uniform_flag
+  query_ref: sqlserver_std_tempdb_file_config
+- metric_name: sqlserver_std_tempdb_file_config_percent_growth_flag
+  type: gauge
+  help: 1 when any tempdb data file uses percent growth / tempdb 퍼센트 증가 사용 여부 [percent_growth_flag]
+  values:
+  - percent_growth_flag
+  query_ref: sqlserver_std_tempdb_file_config
+
+# ── GAP-EXPANSION (SS-1 보완형) 메트릭: 스케줄러 압력 / 워커 고갈 ──
+#   SQL 본문은 queries: 의 sqlserver_std_scheduler_pressure 1건을 query_ref 로 공유한다
+#   (CENTRAL-CONTRACT: 값 컬럼 1개 = 메트릭 1개, 같은 SQL 은 1회만 실행).
+- metric_name: sqlserver_std_scheduler_pressure_schedulers_with_runnable_tasks
+  type: gauge
+  help: Schedulers with runnable (CPU-waiting) tasks, point-in-time / 실행 대기 작업이 있는 스케줄러 수(순간값, CPU 압력) [schedulers_with_runnable_tasks]
+  values:
+  - schedulers_with_runnable_tasks
+  query_ref: sqlserver_std_scheduler_pressure
+- metric_name: sqlserver_std_scheduler_pressure_total_runnable_tasks
+  type: gauge
+  help: Total runnable tasks across schedulers, point-in-time (sys.dm_os_schedulers) / 전체 스케줄러의 실행 대기 작업 수(순간값) [total_runnable_tasks]
+  values:
+  - total_runnable_tasks
+  query_ref: sqlserver_std_scheduler_pressure
+- metric_name: sqlserver_std_scheduler_pressure_schedulers_with_queued_work
+  type: gauge
+  help: Schedulers with non-zero work_queue_count, point-in-time (worker thread exhaustion signal) / 워커 스레드 고갈 신호가 있는 스케줄러 수(순간값) [schedulers_with_queued_work]
+  values:
+  - schedulers_with_queued_work
+  query_ref: sqlserver_std_scheduler_pressure
+- metric_name: sqlserver_std_scheduler_pressure_total_work_queue_count
+  type: gauge
+  help: Total work_queue_count, point-in-time (worker thread exhaustion depth) / 전체 work_queue_count(워커 스레드 고갈 심도, 순간값) [total_work_queue_count]
+  values:
+  - total_work_queue_count
+  query_ref: sqlserver_std_scheduler_pressure
+- metric_name: sqlserver_std_scheduler_pressure_total_pending_disk_io_count
+  type: gauge
+  help: Total pending_disk_io_count across schedulers, point-in-time / 전체 스케줄러의 보류 중 디스크 I/O 수(순간값) [total_pending_disk_io_count]
+  values:
+  - total_pending_disk_io_count
+  query_ref: sqlserver_std_scheduler_pressure
+
+# =============================================================================
+# 2026-10-15 own-sqlserver-enhancement 추가 metrics (query 정의는 상단 queries: 목록 참조)
+# 분류: Custom O (기본 적용). 매핑: SS-064/SS-029/SS-050/SS-027/SS-034
+# =============================================================================
+- metric_name: sqlserver_std_lock_waits_lock_waits_per_sec
+  type: counter
+  help: Lock waits per second, cumulative, _Total instance (SQLServer:Locks) / 초당 락 대기 수, 누적, 전체 인스턴스 [lock_waits_per_sec]
+  values:
+  - lock_waits_per_sec
+  query_ref: sqlserver_std_lock_waits
+- metric_name: sqlserver_std_lock_waits_avg_wait_time_ms_raw
+  type: counter
+  help: Cumulative lock wait time sum in ms, PERF_AVERAGE_BULK numerator (SQLServer:Locks; divide increase(raw)/increase(base) in PromQL for true interval average, do not read as a direct average) / 누적 락 대기시간 합(ms), PERF_AVERAGE_BULK 분자(참 평균은 PromQL increase(raw)/increase(base)로 계산, 직접 평균값으로 읽지 말 것) [avg_wait_time_ms_raw]
+  values:
+  - avg_wait_time_ms_raw
+  query_ref: sqlserver_std_lock_waits
+- metric_name: sqlserver_std_lock_waits_avg_wait_time_base
+  type: counter
+  help: Cumulative completed-wait count, PERF_AVERAGE_BULK base/denominator for avg_wait_time_ms_raw (SQLServer:Locks) / 누적 완료 대기 횟수, avg_wait_time_ms_raw의 PERF_AVERAGE_BULK 분모 [avg_wait_time_base]
+  values:
+  - avg_wait_time_base
+  query_ref: sqlserver_std_lock_waits
+- metric_name: sqlserver_std_plan_cache_hit_ratio_raw
+  type: gauge
+  help: Plan cache hit ratio numerator, raw PERF_LARGE_RAW_FRACTION (divide by base for true ratio) / 플랜 캐시 적중률 분자(raw), base로 나눠야 참 비율 [hit_ratio_raw]
+  values:
+  - hit_ratio_raw
+  query_ref: sqlserver_std_plan_cache_hit_ratio
+- metric_name: sqlserver_std_plan_cache_hit_ratio_base
+  type: gauge
+  help: Plan cache hit ratio denominator (PERF_LARGE_RAW_FRACTION base) / 플랜 캐시 적중률 분모(base) [hit_ratio_base]
+  values:
+  - hit_ratio_base
+  query_ref: sqlserver_std_plan_cache_hit_ratio
+- metric_name: sqlserver_std_logins_logouts_logins_per_sec
+  type: counter
+  help: Logins per second, cumulative (SQLServer:General Statistics) / 초당 로그인 수, 누적 [logins_per_sec]
+  values:
+  - logins_per_sec
+  query_ref: sqlserver_std_logins_logouts
+- metric_name: sqlserver_std_logins_logouts_logouts_per_sec
+  type: counter
+  help: Logouts per second, cumulative (SQLServer:General Statistics) / 초당 로그아웃 수, 누적 [logouts_per_sec]
+  values:
+  - logouts_per_sec
+  query_ref: sqlserver_std_logins_logouts
+- metric_name: sqlserver_std_access_methods_full_scans_per_sec
+  type: counter
+  help: Full table/index scans per second, cumulative (SQLServer:Access Methods; not available in RDS PI) / 초당 전체 스캔 수, 누적(RDS PI엔 없음) [full_scans_per_sec]
+  values:
+  - full_scans_per_sec
+  query_ref: sqlserver_std_access_methods
+- metric_name: sqlserver_std_access_methods_page_splits_per_sec
+  type: counter
+  help: Page splits per second, cumulative (SQLServer:Access Methods) / 초당 페이지 분할 수, 누적 [page_splits_per_sec]
+  values:
+  - page_splits_per_sec
+  query_ref: sqlserver_std_access_methods
+- metric_name: sqlserver_std_access_methods_forwarded_records_per_sec
+  type: counter
+  help: Forwarded records per second, cumulative (SQLServer:Access Methods) / 초당 전달 레코드 수, 누적 [forwarded_records_per_sec]
+  values:
+  - forwarded_records_per_sec
+  query_ref: sqlserver_std_access_methods
+- metric_name: sqlserver_std_buffer_mgr_stalls_free_list_stalls_per_sec
+  type: counter
+  help: Free list stalls per second, cumulative — buffer pool exhaustion signal (SQLServer:Buffer Manager) / 초당 프리리스트 스톨 수, 누적 — 버퍼풀 고갈 신호 [free_list_stalls_per_sec]
+  values:
+  - free_list_stalls_per_sec
+  query_ref: sqlserver_std_buffer_mgr_stalls
+- metric_name: sqlserver_std_buffer_mgr_stalls_lazy_writes_per_sec
+  type: counter
+  help: Lazy writes per second, cumulative (SQLServer:Buffer Manager) / 초당 지연 쓰기 수, 누적 [lazy_writes_per_sec]
+  values:
+  - lazy_writes_per_sec
+  query_ref: sqlserver_std_buffer_mgr_stalls
+- metric_name: sqlserver_std_session_resource_session_count
+  type: gauge
+  help: Session resource usage by process type / 프로세스 유형별 세션 리소스 사용 [session_count]
+  key_labels: &sqlserver_std_session_resource_kl
+  - process_type
+  values:
+  - session_count
+  query_ref: sqlserver_std_session_resource
+- metric_name: sqlserver_std_session_resource_total_cpu_time_ms
+  type: gauge
+  help: Session resource usage by process type / 프로세스 유형별 세션 리소스 사용 [total_cpu_time_ms]
+  key_labels: *sqlserver_std_session_resource_kl
+  values:
+  - total_cpu_time_ms
+  query_ref: sqlserver_std_session_resource
+- metric_name: sqlserver_std_session_resource_total_memory_kb
+  type: gauge
+  help: Session resource usage by process type / 프로세스 유형별 세션 리소스 사용 [total_memory_kb]
+  key_labels: *sqlserver_std_session_resource_kl
+  values:
+  - total_memory_kb
+  query_ref: sqlserver_std_session_resource
+- metric_name: sqlserver_std_session_resource_total_reads
+  type: gauge
+  help: Session resource usage by process type / 프로세스 유형별 세션 리소스 사용 [total_reads]
+  key_labels: *sqlserver_std_session_resource_kl
+  values:
+  - total_reads
+  query_ref: sqlserver_std_session_resource
+- metric_name: sqlserver_std_session_resource_total_writes
+  type: gauge
+  help: Session resource usage by process type / 프로세스 유형별 세션 리소스 사용 [total_writes]
+  key_labels: *sqlserver_std_session_resource_kl
+  values:
+  - total_writes
+  query_ref: sqlserver_std_session_resource
+- metric_name: sqlserver_std_session_resource_total_logical_reads
+  type: gauge
+  help: Session resource usage by process type / 프로세스 유형별 세션 리소스 사용 [total_logical_reads]
+  key_labels: *sqlserver_std_session_resource_kl
+  values:
+  - total_logical_reads
+  query_ref: sqlserver_std_session_resource
+- metric_name: sqlserver_std_query_memory_grants_total_grants
+  type: gauge
+  help: Query memory grants (pending=memory pressure) / 쿼리 메모리 부여(대기=메모리 압박) [total_grants]
+  values:
+  - total_grants
+  query_ref: sqlserver_std_query_memory_grants
+- metric_name: sqlserver_std_query_memory_grants_pending_grants
+  type: gauge
+  help: Query memory grants (pending=memory pressure) / 쿼리 메모리 부여(대기=메모리 압박) [pending_grants]
+  values:
+  - pending_grants
+  query_ref: sqlserver_std_query_memory_grants
+- metric_name: sqlserver_std_query_memory_grants_granted_memory_kb
+  type: gauge
+  help: Query memory grants (pending=memory pressure) / 쿼리 메모리 부여(대기=메모리 압박) [granted_memory_kb]
+  values:
+  - granted_memory_kb
+  query_ref: sqlserver_std_query_memory_grants
+- metric_name: sqlserver_std_query_memory_grants_requested_memory_kb
+  type: gauge
+  help: Query memory grants (pending=memory pressure) / 쿼리 메모리 부여(대기=메모리 압박) [requested_memory_kb]
+  values:
+  - requested_memory_kb
+  query_ref: sqlserver_std_query_memory_grants
+- metric_name: sqlserver_std_query_memory_grants_max_wait_time_ms
+  type: gauge
+  help: Query memory grants (pending=memory pressure) / 쿼리 메모리 부여(대기=메모리 압박) [max_wait_time_ms]
+  values:
+  - max_wait_time_ms
+  query_ref: sqlserver_std_query_memory_grants
+- metric_name: sqlserver_std_isolation_level_dist_session_count
+  type: gauge
+  help: Session isolation level distribution / 세션 격리수준 분포 [session_count]
+  key_labels: &sqlserver_std_isolation_level_dist_kl
+  - isolation_level
+  values:
+  - session_count
+  query_ref: sqlserver_std_isolation_level_dist
+- metric_name: sqlserver_std_idle_sessions_idle_session_count
+  type: gauge
+  help: Idle sessions (sleeping >60s) / 유휴 세션 [idle_session_count]
+  values:
+  - idle_session_count
+  query_ref: sqlserver_std_idle_sessions
+- metric_name: sqlserver_std_idle_sessions_max_idle_seconds
+  type: gauge
+  help: Idle sessions (sleeping >60s) / 유휴 세션 [max_idle_seconds]
+  values:
+  - max_idle_seconds
+  query_ref: sqlserver_std_idle_sessions
+- metric_name: sqlserver_std_top_sql_by_grant_execution_count
+  type: gauge
+  help: Top SQL by memory grant / 메모리 부여 기준 Top SQL [execution_count]
+  key_labels: &sqlserver_std_top_sql_by_grant_kl
+  - query_hash
+  values:
+  - execution_count
+  query_ref: sqlserver_std_top_sql_by_grant
+- metric_name: sqlserver_std_top_sql_by_grant_total_grant_kb
+  type: gauge
+  help: Top SQL by memory grant / 메모리 부여 기준 Top SQL [total_grant_kb]
+  key_labels: *sqlserver_std_top_sql_by_grant_kl
+  values:
+  - total_grant_kb
+  query_ref: sqlserver_std_top_sql_by_grant
+- metric_name: sqlserver_std_top_sql_by_grant_total_used_grant_kb
+  type: gauge
+  help: Top SQL by memory grant / 메모리 부여 기준 Top SQL [total_used_grant_kb]
+  key_labels: *sqlserver_std_top_sql_by_grant_kl
+  values:
+  - total_used_grant_kb
+  query_ref: sqlserver_std_top_sql_by_grant
+- metric_name: sqlserver_std_top_sql_by_grant_total_ideal_grant_kb
+  type: gauge
+  help: Top SQL by memory grant / 메모리 부여 기준 Top SQL [total_ideal_grant_kb]
+  key_labels: *sqlserver_std_top_sql_by_grant_kl
+  values:
+  - total_ideal_grant_kb
+  query_ref: sqlserver_std_top_sql_by_grant
+- metric_name: sqlserver_std_query_store_status_current_storage_size_mb
+  type: gauge
+  help: Query Store space/state / Query Store 공간·상태 [current_storage_size_mb]
+  key_labels: &sqlserver_std_query_store_status_kl
+  - database_name
+  - qs_state
+  values:
+  - current_storage_size_mb
+  query_ref: sqlserver_std_query_store_status
+- metric_name: sqlserver_std_query_store_status_max_storage_size_mb
+  type: gauge
+  help: Query Store space/state / Query Store 공간·상태 [max_storage_size_mb]
+  key_labels: *sqlserver_std_query_store_status_kl
+  values:
+  - max_storage_size_mb
+  query_ref: sqlserver_std_query_store_status
+- metric_name: sqlserver_std_query_store_status_used_pct
+  type: gauge
+  help: Query Store space/state / Query Store 공간·상태 [used_pct]
+  key_labels: *sqlserver_std_query_store_status_kl
+  values:
+  - used_pct
+  query_ref: sqlserver_std_query_store_status
+- metric_name: sqlserver_std_server_memory_total_server_memory_kb
+  type: gauge
+  help: Total vs Target Server Memory / 커밋 vs 목표 서버 메모리 [total_server_memory_kb]
+  values:
+  - total_server_memory_kb
+  query_ref: sqlserver_std_server_memory
+- metric_name: sqlserver_std_server_memory_target_server_memory_kb
+  type: gauge
+  help: Total vs Target Server Memory / 커밋 vs 목표 서버 메모리 [target_server_memory_kb]
+  values:
+  - target_server_memory_kb
+  query_ref: sqlserver_std_server_memory
+- metric_name: sqlserver_std_tempdb_session_usage_alloc_kb
+  type: gauge
+  help: Per-session TempDB NET usage(alloc-dealloc, completed tasks only) / 세션별 TempDB 순사용량(alloc-dealloc, 완료 task 기준·실행중 task 미반영) [alloc_kb]
+  key_labels: &sqlserver_std_tempdb_session_usage_kl
+  - session_id
+  values:
+  - alloc_kb
+  query_ref: sqlserver_std_tempdb_session_usage
+- metric_name: sqlserver_std_tempdb_session_usage_user_objects_kb
+  type: gauge
+  help: Per-session TempDB NET usage(user objects, alloc-dealloc) / 세션별 TempDB 순사용량(user objects, alloc-dealloc) [user_objects_kb]
+  key_labels: *sqlserver_std_tempdb_session_usage_kl
+  values:
+  - user_objects_kb
+  query_ref: sqlserver_std_tempdb_session_usage
+- metric_name: sqlserver_std_tempdb_session_usage_internal_objects_kb
+  type: gauge
+  help: Per-session TempDB NET usage(internal objects, alloc-dealloc) / 세션별 TempDB 순사용량(internal objects, alloc-dealloc) [internal_objects_kb]
+  key_labels: *sqlserver_std_tempdb_session_usage_kl
+  values:
+  - internal_objects_kb
+  query_ref: sqlserver_std_tempdb_session_usage
+- metric_name: sqlserver_std_log_space_usage_used_log_kb
+  type: gauge
+  help: Transaction log space usage / 트랜잭션 로그 사용률 [used_log_kb]
+  key_labels: &sqlserver_std_log_space_usage_kl
+  - database_name
+  values:
+  - used_log_kb
+  query_ref: sqlserver_std_log_space_usage
+- metric_name: sqlserver_std_log_space_usage_total_log_kb
+  type: gauge
+  help: Transaction log space usage / 트랜잭션 로그 사용률 [total_log_kb]
+  key_labels: *sqlserver_std_log_space_usage_kl
+  values:
+  - total_log_kb
+  query_ref: sqlserver_std_log_space_usage
+- metric_name: sqlserver_std_log_space_usage_used_log_pct
+  type: gauge
+  help: Transaction log space usage / 트랜잭션 로그 사용률 [used_log_pct]
+  key_labels: *sqlserver_std_log_space_usage_kl
+  values:
+  - used_log_pct
+  query_ref: sqlserver_std_log_space_usage
+- metric_name: sqlserver_std_connections_by_source_connection_count
+  type: gauge
+  help: Connections by app/host/login / 앱·호스트·로그인별 연결 [connection_count]
+  key_labels: &sqlserver_std_connections_by_source_kl
+  - host_name
+  - program_name
+  - login_name
+  values:
+  - connection_count
+  query_ref: sqlserver_std_connections_by_source
+- metric_name: sqlserver_std_ag_replica_states_connected_state
+  type: gauge
+  help: Always On AG replica states (empty if no AG) / AG 복제본 상태 [connected_state]
+  key_labels: &sqlserver_std_ag_replica_states_kl
+  - group_id
+  - replica_id
+  - replica_server_name
+  - role
+  - sync_health
+  values:
+  - connected_state
+  query_ref: sqlserver_std_ag_replica_states
+- metric_name: sqlserver_std_ag_sync_lag_log_send_queue_kb
+  type: gauge
+  help: AG DB sync lag (send/redo queue) / AG DB 동기화 지연 [log_send_queue_kb]
+  key_labels: &sqlserver_std_ag_sync_lag_kl
+  - group_id
+  - replica_id
+  - group_database_id
+  - database_name
+  values:
+  - log_send_queue_kb
+  query_ref: sqlserver_std_ag_sync_lag
+- metric_name: sqlserver_std_ag_sync_lag_redo_queue_kb
+  type: gauge
+  help: AG DB sync lag (send/redo queue) / AG DB 동기화 지연 [redo_queue_kb]
+  key_labels: *sqlserver_std_ag_sync_lag_kl
+  values:
+  - redo_queue_kb
+  query_ref: sqlserver_std_ag_sync_lag
+- metric_name: sqlserver_std_ag_sync_lag_redo_rate_kb_sec
+  type: gauge
+  help: AG DB sync lag (send/redo queue) / AG DB 동기화 지연 [redo_rate_kb_sec]
+  key_labels: *sqlserver_std_ag_sync_lag_kl
+  values:
+  - redo_rate_kb_sec
+  query_ref: sqlserver_std_ag_sync_lag
+- metric_name: sqlserver_std_database_access_accessible
+  type: gauge
+  help: Whether the monitoring login can enter each user database (1/0) / 모니터링 로그인의 사용자 데이터베이스 접근 가능 여부 [accessible]
+  key_labels:
+  - database_name
+  values:
+  - accessible
+  query_ref: sqlserver_std_database_access

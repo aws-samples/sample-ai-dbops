@@ -1,0 +1,320 @@
+﻿# =============================================================================
+# SQL Server Exporter Template (Auto-Discovery용)
+# SQL Server 익스포터 템플릿 - 자동 탐색에 의해 배포됨
+# -----------------------------------------------------------------------------
+# RDS SQL Server 인스턴스 모니터링용 Exporter 템플릿
+# discovery.sh의 envsubst에 의해 플레이스홀더가 치환됩니다.
+#
+# 치환 변수:
+#   ${EXPORTER_NAME}   - 익스포터 이름 (exporter-{identifier})
+#   ${NAMESPACE}       - K8s 네임스페이스
+#   ${REPLICAS}        - 레플리카 수
+#   ${DB_ENDPOINT}     - DB 엔드포인트
+#   ${DB_PORT}         - DB 포트
+#   ${DB_IDENTIFIER}   - DB 식별자 (원본)
+#   ${DB_ENGINE}       - DB 엔진 유형
+#   ${ACCOUNT_ID}      - AWS 계정 ID
+#   ${REGION}          - AWS 리전
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ${EXPORTER_NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    app: ${EXPORTER_NAME}
+    component: database-exporter
+    exporter-type: sqlserver
+    # Auto-Discovery 관리 라벨
+    managed-by: auto-discovery
+    monitoring-grade: ${MONITORING_GRADE}
+    db-engine: ${DB_ENGINE}
+    db-instance: ${DB_IDENTIFIER}
+    account-id: "${ACCOUNT_ID}"
+    region: ${REGION}
+  annotations:
+    discovery.db-monitoring/deployed-at: "auto"
+    discovery.db-monitoring/source-engine: "${DB_ENGINE}"
+    discovery.db-monitoring/template-revision: "${DISCOVERY_TEMPLATE_REVISION}"
+spec:
+  replicas: ${REPLICAS}
+  selector:
+    matchLabels:
+      app: ${EXPORTER_NAME}
+      managed-by: auto-discovery
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: ${EXPORTER_NAME}
+        component: database-exporter
+        exporter-type: sqlserver
+        managed-by: auto-discovery
+        db-engine: ${DB_ENGINE}
+        db-instance: ${DB_IDENTIFIER}
+        account-id: "${ACCOUNT_ID}"
+        region: ${REGION}
+      # EXPORTER-HA-1: prometheus.io/* Pod 어노테이션 제거.
+      #   prometheus 차트 기본 job(kubernetes-pods)이 이 어노테이션만 보고 같은 Pod 를 또
+      #   수집하면 job=kubernetes-pods / db_instance 없음 인 중복 시계열이 생겨 차트·AI 집계가
+      #   어긋난다. 수집은 deploy.sh update_prometheus_scrape_config 의 엔진 job 이 Service
+      #   라벨(managed-by/exporter-type/db-instance) 기준으로만 담당한다.
+    spec:
+      # EXPORTER-HA-1: 같은 DB 를 보는 같은 Exporter(=${EXPORTER_NAME}) 의 replica 끼리만
+      #   같은 노드를 금지한다(hard). app 라벨이 DB 별로 유일하므로 다른 DB 의 같은 엔진
+      #   Exporter 와는 노드를 공유할 수 있다. soft 로는 리소스 압박 시 두 replica 가 한
+      #   노드에 몰려 노드 1대 장애로 해당 DB 수집이 동시에 끊길 수 있다.
+      #   전제: 워커 노드 >= 2 (단일 노드면 2번째 replica Pending — fail-visible).
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchExpressions:
+                  - key: app
+                    operator: In
+                    values:
+                      - ${EXPORTER_NAME}
+              topologyKey: kubernetes.io/hostname
+      # 보안 컨텍스트 - 최소 권한 원칙
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        fsGroup: 65534
+      containers:
+        - name: mssql-exporter
+          # ⚠️ 프라이빗 서브넷에서는 ECR 미러 이미지 사용 권장
+          # ⚠️ awaragi/prometheus-mssql-exporter는 커스텀 SQL 쿼리를 지원하지 않음.
+          #    custom-metrics/sqlserver/*.yaml(sql_exporter 포맷)을 활용하려면
+          #    burningalchemist/sql_exporter로 교체해야 함. (기술검토 I-4 / C-3)
+          image: awaragi/prometheus-mssql-exporter:v1.3.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: metrics
+              containerPort: 4000
+              protocol: TCP
+          env:
+            # SQL Server 호스트 주소 - Secret에서 주입
+            - name: SERVER
+              valueFrom:
+                secretKeyRef:
+                  name: ${EXPORTER_NAME}-secret
+                  key: SERVER
+            # SQL Server 포트 - Secret에서 주입
+            - name: PORT
+              valueFrom:
+                secretKeyRef:
+                  name: ${EXPORTER_NAME}-secret
+                  key: PORT
+            # SQL Server 사용자명 - Secret에서 주입
+            - name: USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: ${EXPORTER_NAME}-secret
+                  key: USERNAME
+            # SQL Server 비밀번호 - Secret에서 주입
+            - name: PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ${EXPORTER_NAME}-secret
+                  key: PASSWORD
+            # 대상 DB 엔드포인트 (참조용)
+            - name: DB_ENDPOINT
+              value: "${DB_ENDPOINT}"
+            - name: DB_PORT
+              value: "${DB_PORT}"
+          # 리소스 요청/제한
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          # Liveness Probe
+          livenessProbe:
+            # N-2 fix: awaragi mssql-exporter 는 /metrics 요청 시 실제 SQL 쿼리 실행.
+            # DB 장애 시 5xx 반환 -> liveness 3회 실패 -> CrashLoopBackOff.
+            # tcpSocket 으로 교체하여 프로세스 생존만 확인.
+            tcpSocket:
+              port: metrics
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          # Readiness Probe
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+        # AUDIT C10: 메인 배포와 동일한 수집 범위 — sql_exporter 사이드카(9399, custom-metrics/sqlserver)
+        - name: sql-exporter
+          image: burningalchemist/sql_exporter:0.14.3
+          imagePullPolicy: IfNotPresent
+          args:
+            - "-config.file=/etc/sql-exporter/sql_exporter.yml"
+          ports:
+            - name: sqlexp
+              containerPort: 9399
+              protocol: TCP
+          env:
+            # sql_exporter 가 DSN 의 env 를 확장 (envsubst 가 먼저 치환하지 않도록 SQLEXP_* 이름 사용)
+            - name: SQLEXP_USER
+              valueFrom:
+                secretKeyRef:
+                  name: ${EXPORTER_NAME}-secret
+                  key: USERNAME
+            - name: SQLEXP_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: ${EXPORTER_NAME}-secret
+                  key: PASSWORD
+            # [DEP-029-fix] sql_exporter 0.14.3 은 config DSN 안 ${ENV} 를 전개하지 않는다.
+            #   완성 DSN 을 SQLEXPORTER_TARGET_DSN 으로 주입(config DSN 보다 우선). $(SQLEXP_*) 는
+            #   envsubst allowlist 에 없어 보존되고 pod 에서 K8s dependent-env 로 전개된다.
+            - name: SQLEXPORTER_TARGET_DSN
+              value: "sqlserver://$(SQLEXP_USER):$(SQLEXP_PASS)@${DB_ENDPOINT}:${DB_PORT}?encrypt=true&trustservercertificate=true${SQLEXP_DSN_DB}"
+          volumeMounts:
+            - name: sqlexp-config
+              mountPath: /etc/sql-exporter
+            - name: sqlexp-collectors
+              mountPath: /etc/sql-exporter/collectors
+          resources:
+            requests: { cpu: 25m, memory: 48Mi }
+            limits:   { cpu: 200m, memory: 128Mi }
+          livenessProbe:
+            tcpSocket: { port: sqlexp }
+            initialDelaySeconds: 20
+            periodSeconds: 30
+          readinessProbe:
+            httpGet: { path: /healthz, port: sqlexp }
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 10
+      volumes:
+        - name: sqlexp-config
+          configMap:
+            name: ${EXPORTER_NAME}-sqlexp
+        - name: sqlexp-collectors
+          configMap:
+            name: mssql-collectors
+      terminationGracePeriodSeconds: 30
+      dnsPolicy: ClusterFirst
+      restartPolicy: Always
+---
+# =============================================================================
+# SQL Server Exporter Service
+# Prometheus 스크래핑용 Service
+# =============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: ${EXPORTER_NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    app: ${EXPORTER_NAME}
+    component: database-exporter
+    exporter-type: sqlserver
+    managed-by: auto-discovery
+    db-engine: ${DB_ENGINE}
+    db-instance: ${DB_IDENTIFIER}
+    account-id: "${ACCOUNT_ID}"
+    region: ${REGION}
+  # EXPORTER-HA-1: prometheus.io/* Service 어노테이션 제거.
+  #   차트 기본 job(kubernetes-service-endpoints)이 같은 endpoint 를 중복 수집한다.
+spec:
+  type: ClusterIP
+  selector:
+    app: ${EXPORTER_NAME}
+    managed-by: auto-discovery
+  ports:
+    - name: metrics
+      port: 4000
+      targetPort: metrics
+      protocol: TCP
+---
+# AUDIT C10: sql_exporter 접속 설정 (자격증명은 사이드카 env 확장)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ${EXPORTER_NAME}-sqlexp
+  namespace: ${NAMESPACE}
+  labels:
+    app: ${EXPORTER_NAME}
+    managed-by: auto-discovery
+data:
+  sql_exporter.yml: |
+    global:
+      scrape_timeout_offset: 500ms
+      max_connections: 2
+      max_idle_connections: 1
+    target:
+      data_source_name: 'sqlserver://${SQLEXP_USER}:${SQLEXP_PASS}@${DB_ENDPOINT}:${DB_PORT}?encrypt=true&trustservercertificate=true${SQLEXP_DSN_DB}'
+      collectors: [${SQLEXP_COLLECTORS}]   # R3: 등급별 tier
+    collector_files:
+      - /etc/sql-exporter/collectors/*.yaml
+---
+# AUDIT C10: 사이드카 수집용 Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: ${EXPORTER_NAME}-sqlexp
+  namespace: ${NAMESPACE}
+  labels:
+    app: ${EXPORTER_NAME}
+    component: sql-exporter-sidecar
+    # AUTODISC-SCRAPE-1: exporter-type 은 Prometheus 의 SQL Server 전용 사이드카 job
+    #   (mssql-sqlexporter-autodiscovery) 선택 조건이다. 이 라벨이 없으면 자동 탐색으로 배포된
+    #   SQL Server 사이드카(9399)의 sqlserver_rt_*/std_*/deep_* 가 전용 job 으로 수집되지 않는다.
+    #   (static 경로의 mssql-sqlexporter-* Service 는 이 라벨이 없어 중복 수집되지 않는다)
+    exporter-type: sqlserver
+    managed-by: auto-discovery
+    # db-instance 는 job 의 db_instance/instance 라벨 소스다.
+    db-instance: ${DB_IDENTIFIER}
+    # EXPORTER-HA-1: 전용 사이드카 job 이 account_id/region 라벨을 Service 라벨에서 가져온다
+    db-engine: ${DB_ENGINE}
+    account-id: "${ACCOUNT_ID}"
+    region: ${REGION}
+  # EXPORTER-HA-1: prometheus.io/* Service 어노테이션 제거.
+  #   차트 기본 job(kubernetes-service-endpoints)이 같은 endpoint 를 중복 수집한다.
+spec:
+  type: ClusterIP
+  selector:
+    app: ${EXPORTER_NAME}
+    managed-by: auto-discovery
+  ports:
+    - name: sqlexp
+      port: 9399
+      targetPort: sqlexp
+      protocol: TCP
+---
+# =============================================================================
+# EXPORTER-HA-1: PodDisruptionBudget (minAvailable=1)
+# =============================================================================
+#   롤링 업데이트/노드 드레인 중에도 최소 1개 Exporter 가 살아 있어야 해당 DB 의 시계열이
+#   끊기지 않는다(차트 공백·AI 판정 공백 방지). replicas=1 로 내린 경우에는 PDB 가
+#   드레인을 막을 수 있으므로 maxUnavailable 대신 minAvailable=1 + replicas>=2 전제를 쓴다.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: ${EXPORTER_NAME}-pdb
+  namespace: ${NAMESPACE}
+  labels:
+    app: ${EXPORTER_NAME}
+    component: database-exporter
+    exporter-type: sqlserver
+    managed-by: auto-discovery
+    db-instance: ${DB_IDENTIFIER}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: ${EXPORTER_NAME}
+      managed-by: auto-discovery

@@ -1,0 +1,173 @@
+# =============================================================================
+# 시나리오 07 (잠금 블로킹 체인) 부하 생성기: EKS 매니페스트. 통합 시험용.
+#
+# scripts/integration/loadgen_setup.py 가 아래 자리 표시(밑줄 두 개로 감싼 이름)를 채워 적용하고, 함께 만든다:
+#   - ConfigMap loadgen-scripts    : mysql-loadgen.sh, pg-loadgen.sh, pg-loadgen-init.sh, loadgen-common.sh
+#   - ConfigMap scenario-sql-mysql : workshop-scenarios/mysql/07_*.sql
+#   - ConfigMap scenario-sql-pg    : workshop-scenarios/postgresql/07_*.sql
+#   - Secret workshop-loadgen-db   : mysql-password, pg-password(init only), pg-loadgen-password
+# Deployment 는 부하 없음(WORKSHOP_ENABLED_CASES=none)으로 올라간다. 부하는 tools/loadgen.py 가
+# 이 Deployment 의 Pod 템플릿으로 유한 Job 을 만들어 실행한다.
+# PostgreSQL 의 관리자 initContainer 만 케이스 07 로 실행한다 (자리 표시 WORKSHOP_PG_INIT_CASES): 역할
+# workshop_loadgen 과 빈 스키마 workshop_07 을 만들어 두어, 부하를 걸지 않고도 부하 생성기 Pod 에서
+# 실습용 테이블을 만들 수 있다. 테이블과 행은 만들지 않는다.
+#
+# 운영 DB에는 배포하지 않는다. 부하는 workshop_07 스키마에서만 발생한다.
+# =============================================================================
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: workshop-load
+  labels:
+    purpose: workshop-fault-injection
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mysql-load-generator
+  namespace: workshop-load
+  labels:
+    app: mysql-load-generator
+    purpose: workshop-fault-injection
+spec:
+  replicas: __MYSQL_REPLICAS__
+  selector:
+    matchLabels:
+      app: mysql-load-generator
+  template:
+    metadata:
+      labels:
+        app: mysql-load-generator
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: loadgen
+          # Python slim (Debian bookworm, public ECR 미러, 태그+다이제스트 고정). bash/awk(mawk)/seq/timeout 은
+          # 이 이미지 레이어에서 직접 확인했다. mysql 클라이언트는 없고 dbops-mysql.py(PyMySQL)가 대신한다.
+          image: public.ecr.aws/docker/library/python:3.12.12-slim-bookworm@sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c
+          command: ["/bin/bash", "/loadgen/mysql-loadgen.sh"]
+          env:
+            - name: MYSQL_HOST
+              value: "__MYSQL_WRITER_ENDPOINT__"
+            - name: MYSQL_PORT
+              value: "3306"
+            - name: MYSQL_USER
+              value: "__DB_MASTER_USERNAME__"      # DB 마스터 계정
+            - name: MYSQL_PWD
+              valueFrom:
+                secretKeyRef:
+                  name: workshop-loadgen-db
+                  key: mysql-password
+            - name: WORKSHOP_ENABLED_CASES
+              value: "__WORKSHOP_MYSQL_CASES__"    # 07 또는 none
+            - name: LOADGEN_MODE
+              value: "load"            # bootstrap = 스키마/고정 행만 준비하고 부하 미시작
+          # Ready 의 의미: 선택된 케이스가 최근 LOADGEN_EVIDENCE_MAX_AGE(기본 900s) 안에
+          # DB 문장 성공을 1회 이상 기록했고 루프 프로세스가 살아 있음.
+          # 준비 중(성공 0회)은 WARMING, 실패/정체는 DEGRADED 로 모두 NotReady 다.
+          # 명시적 none 선택은 IDLE(주입 대기)로 Ready다. DB 조회/부하 성공을 뜻하지 않는다.
+          # 이것은 '부하가 돌고 있다'의 증거이며, 메트릭/실데이터 전수 검증은 아니다.
+          readinessProbe:
+            exec:
+              command: ["/bin/bash", "-c", "grep -Eq '^(OK|IDLE) ' /tmp/loadgen-status/health"]
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 1
+          resources:
+            requests: { cpu: "100m", memory: "128Mi" }
+            limits:   { cpu: "500m", memory: "256Mi" }
+          volumeMounts:
+            - { name: loadgen-scripts, mountPath: /loadgen }
+            - { name: scenario-sql,    mountPath: /scenarios }
+      volumes:
+        - name: loadgen-scripts
+          configMap: { name: loadgen-scripts, defaultMode: 0755 }
+        - name: scenario-sql
+          configMap: { name: scenario-sql-mysql }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgresql-load-generator
+  namespace: workshop-load
+  labels:
+    app: postgresql-load-generator
+    purpose: workshop-fault-injection
+spec:
+  replicas: __PG_REPLICAS__
+  selector:
+    matchLabels:
+      app: postgresql-load-generator
+  template:
+    metadata:
+      labels:
+        app: postgresql-load-generator
+    spec:
+      automountServiceAccountToken: false
+      # 관리자 암호는 이 단기 initContainer에만 전달한다. 지속 컨테이너에는 전달하지 않는다.
+      initContainers:
+        - name: pg-workshop-preparation
+          image: postgres:16
+          command: ["/bin/bash", "/loadgen/pg-loadgen-init.sh"]
+          env:
+            - { name: PGHOST, value: "__PG_WRITER_ENDPOINT__" }
+            - { name: PGPORT, value: "5432" }
+            - { name: PGDATABASE, value: "postgres" }
+            - { name: PGUSER, value: "__DB_MASTER_USERNAME__" }
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef: { name: workshop-loadgen-db, key: pg-password }
+            - name: PG_LOADGEN_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: workshop-loadgen-db, key: pg-loadgen-password }
+            - { name: WORKSHOP_ENABLED_CASES, value: "__WORKSHOP_PG_INIT_CASES__" }      # 스키마만 준비 (위 설명)
+            - { name: WORKSHOP_STATE_DIR, value: "/workshop-state" }
+          volumeMounts:
+            - { name: loadgen-scripts, mountPath: /loadgen }
+            - { name: workshop-state, mountPath: /workshop-state }
+      containers:
+        - name: loadgen
+          image: postgres:16          # psql 클라이언트 포함
+          command: ["/bin/bash", "/loadgen/pg-loadgen.sh"]
+          env:
+            - name: PGHOST
+              value: "__PG_WRITER_ENDPOINT__"
+            - name: PGPORT
+              value: "5432"
+            - name: PGUSER
+              value: "workshop_loadgen"          # 관리자 아님; workshop_07 스키마에서만 테이블 소유
+            - name: PGDATABASE
+              value: "postgres"
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: workshop-loadgen-db
+                  key: pg-loadgen-password
+            - name: WORKSHOP_ENABLED_CASES
+              value: "__WORKSHOP_PG_CASES__"      # 07 또는 none
+            - name: WORKSHOP_STATE_DIR
+              value: "/workshop-state"
+            - name: LOADGEN_MODE
+              value: "load"            # bootstrap = 스키마/고정 행만 준비하고 부하 미시작
+          # Ready는 MySQL과 동일하며, none은 부하를 실행하지 않는 IDLE 대기 상태다.
+          readinessProbe:
+            exec:
+              command: ["/bin/bash", "-c", "grep -Eq '^(OK|IDLE) ' /tmp/loadgen-status/health"]
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 1
+          resources:
+            requests: { cpu: "100m", memory: "128Mi" }
+            limits:   { cpu: "500m", memory: "256Mi" }
+          volumeMounts:
+            - { name: loadgen-scripts, mountPath: /loadgen }
+            - { name: scenario-sql,    mountPath: /scenarios }
+            - { name: workshop-state, mountPath: /workshop-state, readOnly: true }
+      volumes:
+        - { name: workshop-state, emptyDir: {} }
+        - name: loadgen-scripts
+          configMap: { name: loadgen-scripts, defaultMode: 0755 }
+        - name: scenario-sql
+          configMap: { name: scenario-sql-pg }

@@ -1,0 +1,14 @@
+# Operator-local timezone. Change explicitly if the operator local zone differs.
+timezone: Asia/Seoul
+servers: []
+# servers:
+#   - server_id: "123456789012/ap-northeast-2/db-prod-1"
+#     windows:
+#       - days: [daily]
+#         start: "02:00"
+#         end: "03:00"
+#       - days: [fri]
+#         start: "23:00"
+#         end: "01:00"  # ends Saturday; weekday refers to start day
+#       - start_at: "2026-10-18T10:00:00"
+#         end_at: "2026-10-18T12:00:00"

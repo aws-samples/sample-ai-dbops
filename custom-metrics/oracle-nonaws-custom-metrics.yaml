@@ -1,0 +1,337 @@
+# =============================================================================
+# Oracle 커스텀 메트릭 — Non-AWS(self-managed) 환경 전용
+# =============================================================================
+# 대상: EC2 자체 설치 Oracle, 온프레미스, 타 클라우드 등 CloudWatch Database Insights
+#       가 없는 환경. RDS Oracle 에서는 Database Insights 와 중복되므로 불필요하다.
+#
+# 형식: oracledb_exporter(community, iamseth) custom metrics YAML — 단일 문서의 metrics 목록.
+#       노출명은 oracledb_<context>_<컬럼> 이다.
+#       이전 버전은 postgres_exporter 스타일(메트릭명: query/metrics)과 다중 YAML 문서를
+#       썼으나 이 Exporter 가 읽을 수 없는 형식이었다. 같은 질의를 지원 형식으로 옮겼다.
+#
+# 사용법(opt-in):
+#   oracledb_exporter --custom.metrics=/etc/oracle-exporter/oracle-nonaws-custom-metrics.yaml
+#   공식 Oracle exporter(oracle-db-appdev-monitoring)를 쓰면
+#   custom-metrics/oracle/official/nonaws.yaml 를 사용한다.
+#   기본 tier 배포(realtime/standard/deep)에는 포함되지 않는다.
+#
+# 권한(모니터링 전용 계정):
+#   GRANT SELECT ON V_$SESSION TO <exporter_user>;
+#   GRANT SELECT ON V_$SQL TO <exporter_user>;
+#   GRANT SELECT ON V_$SQL_PLAN_STATISTICS_ALL TO <exporter_user>;
+#   GRANT SELECT ON V_$SYSSTAT TO <exporter_user>;
+#   GRANT SELECT ON V_$SYSTEM_EVENT TO <exporter_user>;
+#   GRANT SELECT ON V_$LOG TO <exporter_user>;
+#   GRANT SELECT ON V_$LOG_HISTORY TO <exporter_user>;
+#
+# 라이선스 경계:
+#   이 파일은 Diagnostics/Tuning Pack 전제 객체(V$ACTIVE_SESSION_HISTORY, DBA_HIST_*,
+#   DBMS_WORKLOAD_REPOSITORY)를 조회하지 않는다. ASH 기반 AAS 는 라이선스를 확인한 뒤
+#   custom-metrics/oracle 의 Diagnostics Pack opt-in 수집기(context: optpack_ash_aas_by_event)로
+#   켠다. 이전 이 파일의 oracledb_ash_aas 는 조건 없이 ASH 를 조회했으므로 제거했다.
+#
+# 한계: v$session 스냅샷과 v$sysstat/v$system_event 누적값은 Performance Insights 의
+#       샘플링 기반 AAS 와 동일한 데이터가 아니다. 근사 지표로만 해석한다.
+#       모든 질의는 읽기 전용이며 SQL 원문·세션 ID·플랜 XML 을 라벨로 저장하지 않는다.
+# =============================================================================
+
+metrics:
+  # ── [GAP 1] 활성 세션 분포(AAS 근사) ──
+  #   계측용 현재 세션은 SYS_CONTEXT('USERENV','SID') 로 제외한다.
+  - context: "active_sessions_by_wait"
+    metricsdesc:
+      session_count: "Active sessions in this wait class/event (AAS approximation) / 해당 대기의 활성 세션 수(AAS 근사)"
+    labels:
+      - wait_class
+      - wait_event
+    request: |
+      SELECT
+        NVL(wait_class, 'CPU') AS wait_class,
+        NVL(event, 'CPU') AS wait_event,
+        COUNT(*) AS session_count
+      FROM v$session
+      WHERE status = 'ACTIVE'
+        AND type = 'USER'
+        AND (wait_class IS NULL OR wait_class != 'Idle')
+        AND sid != SYS_CONTEXT('USERENV', 'SID')
+      GROUP BY NVL(wait_class, 'CPU'), NVL(event, 'CPU')
+
+  # ── 세션 상태 요약 ──
+  #   차단 대기 시간은 v$session.seconds_in_wait 를 쓴다(sql_exec_start 는 SQL 미실행 세션에서 NULL).
+  - context: "sessions_summary"
+    metricsdesc:
+      active_sessions: "Active user sessions excluding Idle waits / Idle 대기를 제외한 활성 사용자 세션 수"
+      cpu_sessions: "Active sessions not in a wait / 대기 없이 실행 중인 세션 수"
+      blocked_sessions: "Sessions with a blocking session / 차단된 세션 수"
+      max_blocked_wait_seconds: "Longest current wait among blocked sessions (seconds) / 차단된 세션의 최대 현재 대기 시간(초)"
+      total_user_sessions: "All user sessions / 전체 사용자 세션 수"
+    request: |
+      SELECT
+        COUNT(CASE WHEN status = 'ACTIVE' AND type = 'USER'
+                        AND (wait_class IS NULL OR wait_class != 'Idle')
+                   THEN 1 END) AS active_sessions,
+        COUNT(CASE WHEN status = 'ACTIVE' AND type = 'USER'
+                        AND wait_class IS NULL THEN 1 END) AS cpu_sessions,
+        COUNT(CASE WHEN type = 'USER' AND blocking_session IS NOT NULL THEN 1 END) AS blocked_sessions,
+        NVL(MAX(CASE WHEN type = 'USER' AND blocking_session IS NOT NULL
+                     THEN seconds_in_wait END), 0) AS max_blocked_wait_seconds,
+        COUNT(CASE WHEN type = 'USER' THEN 1 END) AS total_user_sessions
+      FROM v$session
+      WHERE sid != SYS_CONTEXT('USERENV', 'SID')
+
+  # ── [GAP 2] 대기 이벤트 누적 통계(V$SYSTEM_EVENT 상위 30) ──
+  #   누적 카운터이므로 추세는 rate() 로 계산한다. ROWNUM 제한으로 11g 에서도 동작한다.
+  - context: "wait_events_total"
+    metricsdesc:
+      total_waits: "Total waits for the event / 이벤트 총 대기 횟수"
+      total_timeouts: "Total timeouts / 총 타임아웃 횟수"
+      time_waited_seconds: "Total time waited (seconds) / 총 대기 시간(초)"
+      avg_wait_seconds: "Average wait since instance startup (seconds) / 인스턴스 시작 이후 평균 대기 시간(초)"
+    metricstype:
+      total_waits: "counter"
+      total_timeouts: "counter"
+      time_waited_seconds: "counter"
+    labels:
+      - wait_class
+      - wait_event
+    request: |
+      SELECT * FROM (
+        SELECT
+          wait_class,
+          event AS wait_event,
+          total_waits,
+          total_timeouts,
+          time_waited / 100 AS time_waited_seconds,
+          average_wait / 100 AS avg_wait_seconds
+        FROM v$system_event
+        WHERE wait_class != 'Idle'
+        ORDER BY time_waited DESC
+      ) WHERE ROWNUM <= 30
+
+  # ── Wait Class 집계 ──
+  - context: "wait_class_summary"
+    metricsdesc:
+      total_waits: "Total waits in the class / 클래스별 총 대기 횟수"
+      time_waited_seconds: "Total time waited in the class (seconds) / 클래스별 총 대기 시간(초)"
+    metricstype:
+      total_waits: "counter"
+      time_waited_seconds: "counter"
+    labels:
+      - wait_class
+    request: |
+      SELECT
+        wait_class,
+        SUM(total_waits) AS total_waits,
+        SUM(time_waited) / 100 AS time_waited_seconds
+      FROM v$system_event
+      WHERE wait_class != 'Idle'
+      GROUP BY wait_class
+
+  # ── [GAP 3] Top SQL(경과 시간) ──
+  #   v$sql 은 sql_id + child_number 단위라 sql_id 라벨이 중복된다.
+  #   (sql_id, plan_hash_value) 로 집계해 라벨 유일성을 확보하고 상위 20개로 제한한다.
+  #   SQL 원문(sql_text/sql_fulltext)은 라벨로 내보내지 않는다.
+  - context: "top_sql_by_time"
+    metricsdesc:
+      executions: "Execution count / 실행 횟수"
+      elapsed_seconds: "Total elapsed time (seconds) / 총 경과 시간(초)"
+      cpu_seconds: "Total CPU time (seconds) / 총 CPU 시간(초)"
+      buffer_gets: "Total buffer gets / 총 버퍼 가져오기"
+      disk_reads: "Total disk reads / 총 디스크 읽기"
+      rows_processed: "Total rows processed / 총 처리 행 수"
+      avg_elapsed_seconds: "Average elapsed time per execution (seconds) / 실행당 평균 경과 시간(초)"
+      fetches: "Total fetches / 총 페치 횟수"
+      sorts: "Total sorts / 총 정렬 횟수"
+    labels:
+      - sql_id
+      - plan_hash_value
+    request: |
+      SELECT * FROM (
+        SELECT
+          sql_id,
+          TO_CHAR(plan_hash_value) AS plan_hash_value,
+          SUM(executions) AS executions,
+          SUM(elapsed_time) / 1000000 AS elapsed_seconds,
+          SUM(cpu_time) / 1000000 AS cpu_seconds,
+          SUM(buffer_gets) AS buffer_gets,
+          SUM(disk_reads) AS disk_reads,
+          SUM(rows_processed) AS rows_processed,
+          ROUND(SUM(elapsed_time) / NULLIF(SUM(executions), 0) / 1000000, 3) AS avg_elapsed_seconds,
+          SUM(fetches) AS fetches,
+          SUM(sorts) AS sorts
+        FROM v$sql
+        WHERE executions > 0
+          AND parsing_schema_name NOT IN ('SYS', 'SYSTEM', 'RDSADMIN', 'DBSNMP')
+        GROUP BY sql_id, plan_hash_value
+        ORDER BY SUM(elapsed_time) DESC
+      ) WHERE ROWNUM <= 20
+
+  # ── Top SQL(물리 읽기) ──
+  - context: "top_sql_by_io"
+    metricsdesc:
+      executions: "Execution count / 실행 횟수"
+      disk_reads: "Total disk reads / 총 디스크 읽기"
+      buffer_gets: "Total buffer gets / 총 버퍼 가져오기"
+      avg_disk_reads: "Average disk reads per execution / 실행당 평균 디스크 읽기"
+      elapsed_seconds: "Total elapsed time (seconds) / 총 경과 시간(초)"
+    labels:
+      - sql_id
+    request: |
+      SELECT * FROM (
+        SELECT
+          sql_id,
+          SUM(executions) AS executions,
+          SUM(disk_reads) AS disk_reads,
+          SUM(buffer_gets) AS buffer_gets,
+          ROUND(SUM(disk_reads) / NULLIF(SUM(executions), 0), 2) AS avg_disk_reads,
+          SUM(elapsed_time) / 1000000 AS elapsed_seconds
+        FROM v$sql
+        WHERE executions > 0
+          AND disk_reads > 0
+          AND parsing_schema_name NOT IN ('SYS', 'SYSTEM', 'RDSADMIN', 'DBSNMP')
+        GROUP BY sql_id
+        ORDER BY SUM(disk_reads) DESC
+      ) WHERE ROWNUM <= 20
+
+  # ── [GAP 4] V$SYSSTAT 카운터(이름 allowlist) ──
+  - context: "sysstat_counters"
+    metricsdesc:
+      stat_value: "Cumulative V$SYSSTAT value / V$SYSSTAT 누적 값"
+    metricstype:
+      stat_value: "counter"
+    labels:
+      - stat_name
+    request: |
+      SELECT
+        name AS stat_name,
+        value AS stat_value
+      FROM v$sysstat
+      WHERE name IN (
+        'CPU used by this session',
+        'SQL*Net roundtrips to/from client',
+        'bytes received via SQL*Net from client',
+        'bytes sent via SQL*Net to client',
+        'user commits',
+        'user rollbacks',
+        'user calls',
+        'logons cumulative',
+        'redo size',
+        'redo writes',
+        'redo log space requests',
+        'table scan rows gotten',
+        'table scan blocks gotten',
+        'sorts (memory)',
+        'sorts (disk)',
+        'sorts (rows)',
+        'parse count (total)',
+        'parse count (hard)',
+        'execute count',
+        'db block gets',
+        'db block gets from cache',
+        'consistent gets',
+        'consistent gets from cache',
+        'physical reads',
+        'physical read bytes',
+        'physical writes',
+        'physical write bytes',
+        'DBWR checkpoints',
+        'enqueue waits',
+        'enqueue timeouts',
+        'session logical reads',
+        'recursive calls',
+        'opened cursors cumulative',
+        'table fetch by rowid',
+        'table fetch continued row',
+        'enqueue deadlocks'
+      )
+
+  # ── Redo 로그 그룹 상태 ──
+  - context: "redo_log_status"
+    metricsdesc:
+      total_groups: "Online redo log groups / 전체 redo 로그 그룹 수"
+      current_groups: "Groups in CURRENT state / CURRENT 상태 그룹 수"
+      active_groups: "Groups in ACTIVE state (checkpoint incomplete) / ACTIVE 상태 그룹 수"
+      total_bytes: "Total redo group size (bytes) / redo 그룹 전체 크기(바이트)"
+      current_bytes: "CURRENT group size (bytes) / CURRENT 그룹 크기(바이트)"
+    request: |
+      SELECT
+        COUNT(*) AS total_groups,
+        SUM(CASE WHEN status = 'CURRENT' THEN 1 ELSE 0 END) AS current_groups,
+        SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END) AS active_groups,
+        SUM(bytes) AS total_bytes,
+        SUM(CASE WHEN status = 'CURRENT' THEN bytes ELSE 0 END) AS current_bytes
+      FROM v$log
+
+  # ── 최근 1시간 로그 스위치 횟수 ──
+  #   V$LOG_HISTORY 를 쓴다. V$ARCHIVED_LOG 는 archivelog 모드가 아니면 행이 없어
+  #   noarchivelog 환경에서 "스위치 0회"로 오해될 수 있다.
+  - context: "log_switches"
+    metricsdesc:
+      switches_last_hour: "Log switches in the last hour / 최근 1시간 로그 스위치 횟수"
+    request: |
+      SELECT
+        COUNT(*) AS switches_last_hour
+      FROM v$log_history
+      WHERE first_time > SYSDATE - 1/24
+
+  # ── [GAP 5] SQL 실행계획 단계(V$SQL_PLAN_STATISTICS_ALL) ──
+  #   라벨 유일성을 위해 행 식별자 (sql_id, child_number, id)를 모두 노출하고,
+  #   elapsed_time 상위 5개 커서로 반환량을 제한한다.
+  #   문자 컬럼 NULL 은 'UNKNOWN'/'NONE', 숫자 컬럼 NULL 은 0 으로 변환한다.
+  #   cost/cardinality 는 옵티마이저 추정값이며 실제 처리 행수가 아니다.
+  #   숫자 지표만 수집하고 SQL 원문·플랜 XML 은 수집하지 않는다.
+  - context: "sql_plan_steps"
+    metricsdesc:
+      cost: "Optimizer cost estimate for the plan step / 플랜 단계 옵티마이저 비용 추정치"
+      cardinality: "Estimated row cardinality for the plan step / 플랜 단계 추정 카디널리티"
+      depth: "Plan tree depth of the step / 플랜 트리 내 단계 깊이"
+    labels:
+      - sql_id
+      - child_number
+      - step_id
+      - plan_hash
+      - operation
+      - options
+      - object_name
+    request: |
+      SELECT
+        p.sql_id,
+        TO_CHAR(p.child_number) AS child_number,
+        TO_CHAR(p.id) AS step_id,
+        TO_CHAR(NVL(p.plan_hash_value, 0)) AS plan_hash,
+        NVL(p.operation, 'UNKNOWN') AS operation,
+        NVL(p.options, 'NONE') AS options,
+        NVL(p.object_name, 'NONE') AS object_name,
+        NVL(p.cost, 0) AS cost,
+        NVL(p.cardinality, 0) AS cardinality,
+        NVL(p.depth, 0) AS depth
+      FROM v$sql_plan_statistics_all p
+      WHERE (p.sql_id, p.child_number) IN (
+        SELECT sql_id, child_number FROM (
+          SELECT s.sql_id, s.child_number
+          FROM v$sql s
+          WHERE s.executions > 0
+            AND s.parsing_schema_name NOT IN ('SYS', 'SYSTEM', 'RDSADMIN', 'DBSNMP')
+          ORDER BY s.elapsed_time DESC
+        ) WHERE ROWNUM <= 5
+      )
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # [OR-028] 세션별 커서 소진율 — 전역 'opened cursors cumulative'(누적)만으로는
+  #   세션별 커서 누수/한도 소진을 알 수 없다. v$open_cursor 세션별 집계(상위 N)+open_cursors 한도.
+  #   소진율(cursor_count/limit)은 AI/recording rule 에서 계산. 권한: v$open_cursor/v$parameter SELECT.
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "gapc_session_cursor_usage"
+    metricsdesc:
+      cursor_count: "Open cursors held by the session (current) / 세션이 현재 보유한 열린 커서 수"
+      open_cursors_limit: "open_cursors parameter value (per-session hard limit) / open_cursors 파라미터 한도"
+    labels:
+      - sid
+    request: |
+      SELECT oc.sid AS sid,
+             COUNT(*) AS cursor_count,
+             (SELECT TO_NUMBER(value) FROM v$parameter WHERE name = 'open_cursors') AS open_cursors_limit
+      FROM v$open_cursor oc
+      GROUP BY oc.sid
+      ORDER BY cursor_count DESC
+      FETCH FIRST 10 ROWS ONLY

@@ -1,0 +1,206 @@
+# =============================================================================
+# metric-action-catalog.yaml  (A9)
+# 엔진별 "관측 지표(신호) → 진단 → 권장 액션" 매핑 카탈로그.
+#
+# 목적:
+#   - AgentCore Harness가 각 엔진에서 수집하는 지표를 근거로 어떤 진단·조치가
+#     가능한지 "전체 액션 범위"를 미리 정의한다.
+#   - 각 액션의 실행 정책(auto/approval/blocked)은 policy/action_policy.yaml(SSOT)을
+#     참조한다. 이 파일은 "지표 → 액션 후보" 연결만 정의(판정은 policy_engine).
+#   - 신규 커스텀 스크립트(지표)를 추가하면 여기에 signal 항목을 추가하여
+#     대응 액션을 쉽게 확장한다. (A6/A9 확장 지점)
+#
+# 구조:
+#   <engine>:
+#     signals:
+#       - id: <신호 식별자>
+#         metric: <PromQL 또는 커스텀 메트릭 이름>
+#         source: [aws_basic | exporter | custom]   # 관측 계층(3계층)
+#         tier: [realtime | standard | deep]          # 커스텀일 때 수집 tier
+#         condition: <이상 판단 조건(설명)>
+#         diagnosis: <이 신호가 의미하는 문제>
+#         candidate_actions: [<action_policy.yaml의 액션명>, ...]
+#         grafana_panel: <연결 Grafana 패널 title (A6, 없으면 신규 생성 대상)>
+# =============================================================================
+
+mysql:
+  signals:
+    - id: missing_index_signal
+      metric: "aiops:mysql:missing_index_signal"      # recording-rules-correlation.yaml
+      source: exporter
+      condition: "select_scan↑ + rows_examined↑ + buffer_hit 정상 → 값 2(확실)"
+      diagnosis: "인덱스 부재로 인한 풀스캔 과다"
+      candidate_actions: [ALTER_ADD_INDEX_INPLACE, EXPLAIN]
+      grafana_panel: "MySQL / Missing Index Signal"
+    - id: lock_blocking_chain
+      metric: "mysql_rt_lock_wait_edges_chained_blockers (GAP-EXPANSION 2026-10-14: performance_schema.data_lock_waits 엣지 그래프 집계)"
+      source: custom
+      tier: realtime
+      condition: "mysql_rt_lock_wait_edges_chained_blockers > 0 (체인 깊이 2 이상 신호)"
+      diagnosis: "행 잠금 블로킹 체인 (가해 세션이 다수 차단)"
+      candidate_actions: [KILL_SESSION]
+      grafana_panel: "MySQL / Blocking Chain"
+    - id: metadata_lock_pending
+      metric: "mysql_rt_metadata_lock_pending_max_pending_seconds (GAP-EXPANSION 2026-10-14)"
+      source: custom
+      tier: realtime
+      condition: "mysql_rt_metadata_lock_pending_max_pending_seconds > 30"
+      diagnosis: "DDL/FLUSH TABLES 등으로 인한 메타데이터 락 대기 적체"
+      candidate_actions: [KILL_SESSION]
+      grafana_panel: "MySQL / Metadata Lock Pending (신규 패널 필요)"
+    - id: hll_growth
+      metric: "mysql_global_status_innodb_history_list_length (또는 CW RollbackSegmentHistoryListLength)"
+      source: aws_basic
+      condition: "HLL 지속 증가 + 오래된 활성 트랜잭션 존재"
+      diagnosis: "purge 지연 (장기 트랜잭션이 undo 정리 차단)"
+      candidate_actions: [KILL_SESSION]     # 원인 트랜잭션 종료 (approval)
+      grafana_panel: "MySQL / History List Length"
+    - id: disk_temp_tables
+      metric: "mysql_global_status_created_tmp_disk_tables"
+      source: exporter
+      condition: "created_tmp_disk_tables 증가율↑"
+      diagnosis: "정렬/그룹핑이 디스크 임시테이블로 강등"
+      candidate_actions: [ANALYZE_TABLE, EXPLAIN]   # 근본은 쿼리/인덱스 → 권고
+      grafana_panel: "MySQL / Temp Tables"
+
+postgresql:
+  signals:
+    - id: missing_index_signal
+      metric: "aiops:pg:missing_index_signal"
+      source: exporter
+      condition: "seq_scan↑ + blk_read_time↑ → 값 2"
+      diagnosis: "인덱스 부재 순차 스캔 과다"
+      candidate_actions: [CREATE_INDEX_CONCURRENTLY, EXPLAIN]
+      grafana_panel: "PostgreSQL / Missing Index Signal"
+    - id: vacuum_urgency
+      metric: "aiops:pg:vacuum_urgency_signal"
+      source: exporter
+      condition: "n_dead_tup↑ + last_autovacuum 오래됨"
+      diagnosis: "dead tuple 축적 (bloat 위험)"
+      candidate_actions: [VACUUM, VACUUM_ANALYZE, ANALYZE]
+      grafana_panel: "PostgreSQL / Vacuum Urgency"
+    - id: xid_wraparound
+      metric: "CW MaximumUsedTransactionIDs / age(datfrozenxid)"
+      source: aws_basic
+      condition: "XID age 임계 근접"
+      diagnosis: "트랜잭션 ID 소진 위험"
+      candidate_actions: [VACUUM]           # aggressive freeze VACUUM
+      grafana_panel: "PostgreSQL / XID Age"
+    - id: lock_blocking_chain
+      metric: "custom: pg_blocking_pids 체인"
+      source: custom
+      tier: standard
+      condition: "blocked_sessions > 0 + 최장 대기 > 임계"
+      diagnosis: "잠금 블로킹 체인"
+      candidate_actions: [KILL_SESSION]
+      grafana_panel: "PostgreSQL / Blocking Chain"
+    - id: autovacuum_worker_saturation
+      metric: "pg_std_autovacuum_worker_queue_worker_saturation_ratio / pg_std_autovacuum_worker_queue_queue_per_worker_slot (GAP-EXPANSION 2026-10-14)"
+      source: custom
+      tier: standard
+      condition: "worker_saturation_ratio >= 1 + queue_per_worker_slot↑ (워커 전부 가동 + 대기열 적체)"
+      diagnosis: "autovacuum 워커 포화로 인한 처리 적체 (기아 위험)"
+      candidate_actions: [VACUUM, GET_AUTOVACUUM_STATUS]
+      grafana_panel: "PostgreSQL / Autovacuum Worker Saturation (신규 패널 필요)"
+    - id: toast_bloat_risk
+      metric: "pg_std_toast_dead_tuples_toast_dead_pct_max (GAP-EXPANSION 2026-10-14)"
+      source: custom
+      tier: standard
+      condition: "toast_dead_pct_max > 30"
+      diagnosis: "TOAST 테이블 dead tuple 누적 (일반 autovacuum 임계값은 TOAST에는 비효율적으로 작동)"
+      candidate_actions: [VACUUM, VACUUM_ANALYZE]
+      grafana_panel: "PostgreSQL / TOAST Bloat (신규 패널 필요)"
+    - id: index_drop_safety_hint
+      metric: "pg_deep_index_drop_safety_reviewable_bytes{drop_verdict=~\"duplicate_candidate|needs_review\"} (GAP-EXPANSION 2026-10-14)"
+      source: custom
+      tier: deep
+      condition: "duplicate_candidate 판정 인덱스 존재 (idx_scan=0 + 동일 구조 인덱스 중복)"
+      diagnosis: "미사용/중복 인덱스로 쓰기 비용·저장공간 낭비 가능성 (삭제는 사람 검토 필요, 자동 조치 아님)"
+      candidate_actions: [GET_UNUSED_INDEXES]
+      grafana_panel: "PostgreSQL / Index Drop Safety (신규 패널 필요)"
+
+sqlserver:
+  signals:
+    - id: missing_index_signal
+      metric: "aiops:mssql:missing_index_signal"
+      source: exporter
+      condition: "PAGEIOLATCH↑ + PLE↓ + buffer_hit↓"
+      diagnosis: "인덱스 부재 I/O 병목"
+      candidate_actions: [CREATE_INDEX_ONLINE, EXPLAIN]
+      grafana_panel: "SQL Server / Missing Index"
+    - id: blocking_signal
+      metric: "aiops:mssql:blocking_signal"
+      source: exporter
+      condition: "Processes blocked > 0 + LCK_M waits↑"
+      diagnosis: "잠금 블로킹"
+      candidate_actions: [KILL_SESSION]
+      grafana_panel: "SQL Server / Blocking"
+    - id: blocking_chain_depth
+      metric: "sqlserver_rt_blocking_chain_max_chain_depth / sqlserver_rt_blocking_chain_root_blocker_count (GAP-EXPANSION 2026-10-14)"
+      source: custom
+      tier: realtime
+      condition: "max_chain_depth > 3 (단순 2단 블로킹을 넘는 깊은 체인)"
+      diagnosis: "다단 블로킹 체인 (루트 블로커 1~2개가 다수 세션을 연쇄 차단)"
+      candidate_actions: [KILL_SESSION]
+      grafana_panel: "SQL Server / Blocking Chain Depth (신규 패널 필요)"
+
+oracle:
+  signals:
+    - id: full_scan_signal
+      metric: "custom: V$SQL disk_reads/executions↑"
+      source: custom
+      tier: deep
+      condition: "Top SQL 물리 읽기 과다 + full scan"
+      diagnosis: "인덱스 부재 풀스캔"
+      candidate_actions: [ANALYZE_TABLE, EXPLAIN_PLAN, REBUILD_INDEX]
+      grafana_panel: "Oracle / Top SQL Physical Reads"
+    - id: lock_contention
+      metric: "custom: V$SESSION blocking_session 체인"
+      source: custom
+      tier: standard
+      condition: "enq: TX 대기 + 블로킹 세션 존재"
+      diagnosis: "행 잠금 경합"
+      candidate_actions: [KILL_SESSION]
+      grafana_panel: "Oracle / Lock Contention"
+    - id: blocking_chain_depth
+      metric: "oracledb_sup_blocking_chain_max_chain_depth / oracledb_sup_blocking_chain_root_blocker_count (GAP-EXPANSION 2026-10-14, V$SESSION CONNECT BY NOCYCLE, Diagnostics Pack 불필요)"
+      source: custom
+      tier: realtime
+      condition: "max_chain_depth > 3"
+      diagnosis: "다단 블로킹 체인 (CONNECT BY로 전개한 실제 체인 깊이, lock_contention 신호보다 정밀)"
+      candidate_actions: [KILL_SESSION]
+      grafana_panel: "Oracle / Blocking Chain Depth (신규 패널 필요)"
+    - id: undo_retention_risk
+      metric: "oracledb_sup_undo_risk_retention_margin_seconds (GAP-EXPANSION 2026-10-14, V$UNDOSTAT, Diagnostics Pack 불필요)"
+      source: custom
+      tier: standard
+      condition: "retention_margin_seconds < 0 (조정된 UNDO 보유시간 < 버킷 내 최장 쿼리, ORA-01555 위험)"
+      diagnosis: "UNDO 보유시간 부족으로 장기 쿼리에서 ORA-01555(snapshot too old) 발생 위험"
+      candidate_actions: []   # UNDO 테이블스페이스 크기/보유시간 조정은 사람 판단 필요, 안전한 자동/승인 액션 없음 (alert-only)
+      grafana_panel: "Oracle / Undo Retention Risk (신규 패널 필요)"
+
+redis:
+  signals:
+    - id: memory_pressure
+      metric: "redis_memory_used_bytes / maxmemory"
+      source: exporter
+      condition: "메모리 사용률↑ + evicted_keys↑"
+      diagnosis: "메모리 부족 (eviction 발생)"
+      candidate_actions: [MEMORY_PURGE, CONFIG_SET]
+      grafana_panel: "Redis / Memory"
+    - id: slowlog_growth
+      metric: "custom: SLOWLOG LEN"
+      source: custom
+      tier: standard
+      condition: "슬로우 로그 급증"
+      diagnosis: "O(N) 명령 등 느린 명령 다발"
+      candidate_actions: [SLOWLOG_RESET]     # 분석 후 근본은 명령 패턴 개선 권고
+      grafana_panel: "Redis / Slow Log"
+    - id: eviction_pressure_detail
+      metric: "redis_script_values{key=\"evicted_clients_total\"} (GAP-EXPANSION 2026-10-14, INFO clients evicted_clients)"
+      source: custom
+      tier: realtime
+      condition: "evicted_clients_total 증가 (rate > 0)"
+      diagnosis: "maxmemory-clients 한도로 클라이언트 연결이 끊김 (memory_pressure 신호와는 다른 각도: 키 축출이 아니라 클라이언트 축출)"
+      candidate_actions: [MEMORY_PURGE, CONFIG_SET]
+      grafana_panel: "Redis / Client Eviction (신규 패널 필요)"

@@ -1,0 +1,14 @@
+{
+  "_comment": [
+    "서버 등급별 Health Check 임계값 덮어쓰기 (workflow/src/checks.py 기본값 위에 적용).",
+    "형식: grades.<gold|silver|bronze|none>.<점검 ID> = {\"abnormal\": [\">=\" 또는 \"<\", 값], \"ratio\": [배수, 하한]}",
+    "적지 않은 점검·등급은 checks.py 기본값(Workshop 기준)을 쓴다. build.py 가 점검 ID 와 형식을 검증한다.",
+    "값은 운영 기준이 정해지면 채운다 (HANDOFF 미결 사항). 예: \"gold\": {\"HC-PG-CPU\": {\"abnormal\": [\">=\", 70]}}"
+  ],
+  "grades": {
+    "gold": {},
+    "silver": {},
+    "bronze": {},
+    "none": {}
+  }
+}

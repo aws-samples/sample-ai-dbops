@@ -1,0 +1,160 @@
+# AUDIT M06: exporter 는 살아 있는데 필수/심층 지표만 사라지는 상황 감지
+#   AI 근거 결측(NO_DATA)을 '정상'으로 오인하지 않도록 운영자에게 먼저 알린다.
+groups:
+- name: metric_availability
+  rules:
+  - alert: MySQLCoreMetricMissing
+    expr: |
+      # HA: dbha:exporter_live = replica 단위 90s liveness/freshness gate (canonical
+      #   prometheus/ha/ha-metric-spec.yaml). 계정/리전을 묶지 않으면 다른 계정의
+      #   동일 db_instance 가 한 시리즈로 합쳨진다.
+      (max by (account_id, region, db_instance) (dbha:exporter_live{job="mysql"}) == 1)
+      unless on(account_id, region, db_instance)
+      (max by (account_id, region, db_instance) (dbha:mysql_global_status_threads_connected:max))
+    for: 10m
+    labels:
+      severity: warning
+      team: platform
+      category: availability
+    annotations:
+      summary: MySQL 기본 지표 결측 ({{ $labels.db_instance }})
+      description: exporter 는 살아 있으나 mysql_global_status_* 가 비어 있음 — DB 접속/권한 확인
+  - alert: PostgreSQLCoreMetricMissing
+    expr: |
+      # HA: dbha:exporter_live = replica 단위 90s liveness/freshness gate (canonical
+      #   prometheus/ha/ha-metric-spec.yaml). 계정/리전을 묶지 않으면 다른 계정의
+      #   동일 db_instance 가 한 시리즈로 합쳨진다.
+      (max by (account_id, region, db_instance) (dbha:exporter_live{job="postgresql"}) == 1)
+      unless on(account_id, region, db_instance)
+      (max by (account_id, region, db_instance) (dbha:pg_up:max == 1))
+    for: 10m
+    labels:
+      severity: warning
+      team: platform
+      category: availability
+    annotations:
+      summary: PostgreSQL DB 접속 실패/결측 ({{ $labels.db_instance }})
+      description: pg_up 이 1 이 아님 — DB 접속·권한·Secret 확인
+  - alert: PostgreSQLCustomQueryMissing
+    expr: |
+      # HA: pg_rt_* 는 canonical dbha: 시리즈가 없는 alert-only leaf → query-time gate.
+      (max by (account_id, region, db_instance) (dbha:pg_up:max) == 1)
+      unless on(account_id, region, db_instance)
+      (max by (account_id, region, db_instance) (
+        pg_rt_sessions_summary_active_sessions
+        and on(account_id, region, namespace, job, instance, pod) (
+          (up{db_instance!=""} == 1)
+          and ((time() - timestamp(up{db_instance!=""})) <= 90)
+        )
+        and ((time() - timestamp(pg_rt_sessions_summary_active_sessions)) <= 90)
+      ))
+    for: 10m
+    labels:
+      severity: warning
+      team: platform
+      category: availability
+    annotations:
+      summary: PostgreSQL 커스텀 심층 지표 결측 ({{ $labels.db_instance }})
+      description: pg_up 은 정상이나 커스텀 쿼리(pg_rt_*) 미수집 — queries.yaml 로드·쿼리 오류·권한 확인
+  - alert: SQLServerCustomMetricsMissing
+    expr: |
+      # HA: dbha:exporter_live = replica 단위 90s liveness/freshness gate (canonical
+      #   prometheus/ha/ha-metric-spec.yaml). 계정/리전을 묶지 않으면 다른 계정의
+      #   동일 db_instance 가 한 시리즈로 합쳨진다.
+      (max by (account_id, region, db_instance) (dbha:exporter_live{job="mssql"}) == 1)
+      unless on(account_id, region, db_instance)
+      (max by (account_id, region, db_instance) (dbha:exporter_live{job="mssql-sqlexporter"}) == 1)
+    for: 10m
+    labels:
+      severity: warning
+      team: platform
+      category: availability
+    annotations:
+      summary: SQL Server 심층 지표 수집 중단 ({{ $labels.db_instance }})
+      description: awaragi 는 정상이나 sql_exporter 사이드카(9399) 미수집
+  - alert: RedisCoreMetricMissing
+    expr: |
+      # HA: dbha:exporter_live = replica 단위 90s liveness/freshness gate (canonical
+      #   prometheus/ha/ha-metric-spec.yaml). 계정/리전을 묶지 않으면 다른 계정의
+      #   동일 db_instance 가 한 시리즈로 합쳨진다.
+      (max by (account_id, region, db_instance) (dbha:exporter_live{job="redis"}) == 1)
+      unless on(account_id, region, db_instance)
+      (max by (account_id, region, db_instance) (dbha:redis_up:max == 1))
+    for: 10m
+    labels:
+      severity: warning
+      team: platform
+      category: availability
+    annotations:
+      summary: Redis 접속 실패/결측 ({{ $labels.db_instance }})
+      description: redis_up 이 1 이 아님 — 엔드포인트/TLS/AUTH 확인
+  - alert: OracleDatabaseDown
+    # oracledb_up 은 canonical(dbha:) 시리즈가 없는 raw leaf → query-time liveness/freshness gate(90s) 후
+    #   계정/리전 보존 dedup. replica 중 1 이라도 1 이면 발화하지 않는다(max). 값 0 = DB 접속 실패.
+    expr: |
+      max by (account_id, region, db_instance) (
+        oracledb_up
+        and on(account_id, region, namespace, job, instance, pod) (
+          (up{db_instance!=""} == 1)
+          and ((time() - timestamp(up{db_instance!=""})) <= 90)
+        )
+        and ((time() - timestamp(oracledb_up)) <= 90)
+      ) == 0
+    for: 10m
+    labels:
+      severity: warning
+      team: platform
+      category: availability
+    annotations:
+      summary: Oracle 접속 실패 ({{ $labels.db_instance }})
+      description: oracledb_up 이 0 — 엔드포인트·리스너·계정/Secret·권한 확인
+  - alert: AllReplicasDown
+    # 동일 db_instance 의 '모든' 복제본(up)이 0일 때만 발화 → 진짜 '전체 복제본 다운'(Exporter HA replicas>=2 대응).
+    #   복제본 1개만 죽으면 max 가 1 유지 → 미발화(ExporterScrapeFailing 이 개별 실패 담당). PROD 는 엔진별 job 실존.
+    expr: |
+      # HA: 부족했던 2가지 — (1) 계정/리전 구분 없이 db_instance 만으로 믶어
+      #   다른 계정의 살아있는 replica 가 장아 다운을 가렸다, (2) up==1 이지만
+      #   샘플 가 오래된(hung) replica 도 1 로 취급됐다. bool 곱으로 live 마커를
+      #   유지해야 「target 소실(= 시리즈 없음, ExporterTargetMissing)」 와
+      #   「살아있지만 전부 다운(=0)」 을 구분할 수 있다. 엔진별 job 집합은 유지.
+      max by (account_id, region, db_instance, db_engine) (
+        (up{job=~"mysql|postgresql|mssql|redis"} == bool 1)
+        * ((time() - timestamp(up{job=~"mysql|postgresql|mssql|redis"})) <= bool 90)
+      ) == 0
+    for: 30s
+    labels:
+      severity: critical
+      team: platform
+      category: availability
+    annotations:
+      summary: "모든 Exporter Replica 다운: {{ $labels.db_instance }}"
+      description: "{{ $labels.db_instance }} 의 모든 Exporter Pod 이 다운 — 메트릭 수집 완전 중단."
+  - alert: ExporterScrapeFailing
+    # R7-LIVE-08: last_over_time() 의 timestamp 는 평가시각이라 stale 계산에 무의미.
+    #   scrape 가 되는 한 up 은 0/1 샘플이 계속 생김 → scrape 실패는 up==0 으로 감지.
+    expr: |
+      # HA: 주석은 「개별 replica 실패」 라고 하면서 max by (job, db_instance) 로
+      #   replica 를 한개로 집산해 1개만 죽은 경우를 숨갑다(AllReplicasDown 과 중부).
+      #   replica 식별 라벨(instance/pod)을 보존해 진짜 replica 단위로 만들고,
+      #   계정/리전을 포함해 계정 교차 합집을 없엘다. 살피 대상 범위(모든 up)는 그대로.
+      max by (account_id, region, job, instance, pod, db_instance) (up) == 0
+    for: 5m
+    labels:
+      severity: warning
+      team: platform
+      category: availability
+    annotations:
+      summary: 수집 실패 ({{ $labels.db_instance }})
+      description: up==0 — exporter scrape 실패(엔드포인트/네트워크/인증) 확인
+  - alert: ExporterTargetMissing
+    # R7-LIVE-08: target 이 service discovery 에서 완전히 사라지면 up 시계열 자체가 없음.
+    #   absent_over_time 으로 15분간 해당 job 의 up 이 전혀 없을 때 발화(기대 job 별).
+    expr: absent_over_time(up{job="mysql"}[15m]) or absent_over_time(up{job="postgresql"}[15m]) or absent_over_time(up{job="mssql"}[15m]) or absent_over_time(up{job="redis"}[15m])
+    for: 10m
+    labels:
+      severity: warning
+      team: platform
+      category: availability
+    annotations:
+      summary: Exporter target 소실 (job 단위)
+      description: 15분간 해당 job 의 up 샘플이 전혀 없음 — target 등록/디스커버리/삭제 여부 확인

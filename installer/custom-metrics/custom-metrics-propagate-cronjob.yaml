@@ -1,0 +1,153 @@
+# =============================================================================
+# custom-metrics-propagate-cronjob.yaml  (A5 → CENTRAL-SYNC v2)
+# 설치: scripts/central-sync.sh install  (deploy.sh 가 자동 호출)
+# 엔진별 중앙 ConfigMap(SSOT) 변경을 감지해 같은 엔진 Exporter 전체에
+# 시차(batch rolling)로 자동 전파하는 CronJob.
+#
+# 배포:
+#   bash scripts/central-sync.sh install
+# 설치 스크립트가 __KUBECTL_VERSION__을 대상 클러스터 버전으로 치환한다.
+# Pod가 dl.k8s.io에 HTTPS로 연결할 수 있는 NAT/외부 연결이 필요하다.
+#
+# 100대 규모 운영: 중앙 ConfigMap 한 곳만 바꾸면(deploy-custom-metrics.sh update
+# 또는 kubectl apply) 이 CronJob이 나머지 전파를 자동 수행 → 수동 100회 실행 불필요.
+# =============================================================================
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: custom-metrics-propagator
+  namespace: db-monitoring
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: custom-metrics-propagator
+  namespace: db-monitoring
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["deployments/status"]
+    verbs: ["get"]
+  # CENTRAL-SYNC: rollout undo 는 ReplicaSet(리비전) 조회가 필요
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: custom-metrics-propagator
+  namespace: db-monitoring
+subjects:
+  - kind: ServiceAccount
+    name: custom-metrics-propagator
+    namespace: db-monitoring
+roleRef:
+  kind: Role
+  name: custom-metrics-propagator
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: custom-metrics-propagate
+  namespace: db-monitoring
+  labels:
+    app: custom-metrics-propagate
+    component: tiered-monitoring
+spec:
+  # 10분마다 중앙 ConfigMap 변경 감지 → 전파 (필요 시 조정)
+  schedule: "*/10 * * * *"
+  concurrencyPolicy: Forbid      # 이전 실행이 안 끝났으면 새 실행 스킵
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  startingDeadlineSeconds: 120
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 1800   # 최대 30분 (대규모 배치 전파 여유)
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            app: custom-metrics-propagate
+        spec:
+          serviceAccountName: custom-metrics-propagator
+          restartPolicy: Never
+          containers:
+            - name: propagator
+              image: public.ecr.aws/amazonlinux/amazonlinux:2023
+              # Match the cluster minor version; verify the upstream binary before execution.
+              command: ["/bin/bash", "-ec"]
+              args:
+                - |
+                  case "$(uname -m)" in
+                    x86_64) arch=amd64 ;;
+                    aarch64) arch=arm64 ;;
+                    *) echo "Unsupported architecture" >&2; exit 1 ;;
+                  esac
+                  mkdir -p /tmp/bin
+                  cd /tmp/bin
+                  base="https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${arch}"
+                  curl --proto '=https' --tlsv1.2 -fsSL --retry 3 "$base/kubectl" -o kubectl
+                  curl --proto '=https' --tlsv1.2 -fsSL --retry 3 "$base/kubectl.sha256" -o kubectl.sha256
+                  printf '%s  kubectl\n' "$(cat kubectl.sha256)" | sha256sum --check
+                  chmod 755 kubectl
+                  export PATH="/tmp/bin:$PATH"
+                  # Use the projected service-account token (including rotation).
+                  export KUBECONFIG=/tmp/service-account.kubeconfig
+                  test -r /var/run/secrets/kubernetes.io/serviceaccount/token
+                  cat > "$KUBECONFIG" <<EOF
+                  apiVersion: v1
+                  kind: Config
+                  clusters:
+                  - name: in-cluster
+                    cluster:
+                      server: https://${KUBERNETES_SERVICE_HOST}:${KUBERNETES_SERVICE_PORT_HTTPS:-443}
+                      certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+                  users:
+                  - name: propagator
+                    user:
+                      tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+                  contexts:
+                  - name: in-cluster
+                    context:
+                      cluster: in-cluster
+                      user: propagator
+                  current-context: in-cluster
+                  EOF
+                  exec /bin/bash /scripts/custom-metrics-propagate.sh
+              env:
+                # scripts/central-sync.sh install replaces this with the cluster version.
+                - name: KUBECTL_VERSION
+                  value: "__KUBECTL_VERSION__"
+                - name: NAMESPACE
+                  value: "db-monitoring"
+                - name: ENGINES
+                  value: "mysql postgresql sqlserver oracle redis"
+                - name: ROLLOUT_TIMEOUT
+                  value: "300"
+                - name: BATCH_PERCENT
+                  value: "20"          # 한 번에 20%씩 (100대면 20대씩)
+                - name: BATCH_INTERVAL
+                  value: "60"          # 배치 간 60초 대기
+                # - name: DRY_RUN
+                #   value: "true"      # 테스트 시 활성화
+              volumeMounts:
+                - name: propagate-script
+                  mountPath: /scripts
+              resources:
+                requests: { cpu: "50m", memory: "64Mi" }
+                limits:   { cpu: "200m", memory: "128Mi" }
+          volumes:
+            - name: propagate-script
+              configMap:
+                name: custom-metrics-propagate-script
+                defaultMode: 0755

@@ -1,0 +1,35 @@
+# Installer-specific checks, not a general account compliance audit.
+rule private_host {
+    Resources.HostSecurityGroup.Properties.SecurityGroupIngress.* {
+        FromPort == 8800
+        ToPort == 8800
+        SourceSecurityGroupId exists
+        CidrIp !exists
+    }
+    Resources.ConsoleHost.Properties.MetadataOptions.HttpTokens == 'required'
+    Resources.ConsoleHost.Properties.NetworkInterfaces[*].AssociatePublicIpAddress == false
+    Resources.ConsoleHost.Properties.BlockDeviceMappings[*].Ebs.Encrypted == true
+    Resources.PrivateSubnet1.Properties.MapPublicIpOnLaunch == false
+    Resources.PrivateSubnet2.Properties.MapPublicIpOnLaunch == false
+}
+rule restricted_cloudfront_without_login_service {
+    Resources.*.Type != 'AWS::Cognito::UserPool'
+    Resources.*.Type != 'AWS::Cognito::UserPoolClient'
+    Resources.Distribution.Properties.DistributionConfig.IPV6Enabled == false
+    Resources.Distribution.Properties.DistributionConfig.DefaultCacheBehavior.ViewerProtocolPolicy == 'redirect-to-https'
+    Resources.Distribution.Properties.DistributionConfig.DefaultCacheBehavior.FunctionAssociations.*.EventType == 'viewer-request'
+    Resources.ViewerGate.Properties.AutoPublish == true
+    Resources.NoCache.Properties.CachePolicyConfig.MinTTL == 0
+    Resources.NoCache.Properties.CachePolicyConfig.DefaultTTL == 0
+    Resources.NoCache.Properties.CachePolicyConfig.MaxTTL == 0
+    Resources.Distribution.Properties.DistributionConfig.Origins.*.CustomOriginConfig.OriginProtocolPolicy == 'https-only'
+    Resources.ApiIntegration.Properties.ConnectionType == 'VPC_LINK'
+    Resources.DiscoveryInstance.Properties.InstanceAttributes.AWS_INSTANCE_PORT == '8800'
+    Resources.*.Type != 'AWS::EC2::VPCBlockPublicAccessExclusion'
+}
+rule shared_network_survives_installer_deletion {
+    Resources.*[ Condition == 'CreateNetwork' ] {
+        DeletionPolicy == 'RetainExceptOnCreate'
+        UpdateReplacePolicy == 'Retain'
+    }
+}

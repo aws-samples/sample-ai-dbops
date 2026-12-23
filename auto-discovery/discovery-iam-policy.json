@@ -1,0 +1,74 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RDSDiscovery",
+      "Effect": "Allow",
+      "Action": [
+        "rds:DescribeDBClusters",
+        "rds:DescribeDBInstances",
+        "rds:ListTagsForResource",
+        "rds:DescribeDBClusterEndpoints"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringLike": {
+          "aws:RequestedRegion": "*"
+        }
+      }
+    },
+    {
+      "Sid": "ElastiCacheDiscovery",
+      "Effect": "Allow",
+      "Action": [
+        "elasticache:DescribeCacheClusters",
+        "elasticache:DescribeReplicationGroups",
+        "elasticache:ListTagsForResource",
+        "elasticache:DescribeCacheSubnetGroups"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringLike": {
+          "aws:RequestedRegion": "*"
+        }
+      }
+    },
+    {
+      "Sid": "PrometheusRemoteWrite",
+      "Effect": "Allow",
+      "Action": [
+        "aps:RemoteWrite",
+        "aps:GetSeries",
+        "aps:GetLabels",
+        "aps:GetMetricMetadata"
+      ],
+      "Resource": "arn:aws:aps:*:${ACCOUNT_ID}:workspace/*"
+    },
+    {
+      "Sid": "SecretsManagerAccess",
+      "Effect": "Allow",
+      "Action": [
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:DescribeSecret"
+      ],
+      "Resource": [
+        "arn:aws:secretsmanager:*:${ACCOUNT_ID}:secret:/db-monitoring/*",
+        "arn:aws:secretsmanager:*:${ACCOUNT_ID}:secret:db-monitoring-*"
+      ]
+    },
+    {
+      "Sid": "KmsDecryptForCustomerManagedSecrets",
+      "__comment": "§3-6 고객관리 KMS 키로 암호화된 Secret 복호화. ViaService 조건으로 secretsmanager 경유만 허용(최소권한). AWS 관리 키는 불필요.",
+      "Effect": "Allow",
+      "Action": [
+        "kms:Decrypt"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:ViaService": "secretsmanager.*.amazonaws.com"
+        }
+      }
+    }
+  ]
+}

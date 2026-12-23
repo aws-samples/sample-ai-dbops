@@ -1,0 +1,92 @@
+# ─────────────────────────────────────────────────────────────────────
+# Prometheus / Amazon Managed Prometheus (AMP) Configuration
+# ─────────────────────────────────────────────────────────────────────
+#
+# AMP 워크스페이스 연결 설정, 시계열 압축 설정, 알림 규칙 등.
+# SigV4 인증으로 AMP에 접근합니다.
+# ─────────────────────────────────────────────────────────────────────
+
+# ─── AMP 워크스페이스 ──────────────────────────────────────────────
+
+amp:
+  workspace_id: ws-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+  endpoint: https://aps-workspaces.ap-northeast-2.amazonaws.com/workspaces/ws-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+  region: ap-northeast-2
+  # SigV4 서비스 이름
+  service_name: aps
+  # 쿼리 타임아웃
+  query_timeout_seconds: 30
+  # 최대 결과 시리즈 수
+  max_series: 100
+
+# ─── 시계열 압축 설정 ──────────────────────────────────────────────
+
+compression:
+  # LLM 컨텍스트에 전달할 최대 데이터포인트 수
+  max_datapoints_for_llm: 50
+  # 압축 알고리즘
+  algorithm: lttb  # Largest Triangle Three Buckets
+  # 급변점(spike) 보존 개수 (max_datapoints의 10%)
+  spike_preservation_ratio: 0.1
+  # 요약 통계 포함 여부
+  include_summary_stats: true
+  summary_stats:
+    - min
+    - max
+    - avg
+    - p50
+    - p95
+    - p99
+
+# ─── 메트릭 수집 주기 ──────────────────────────────────────────────
+
+scrape:
+  # 기본 스크레이프 간격 (exporter 설정과 일치해야 함)
+  default_interval: 60s
+  # 엔진별 커스텀 간격
+  engine_intervals:
+    aurora-postgresql: 60s
+    aurora-mysql: 60s
+    sqlserver: 60s
+    redis: 30s
+
+# ─── 레이블 설정 ──────────────────────────────────────────────────
+
+labels:
+  # 인스턴스 식별 레이블 키
+  instance_label: instance
+  # 엔진 식별 레이블 키
+  engine_label: engine
+  # 환경 레이블 (prod/staging/dev)
+  environment_label: environment
+  # 추가 필터 레이블
+  extra_labels:
+    team: dba
+    managed_by: aiops
+
+# ─── Exporter 설정 참고 ─────────────────────────────────────────────
+
+exporters:
+  postgresql:
+    name: postgres_exporter
+    port: 9187
+    metrics_path: /metrics
+  mysql:
+    name: mysqld_exporter
+    port: 9104
+    metrics_path: /metrics
+  sqlserver:
+    name: mssql_exporter
+    port: 4000
+    metrics_path: /metrics
+  redis:
+    name: redis_exporter
+    port: 9121
+    metrics_path: /metrics
+
+# ─── 알림 규칙 (Recording Rules) ──────────────────────────────────
+
+recording_rules:
+  # AMP Recording Rule 그룹 (선택적)
+  enabled: false
+  rule_group_namespace: aiops-rules

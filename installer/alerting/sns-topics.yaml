@@ -1,0 +1,260 @@
+# =============================================================================
+# CloudFormation Template - SNS Topics for Production Alerting
+# 프로덕션 알림을 위한 SNS 토픽 CloudFormation 템플릿
+# =============================================================================
+# 배포: aws cloudformation deploy --template-file sns-topics.yaml \
+#        --stack-name monitoring-sns-topics \
+#        --parameter-overrides \
+#          InfoEmail=team@example.com \
+#          WarningEmail=oncall@example.com \
+#          CriticalEmail=critical@example.com \
+#          SlackWebhookUrl=https://hooks.slack.com/services/xxx
+# =============================================================================
+
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  SNS Topics for Production Database Monitoring Alerts.
+  3개 심각도 레벨의 알림 토픽: Info, Warning, Critical
+
+# =============================================================================
+# Parameters / 파라미터
+# =============================================================================
+Parameters:
+  Environment:
+    Type: String
+    Default: production
+    AllowedValues:
+      - production
+      - staging
+    Description: "배포 환경 (production/staging)"
+
+  # Info 토픽 구독 이메일
+  InfoEmail:
+    Type: String
+    Default: ""
+    Description: "Info 알림 수신 이메일 (선택사항)"
+
+  # Warning 토픽 구독 이메일
+  WarningEmail:
+    Type: String
+    Default: ""
+    Description: "Warning 알림 수신 이메일 (필수)"
+
+  # Critical 토픽 구독 이메일
+  CriticalEmail:
+    Type: String
+    Default: ""
+    Description: "Critical 알림 수신 이메일 (필수)"
+
+  # Slack Webhook URL (경고 및 심각 알림용)
+  SlackWebhookUrl:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: "Slack Incoming Webhook URL (Warning/Critical 알림용)"
+
+  # PagerDuty Integration URL (Critical 전용)
+  PagerDutyEndpoint:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: "PagerDuty HTTPS endpoint (Critical 알림 전용, 선택사항)"
+
+# =============================================================================
+# Conditions / 조건부 리소스 생성
+# =============================================================================
+Conditions:
+  HasInfoEmail: !Not [!Equals [!Ref InfoEmail, ""]]
+  HasWarningEmail: !Not [!Equals [!Ref WarningEmail, ""]]
+  HasCriticalEmail: !Not [!Equals [!Ref CriticalEmail, ""]]
+  HasSlackWebhook: !Not [!Equals [!Ref SlackWebhookUrl, ""]]
+  HasPagerDuty: !Not [!Equals [!Ref PagerDutyEndpoint, ""]]
+
+# =============================================================================
+# Resources / 리소스
+# =============================================================================
+Resources:
+  # ---------------------------------------------------------------------------
+  # Alert Encryption Key - 세 토픽의 메시지 저장 시 암호화 (고객 관리형 키)
+  # AWS 관리형 키(alias/aws/sns)는 키 정책을 바꿀 수 없어 AMP(aps.amazonaws.com) 같은
+  # 서비스 발행자가 쓸 수 없다. 그래서 발행자에게 키 사용을 허용하는 고객 관리형 키를 둔다.
+  # ---------------------------------------------------------------------------
+  AlertTopicKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: !Sub "monitoring-${Environment} alert SNS topics encryption key"
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          # 계정의 IAM 정책으로 키 관리·사용을 허용한다 (키가 잠기지 않도록). 같은 계정의 사용자·역할이
+          # 직접 발행하려면 IAM 정책에 이 키의 kms:GenerateDataKey*, kms:Decrypt 가 있어야 한다
+          - Sid: AllowAccountAdministration
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+            Action: kms:*
+            Resource: '*'
+          # 토픽 정책이 발행을 허용한 AMP(Alertmanager), 그리고 CloudWatch 경보 동작
+          - Sid: AllowServicePublishers
+            Effect: Allow
+            Principal:
+              Service:
+                - aps.amazonaws.com
+                - cloudwatch.amazonaws.com
+            Action:
+              - kms:GenerateDataKey*
+              - kms:Decrypt
+            Resource: '*'
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  # ---------------------------------------------------------------------------
+  # Info Topic - 정보성 알림 (참고용, 즉각 대응 불필요)
+  # 예: Exporter 재시작, 메트릭 수집 지연 등
+  # ---------------------------------------------------------------------------
+  InfoTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "monitoring-${Environment}-info"
+      KmsMasterKeyId: !Ref AlertTopicKey
+      DisplayName: !Sub "[${Environment}] DB Monitoring - Info"
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Severity
+          Value: info
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  InfoEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasInfoEmail
+    Properties:
+      TopicArn: !Ref InfoTopic
+      Protocol: email
+      Endpoint: !Ref InfoEmail
+
+  # ---------------------------------------------------------------------------
+  # Warning Topic - 경고 알림 (업무시간 내 확인 필요)
+  # 예: 연결 사용률 80% 초과, 캐시 적중률 저하, 슬로우 쿼리 급증
+  # ---------------------------------------------------------------------------
+  WarningTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "monitoring-${Environment}-warning"
+      KmsMasterKeyId: !Ref AlertTopicKey
+      DisplayName: !Sub "[${Environment}] DB Monitoring - Warning"
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Severity
+          Value: warning
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  WarningEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasWarningEmail
+    Properties:
+      TopicArn: !Ref WarningTopic
+      Protocol: email
+      Endpoint: !Ref WarningEmail
+
+  WarningSlackSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasSlackWebhook
+    Properties:
+      TopicArn: !Ref WarningTopic
+      Protocol: https
+      Endpoint: !Ref SlackWebhookUrl
+
+  # ---------------------------------------------------------------------------
+  # Critical Topic - 심각 알림 (즉시 대응 필요, 서비스 영향 가능)
+  # 예: 복제 지연 5초 초과, Exporter 다운, 메모리 고갈 임박
+  # ---------------------------------------------------------------------------
+  CriticalTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "monitoring-${Environment}-critical"
+      KmsMasterKeyId: !Ref AlertTopicKey
+      DisplayName: !Sub "[${Environment}] DB Monitoring - CRITICAL"
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Severity
+          Value: critical
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  CriticalEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasCriticalEmail
+    Properties:
+      TopicArn: !Ref CriticalTopic
+      Protocol: email
+      Endpoint: !Ref CriticalEmail
+
+  CriticalSlackSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasSlackWebhook
+    Properties:
+      TopicArn: !Ref CriticalTopic
+      Protocol: https
+      Endpoint: !Ref SlackWebhookUrl
+
+  CriticalPagerDutySubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasPagerDuty
+    Properties:
+      TopicArn: !Ref CriticalTopic
+      Protocol: https
+      Endpoint: !Ref PagerDutyEndpoint
+
+  # ---------------------------------------------------------------------------
+  # Topic Policy - AMP에서 SNS 발행 허용
+  # ---------------------------------------------------------------------------
+  TopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref InfoTopic
+        - !Ref WarningTopic
+        - !Ref CriticalTopic
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowAMPPublish
+            Effect: Allow
+            Principal:
+              Service: aps.amazonaws.com
+            Action: sns:Publish
+            Resource:
+              - !Ref InfoTopic
+              - !Ref WarningTopic
+              - !Ref CriticalTopic
+
+# =============================================================================
+# Outputs / 출력값
+# =============================================================================
+Outputs:
+  InfoTopicArn:
+    Description: "Info 알림 SNS Topic ARN"
+    Value: !Ref InfoTopic
+    Export:
+      Name: !Sub "${AWS::StackName}-InfoTopicArn"
+
+  WarningTopicArn:
+    Description: "Warning 알림 SNS Topic ARN"
+    Value: !Ref WarningTopic
+    Export:
+      Name: !Sub "${AWS::StackName}-WarningTopicArn"
+
+  CriticalTopicArn:
+    Description: "Critical 알림 SNS Topic ARN"
+    Value: !Ref CriticalTopic
+    Export:
+      Name: !Sub "${AWS::StackName}-CriticalTopicArn"

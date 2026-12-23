@@ -1,0 +1,121 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Action Policy 정의
+#
+# LLM 추천과 실행 권한을 분리합니다.
+# Agent가 어떤 액션을 추천하더라도, 이 정책에 의해 실행 여부가 결정됩니다.
+# ─────────────────────────────────────────────────────────────────────────────
+
+risk_levels:
+  LOW:
+    - ANALYZE
+    - VACUUM_ANALYZE
+    - EXPLAIN
+    - GET_PG_STAT_STATEMENTS
+    - GET_PG_STAT_ACTIVITY
+    - GET_LOCKS
+    - GET_TABLE_BLOAT
+    - GET_INDEX_BLOAT
+    - GET_UNUSED_INDEXES
+    - GET_RELATION_STATISTICS
+    - GET_AUTOVACUUM_STATUS
+    - GET_REPLICATION_STATUS
+    - GET_TRANSACTION_ID_AGE
+    - GET_WAL_STATUS
+    # [FullScan3x B6-H1/B7b-S04] 엔진별(MySQL/SQLServer/Oracle) 액션명 — 도구가 넘기는 액션이
+    #   risk_levels 에 없으면 classify_risk 가 UNKNOWN→BLOCKED 해 조치 실습 전체가 차단됐다(PG 전용 스키마).
+    - ANALYZE_TABLE          # MySQL ANALYZE TABLE (통계 갱신)
+    - UPDATE_STATISTICS      # SQL Server 통계 갱신
+
+  MEDIUM:
+    - CREATE_INDEX_CONCURRENTLY
+    - REINDEX_CONCURRENTLY
+    - VACUUM
+    - ALTER_ADD_INDEX_INPLACE   # MySQL 온라인 인덱스 추가(INPLACE, LOCK=NONE)
+    - CREATE_INDEX_ONLINE       # SQL Server/Oracle 온라인 인덱스 생성
+
+  HIGH:
+    - CREATE_INDEX        # R3: 비동시 생성은 테이블 쓰기 잠금 → 승인
+    - VACUUM_FULL
+    - REINDEX
+    - KILL_SESSION
+    - EXPLAIN_ANALYZE
+    - OPTIMIZE_TABLE      # MySQL OPTIMIZE TABLE (테이블 재구성, 잠금 유발)
+    - REBUILD_INDEX       # SQL Server/Oracle 인덱스 리빌드(오프라인)
+
+  CRITICAL:
+    - ALTER_TABLE
+    - DROP_INDEX
+    - DROP_TABLE
+    - TRUNCATE
+
+# 실행 정책
+execution_policy:
+  auto_execute:
+    - LOW
+    - MEDIUM
+  requires_approval:
+    - HIGH
+  blocked:
+    - CRITICAL
+
+# 조건부 자동 실행 규칙
+conditional_auto_execute:
+  CREATE_INDEX_CONCURRENTLY:
+    max_table_size_gb: 100  # 100GB 이상 테이블은 승인 필요
+    required_checks:
+      - column_exists
+      - no_duplicate_index
+  REINDEX_CONCURRENTLY:
+    max_index_size_gb: 50
+  VACUUM:
+    max_dead_tuple_ratio: 0.5  # 50% 이상이면 경고
+
+# 시간 제한
+time_restrictions:
+  HIGH:
+    # [FullScan3x B6-H5] 야간 유지보수 창만 자동 허용. UTC 17:00-20:59 = KST 02:00-05:59.
+    #   (이전 [2,3,4,5] 는 UTC 02-05 = KST 11:00-14:59 로 점심 피크였음 — 교정)
+    allowed_hours: [17, 18, 19, 20]
+    weekend_only: false
+  CRITICAL:
+    never_auto: true
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Grade Policy (A4) — 서버 중요도별 자동/수동 차등
+# ─────────────────────────────────────────────────────────────────────────────
+# 서버 중요도(등급)에 따라 동일 risk_level 이라도 자동 실행 여부를 다르게 적용.
+# 등급 소스: custom-metrics/monitoring-config.yaml 과 동일(태그 monitoring:grade 또는
+# 이름 패턴). Harness 호출 시 context.grade 로 전달.
+#   gold   : auto_execute 대상(LOW/MEDIUM)도 승인 필요로 격상 (조회성 LOW 예외 유지)
+#   silver : 기본 execution_policy 그대로
+#   bronze : requires_approval(HIGH) 중 저위험 유지보수 액션을 자동 허용으로 완화
+grade_policy:
+  enabled: true
+  default_grade: silver
+  grades:
+    gold:
+      upgrade_auto_to_approval: true      # LOW/MEDIUM auto → approval
+      # 조회성(GET_*/EXPLAIN)은 격상 예외로 계속 auto 허용
+      auto_keep_prefixes: ["GET_", "EXPLAIN"]
+      recommended_operation_mode: report_only
+    silver:
+      upgrade_auto_to_approval: false
+      recommended_operation_mode: auto_execute
+    bronze:
+      upgrade_auto_to_approval: false
+      # [FullScan3x B6-H5] approval 액션 중 아래 '온라인/저위험 유지보수' 액션만 auto 로 완화.
+      #   VACUUM_FULL / 비동시 REINDEX 처럼 ACCESS EXCLUSIVE 락을 유발하는 액션은 완화 금지(PROD 와 동일).
+      downgrade_to_auto:
+        - OPTIMIZE_TABLE
+        - REINDEX_CONCURRENTLY
+        - ALTER_ADD_INDEX_COPY
+        - ALTER_INDEX_REBUILD_ONLINE
+        - COALESCE_INDEX
+      recommended_operation_mode: auto_execute
+
+# 감사 설정
+audit:
+  log_all_decisions: true
+  log_destination: "cloudwatch_logs"
+  log_group: "/aiops/policy-decisions"
+  retention_days: 90

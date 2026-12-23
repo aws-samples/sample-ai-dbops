@@ -1,0 +1,37 @@
+# =============================================================================
+# [EXPORTER-HA 경고] 이 파일은 참조용(reference-only)이며 어떤 배포 스크립트도
+# kubectl apply 하지 않는다. 실제 배포 매니페스트는 deploy.sh 내부 히어독이
+# 생성한다. 아래 내용의 prometheus.io/* 어노테이션과 단일 replica 구성은
+# 현재 운영 계약(endpoints 기반 전용 job + replicas 2 + required anti-affinity)과
+# 일치하지 않는다. 수정할 경우 deploy.sh 를 수정해야 한다.
+# =============================================================================
+# =============================================================================
+# MySQL Exporter Service
+# MySQL 익스포터 서비스 매니페스트
+# -----------------------------------------------------------------------------
+# Prometheus가 스크래핑할 수 있도록 익스포터 Pod를 노출하는 서비스
+# 포트 9104에서 메트릭 엔드포인트 제공
+# =============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: ${EXPORTER_NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    app: ${EXPORTER_NAME}
+    component: database-exporter
+    exporter-type: mysql
+  annotations:
+    # Prometheus 서비스 디스커버리용 어노테이션
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "9104"
+    prometheus.io/path: "/metrics"
+spec:
+  type: ClusterIP
+  selector:
+    app: ${EXPORTER_NAME}
+  ports:
+    - name: metrics
+      port: 9104
+      targetPort: metrics
+      protocol: TCP

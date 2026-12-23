@@ -1,0 +1,23 @@
+# AI DBOps — Tier 1 트리거 서비스(trigger.service) 컨테이너 전용 의존성
+# ============================================================================
+# 이 서비스는 DB 에 접속하지 않는다(report_only, 진단은 AgentCore 가 수행).
+#   → DB 드라이버(psycopg2/pymysql/pyodbc/redis)와 SQL 파서(pglast)는 설치하지 않는다.
+#   → ai-agent/requirements.txt(Lambda/도구용) 와 의도적으로 다르다. 줄이지 말고 늘리지도 말 것.
+# 설치되는 항목은 모두 실제 import 대상이다:
+#   boto3/botocore : bedrock-agentcore invoke_agent_runtime, sns:Publish,
+#                    aiops_common 의 rds/elasticache/dynamodb/sts describe, bedrock Converse(교차판별)
+#   pyyaml         : /config 의 3개 설정 파일 파싱(trigger/config.py)
+#   tzdata         : trigger/rules.py 가 zoneinfo.ZoneInfo 로 IANA 타임존(Asia/Seoul 등)을 요구한다.
+#                    slim 베이스 이미지에 OS tzdata 가 없을 수 있어 Python 패키지로 고정한다
+#                    (없으면 제외시간·딥다이브 검증이 ZoneInfoNotFoundError 로 전부 실패)
+#   requests       : AMP(Prometheus) HTTP 질의(trigger/amp.py)
+#                    SigV4 서명은 botocore.auth.SigV4Auth 를 직접 쓰므로 별도 서명 패키지가 없다
+# ============================================================================
+
+# invoke_agent_runtime(bedrock-agentcore) 와 GetAgentRuntime(bedrock-agentcore-control,
+# 원격 OPERATION_MODE 재확인)이 모두 서비스 모델에 있어야 한다 → 1.42+ 로 고정.
+boto3>=1.42.0
+botocore>=1.42.0
+pyyaml>=6.0.1                 # /config YAML 설정
+tzdata>=2024.1                # zoneinfo IANA DB (제외시간/딥다이브 스케줄 타임존)
+requests>=2.31.0              # AMP query HTTP (서명은 botocore SigV4Auth)

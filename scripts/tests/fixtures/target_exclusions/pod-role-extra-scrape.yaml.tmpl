@@ -1,0 +1,267 @@
+# AUDIT I03: prometheus-community/prometheus 차트는 최상위 extraScrapeConfigs 를 읽는다 (server.* 아님)
+extraScrapeConfigs: |
+  # EXPORTER-HA-1: MySQL 기본 Exporter — Pod 별(per-Pod) 수집.
+  #   차트 Service(ClusterIP) 를 타겟으로 쓰면 VIP 가 매 스크레이프를 임의의 replica 로
+  #   분산해 하나의 시계열이 두 Pod 를 번갈아 담는다(counter 역행/gauge 플랩) → HA 불성립.
+  #   role: pod + container 포트 번호로 Pod 당 정확히 1개 타겟을 고른다.
+  #   keep 라벨 교차(app.kubernetes.io/instance | app): 커뮤니티 차트/인라인 매니페스트의
+  #   라벨 규약 차이를 모두 수용한다. pod_ready=true 로 기동/종료 중 Pod 를 제외해
+  #   남은 Pod 의 시계열만 신선하게 유지한다(= 하나 죽어도 차트/AI 입력 유지).
+  - job_name: 'mysql'
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names:
+            - observability
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_instance, __meta_kubernetes_pod_label_app]
+        action: keep
+        regex: 'mysql-exporter;.*|.*;mysql-exporter'
+      - source_labels: [__meta_kubernetes_pod_container_port_number]
+        action: keep
+        regex: '9104'
+      - source_labels: [__meta_kubernetes_pod_ready]
+        action: keep
+        regex: 'true'
+      - target_label: db_instance
+        replacement: '${WS_MYSQL_DB_INSTANCE}'
+      - target_label: instance
+        replacement: '${WS_MYSQL_DB_INSTANCE}'
+      # ④ 자동발견 Pod 는 실제 db_instance Pod label 을 가진다 — 있으면 위 정적 기본값을 덮어써
+      #   서로 다른 DB 가 같은 db_instance 로 집계되는 것을 방지. 초기 배포 Pod 는 label 없어 regex (.+) 미매칭=no-op.
+      - source_labels: [__meta_kubernetes_pod_label_db_instance]
+        regex: (.+)
+        target_label: db_instance
+      - source_labels: [__meta_kubernetes_pod_label_db_instance]
+        regex: (.+)
+        target_label: instance
+      - target_label: db_engine
+        replacement: 'aurora_mysql'
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - target_label: account_id
+        replacement: '${ACCOUNT_ID}'
+      - target_label: region
+        replacement: '${AWS_REGION}'
+  # EXPORTER-HA-1: PostgreSQL 기본 Exporter — Pod 별(per-Pod) 수집.
+  #   차트 Service(ClusterIP) 를 타겟으로 쓰면 VIP 가 매 스크레이프를 임의의 replica 로
+  #   분산해 하나의 시계열이 두 Pod 를 번갈아 담는다(counter 역행/gauge 플랩) → HA 불성립.
+  #   role: pod + container 포트 번호로 Pod 당 정확히 1개 타겟을 고른다.
+  #   keep 라벨 교차(app.kubernetes.io/instance | app): 커뮤니티 차트/인라인 매니페스트의
+  #   라벨 규약 차이를 모두 수용한다. pod_ready=true 로 기동/종료 중 Pod 를 제외해
+  #   남은 Pod 의 시계열만 신선하게 유지한다(= 하나 죽어도 차트/AI 입력 유지).
+  - job_name: 'postgresql'
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names:
+            - observability
+    relabel_configs:
+      # prometheus-postgres-exporter 차트(6.x)는 app.kubernetes.io/instance 대신 release=<릴리스명> 라벨을 붙인다
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_instance, __meta_kubernetes_pod_label_app, __meta_kubernetes_pod_label_release]
+        action: keep
+        regex: 'postgres(ql)?-exporter;.*;.*|.*;postgres(ql)?-exporter;.*|.*;.*;postgres(ql)?-exporter'  # ④ 자동발견은 app=postgresql-exporter
+      - source_labels: [__meta_kubernetes_pod_container_port_number]
+        action: keep
+        regex: '9187'
+      - source_labels: [__meta_kubernetes_pod_ready]
+        action: keep
+        regex: 'true'
+      - target_label: db_instance
+        replacement: '${WS_PG_DB_INSTANCE}'
+      - target_label: instance
+        replacement: '${WS_PG_DB_INSTANCE}'
+      # ④ 자동발견 Pod 는 실제 db_instance Pod label 을 가진다 — 있으면 위 정적 기본값을 덮어써
+      #   서로 다른 DB 가 같은 db_instance 로 집계되는 것을 방지. 초기 배포 Pod 는 label 없어 regex (.+) 미매칭=no-op.
+      - source_labels: [__meta_kubernetes_pod_label_db_instance]
+        regex: (.+)
+        target_label: db_instance
+      - source_labels: [__meta_kubernetes_pod_label_db_instance]
+        regex: (.+)
+        target_label: instance
+      - target_label: db_engine
+        replacement: 'aurora_postgresql'
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - target_label: account_id
+        replacement: '${ACCOUNT_ID}'
+      - target_label: region
+        replacement: '${AWS_REGION}'
+  # EXPORTER-HA-1: SQL Server 기본 Exporter — Pod 별(per-Pod) 수집.
+  #   차트 Service(ClusterIP) 를 타겟으로 쓰면 VIP 가 매 스크레이프를 임의의 replica 로
+  #   분산해 하나의 시계열이 두 Pod 를 번갈아 담는다(counter 역행/gauge 플랩) → HA 불성립.
+  #   role: pod + container 포트 번호로 Pod 당 정확히 1개 타겟을 고른다.
+  #   keep 라벨 교차(app.kubernetes.io/instance | app): 커뮤니티 차트/인라인 매니페스트의
+  #   라벨 규약 차이를 모두 수용한다. pod_ready=true 로 기동/종료 중 Pod 를 제외해
+  #   남은 Pod 의 시계열만 신선하게 유지한다(= 하나 죽어도 차트/AI 입력 유지).
+  - job_name: 'mssql'
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names:
+            - observability
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_instance, __meta_kubernetes_pod_label_app]
+        action: keep
+        regex: 'mssql-exporter;.*|.*;mssql-exporter'
+      - source_labels: [__meta_kubernetes_pod_container_port_number]
+        action: keep
+        regex: '4000'
+      - source_labels: [__meta_kubernetes_pod_ready]
+        action: keep
+        regex: 'true'
+      - target_label: db_instance
+        replacement: '${WS_MSSQL_DB_INSTANCE}'
+      - target_label: instance
+        replacement: '${WS_MSSQL_DB_INSTANCE}'
+      # ④ 자동발견 Pod 는 실제 db_instance Pod label 을 가진다 — 있으면 위 정적 기본값을 덮어써
+      #   서로 다른 DB 가 같은 db_instance 로 집계되는 것을 방지. 초기 배포 Pod 는 label 없어 regex (.+) 미매칭=no-op.
+      - source_labels: [__meta_kubernetes_pod_label_db_instance]
+        regex: (.+)
+        target_label: db_instance
+      - source_labels: [__meta_kubernetes_pod_label_db_instance]
+        regex: (.+)
+        target_label: instance
+      - target_label: db_engine
+        replacement: 'rds_sqlserver'
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - target_label: account_id
+        replacement: '${ACCOUNT_ID}'
+      - target_label: region
+        replacement: '${AWS_REGION}'
+  # EXPORTER-HA-1: Redis/Valkey 기본 Exporter — Pod 별(per-Pod) 수집.
+  #   차트 Service(ClusterIP) 를 타겟으로 쓰면 VIP 가 매 스크레이프를 임의의 replica 로
+  #   분산해 하나의 시계열이 두 Pod 를 번갈아 담는다(counter 역행/gauge 플랩) → HA 불성립.
+  #   role: pod + container 포트 번호로 Pod 당 정확히 1개 타겟을 고른다.
+  #   keep 라벨 교차(app.kubernetes.io/instance | app): 커뮤니티 차트/인라인 매니페스트의
+  #   라벨 규약 차이를 모두 수용한다. pod_ready=true 로 기동/종료 중 Pod 를 제외해
+  #   남은 Pod 의 시계열만 신선하게 유지한다(= 하나 죽어도 차트/AI 입력 유지).
+  - job_name: 'redis'
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names:
+            - observability
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_instance, __meta_kubernetes_pod_label_app]
+        action: keep
+        regex: 'redis-exporter;.*|.*;redis-exporter'
+      - source_labels: [__meta_kubernetes_pod_container_port_number]
+        action: keep
+        regex: '9121'
+      - source_labels: [__meta_kubernetes_pod_ready]
+        action: keep
+        regex: 'true'
+      # [WS CME/CMD §3.6] db_instance/instance 를 Pod label(노드키=CacheClusterId)에서 승격 — WS_REDIS_DB_INSTANCE 하드코딩 제거.
+      #   CMD 2노드(primary+replica, NumCacheClusters:2)·CME 다노드가 Prometheus 상 같은 시계열로 뭉개지던 버그 해소.
+      #   Pod label 이 없으면(구버전 배포) regex (.+) 미매칭 → 미설정(no-op), 기존 수집은 유지.
+      - source_labels: [__meta_kubernetes_pod_label_db_instance]
+        regex: (.+)
+        target_label: db_instance
+      - source_labels: [__meta_kubernetes_pod_label_db_instance]
+        regex: (.+)
+        target_label: instance
+      # 샤드(NodeGroupId)/RG(cache_cluster) 라벨도 Pod label 에서 승격(없으면 no-op).
+      - source_labels: [__meta_kubernetes_pod_label_cache_cluster]
+        regex: (.+)
+        target_label: cache_cluster
+      - source_labels: [__meta_kubernetes_pod_label_cache_shard]
+        regex: (.+)
+        target_label: cache_shard
+      - target_label: db_engine
+        replacement: 'elasticache_redis'
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - target_label: account_id
+        replacement: '${ACCOUNT_ID}'
+      - target_label: region
+        replacement: '${AWS_REGION}'
+  - job_name: 'mssql-sqlexporter'
+    kubernetes_sd_configs:
+      - role: endpoints
+        namespaces:
+          names:
+            - observability
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_service_label_component]
+        regex: sql-exporter-sidecar
+        action: keep
+      - source_labels: [__meta_kubernetes_endpoint_port_name]
+        regex: sqlexp
+        action: keep
+      # EXPORTER-HA-1: Ready endpoint 만 + db_instance 라벨 필수(안정 instance 식별자)
+      - source_labels: [__meta_kubernetes_endpoint_ready]
+        regex: 'true'
+        action: keep
+      - source_labels: [__meta_kubernetes_service_label_db_instance]
+        regex: (.+)
+        action: keep
+      - source_labels: [__meta_kubernetes_service_label_app]
+        regex: mssql-exporter
+        action: keep
+      # EXPORTER-HA-2: app 라벨은 부여하지 않는다. 기본 exporter job(mysql/postgresql/mssql/redis)
+      #   에는 없는 라벨이라, 사이드카 쪽에만 붙으면 base↔custom 교차 join 의 라벨 집합이
+      #   달라져(ignoring/without 계열 조인에서) 결과가 조용히 비게 된다.
+      - source_labels: [__meta_kubernetes_service_label_db_instance]
+        target_label: db_instance
+      - source_labels: [__meta_kubernetes_service_label_db_instance]
+        target_label: instance
+      - target_label: db_engine
+        replacement: rds_sqlserver
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - target_label: account_id
+        replacement: '${ACCOUNT_ID}'
+      - target_label: region
+        replacement: '${AWS_REGION}'
+  # AUDIT C01: MySQL sql_exporter 커스텀 심층 메트릭
+  - job_name: 'mysql-sqlexporter'
+    scrape_interval: ${DBOPS_DB_SCRAPE_INTERVAL}
+    scrape_timeout: ${DBOPS_DB_SCRAPE_TIMEOUT}
+    kubernetes_sd_configs:
+      - role: endpoints
+        namespaces:
+          names:
+            - observability
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_service_label_component]
+        regex: sql-exporter-sidecar
+        action: keep
+      - source_labels: [__meta_kubernetes_service_label_app]
+        regex: mysql-exporter
+        action: keep
+      - source_labels: [__meta_kubernetes_endpoint_port_name]
+        regex: sqlexp
+        action: keep
+      # EXPORTER-HA-1: Ready endpoint 만 + db_instance 라벨 필수(안정 instance 식별자)
+      - source_labels: [__meta_kubernetes_endpoint_ready]
+        regex: 'true'
+        action: keep
+      - source_labels: [__meta_kubernetes_service_label_db_instance]
+        regex: (.+)
+        action: keep
+      - source_labels: [__meta_kubernetes_service_label_db_instance]
+        target_label: db_instance
+      - source_labels: [__meta_kubernetes_service_label_db_instance]
+        target_label: instance
+      - target_label: db_engine
+        replacement: aurora_mysql
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - target_label: account_id
+        replacement: '${ACCOUNT_ID}'
+      - target_label: region
+        replacement: '${AWS_REGION}'

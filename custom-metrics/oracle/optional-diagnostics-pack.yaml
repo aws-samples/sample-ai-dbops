@@ -1,0 +1,44 @@
+# =============================================================================
+# Oracle OPT-IN (기본 비활성) — Oracle Diagnostics Pack 라이선스 전제 메트릭
+# =============================================================================
+# ⚠️ 라이선스 전제조건 (Oracle 공식 Licensing Information 기준):
+#    V$ACTIVE_SESSION_HISTORY 와 그 기반 테이블 X$ASH, DBA_HIST_*(아래 6개 예외 제외),
+#    DBMS_WORKLOAD_REPOSITORY / DBMS_ADDM 는 Oracle Diagnostics Pack 에 포함된다.
+#    → Diagnostics Pack 라이선스 없이 조회하면 라이선스 위반이다.
+#    예외(Pack 없이 사용 가능한 6개): DBA_HIST_SNAPSHOT, DBA_HIST_DATABASE_INSTANCE,
+#      DBA_HIST_SNAP_ERROR, DBA_HIST_SEG_STAT, DBA_HIST_SEG_STAT_OBJ, DBA_HIST_UNDOSTAT.
+#
+# 기본 off 인 이유:
+#  1) 이 저장소의 deploy.sh(prod) / scripts/central-sync.sh 는
+#     custom-metrics/oracle/official/{realtime,standard,deep}.yaml 3개만 렌더한다.
+#     이 파일은 그 목록에 없으므로 배포되지 않는다 = opt-in.
+#  2) 라이선스 보유 여부는 코드가 판단할 수 없다. 운영자가 명시적으로 켜야 한다.
+#
+# 켜는 방법(라이선스 보유를 확인한 뒤):
+#   deploy.sh 의 _render_cm oracle <tier> 목록 / central-sync.sh 의 _render_to oracle <tier> 목록에
+#   이 파일을 추가하고, oracle-custom-metrics ConfigMap 키를 하나 더 마운트한다.
+#
+# 안전 제약: read-only 집계 전용(세션 단위 row dump 금지), querytimeout 강제,
+#            ASH 는 최근 5분 윈도우로만 제한. 상세 증거는 ai-agent/tools 온디맨드 레이어 담당.
+# =============================================================================
+
+metrics:
+# ASH 기반 "대기 이벤트별 평균 활성 세션 수(AAS)" — 샘플링 모델.
+# V$SYSTEM_EVENT(누적, Pack 불필요)와 통계적 범위가 달라 중복이 아니다:
+#   V$SYSTEM_EVENT = 인스턴스 시작 이후 누적 대기 시간,
+#   ASH            = 1초 샘플 기반 현재 활성 세션 분포.
+- context: optpack_ash_aas_by_event
+  labels:
+  - wait_class
+  metricsdesc:
+    avg_active_sessions: Average active sessions in the last 5 minutes (sampled) / 최근 5분 평균 활성 세션 수(샘플링)
+  request: |
+    SELECT
+      NVL(wait_class, 'CPU') AS wait_class,
+      ROUND(COUNT(*) / 300, 3) AS avg_active_sessions
+    FROM v$active_session_history
+    WHERE sample_time > SYSDATE - 5/1440
+    GROUP BY NVL(wait_class, 'CPU')
+  scrapeinterval: 60s
+  querytimeout: 10s
+  ignorezeroresult: true

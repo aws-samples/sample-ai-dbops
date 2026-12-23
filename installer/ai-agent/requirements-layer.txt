@@ -1,0 +1,22 @@
+# DB 도구 전체를 포함하는 기존 의존성 묶음.
+# 연결용 Lambda의 setup/deploy.sh는 requirements-lambda.txt를 사용한다.
+# AgentCore Runtime의 DB 도구는 requirements.txt로 설치한다.
+# ※ pglast 는 Aurora 서버 extension 이 아니라 Agent(Lambda) 측 파서 라이브러리. CREATE EXTENSION 안 함. 엔진 무관.
+boto3>=1.42.0
+botocore>=1.42.0
+psycopg2-binary>=2.9.9
+pymysql>=1.1.0
+pyodbc>=5.1.0
+redis>=5.0.0
+requests>=2.31.0
+requests-aws4auth>=1.2.3
+numpy>=1.24.0
+pyyaml>=6.0.1
+structlog>=23.1.0
+opentelemetry-api>=1.20.0
+pglast==7.20  # Aurora PG 17.7 대응 실제 검증 버전 고정(libpg_query 기반 파서)
+
+# [FullScan3x B6-M13] Strands Agents SDK — tools/*.py 가 모듈 최상단에서 `from strands import tool` 하므로
+#   런타임 필수(선언 누락 시 ModuleNotFoundError: strands). WS requirements 관례(<major 상한)와 동일 표기.
+strands-agents>=0.1.0,<1.0.0
+strands-agents-tools>=0.1.0,<1.0.0

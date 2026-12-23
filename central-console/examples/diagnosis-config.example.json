@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "account_id": "123456789012",
+  "region": "ap-northeast-2",
+  "amp_workspace_id": "ws-11111111-2222-3333-4444-555555555555",
+  "model_id": "<설치 시 명시한 Bedrock 모델/추론 프로파일 ID — 기본값 없음>",
+  "label_allowlist": {
+    "namespace": ["dbops"],
+    "job": ["mysql-exporter", "postgres-exporter", "redis-exporter"],
+    "db_instance": ["mysql-prod-1", "pg-prod-1", "valkey-prod-1"],
+    "db_engine": ["mysql", "postgresql", "redis"],
+    "table_name": ["orders"]
+  },
+  "targets": [
+    {"id": "mysql-prod-1", "engine": "mysql",
+     "labels": {"namespace": "dbops", "job": "mysql-exporter",
+                "db_instance": "mysql-prod-1", "db_engine": "mysql"}},
+    {"id": "pg-prod-1", "engine": "postgresql",
+     "labels": {"namespace": "dbops", "job": "postgres-exporter",
+                "db_instance": "pg-prod-1", "db_engine": "postgresql"}},
+    {"id": "valkey-prod-1", "engine": "redis",
+     "labels": {"namespace": "dbops", "job": "redis-exporter",
+                "db_instance": "valkey-prod-1", "db_engine": "redis"}},
+    {"id": "orders", "engine": "dynamodb", "labels": {"table_name": "orders"}}
+  ],
+  "freshness_seconds": 120,
+  "alert_freshness_seconds": 300,
+  "max_output_chars": 8000,
+  "max_tokens": 1200,
+  "timeout_seconds": 15,
+  "max_body_bytes": 2097152,
+  "rate_limit_per_minute": 10,
+  "max_question_chars": 2000,
+  "max_firing_alerts": 10,
+  "verify_account": true
+}

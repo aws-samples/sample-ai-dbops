@@ -1,0 +1,301 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  AI DBOps 에이전트 도구 계층 - 읽기 전용 진단 Lambda (VPC 내부) + AgentCore Gateway (IAM 인증, MCP).
+  조치(쓰기) 도구는 노출하지 않습니다. 기반 스택(<EnvName>-bootstrap)과 Workshop 인프라 Export 를 참조합니다.
+
+Parameters:
+  EnvName:
+    Type: String
+    Default: dbops-agent
+  InfraPrefix:
+    Type: String
+    Default: integrated-db-monitoring
+  CodeKey:
+    Type: String
+    Description: 아티팩트 버킷 내 Lambda 패키지 키 (빌드 해시 포함 → 변경 시 자동 업데이트)
+  DiagSchemaKey:
+    Type: String
+    Description: 진단 도구 스키마 JSON 키
+  AmpWorkspaceId:
+    Type: String
+    Default: ""
+    Description: AMP 워크스페이스 ID. 비우면 AMP 도구는 오류를 돌려줌
+  # 기반 스택(<EnvName>-bootstrap)에서 켠 엔진과 같아야 한다. 꺼 둔 엔진의 읽기 전용 시크릿 Export 는 없으므로 가져오지 않는다.
+  EnablePostgreSQL:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+  EnableMySQL:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+  EnableSQLServer:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+  # 조사 대상을 어디서 정하는가.
+  #   prefix     (기본, 예전 동작): 빌드할 때 접두사로 찾은 DB 를 꾸러미에 넣는다.
+  #   monitoring : 콘솔이 모니터링 대상으로 만든 목록(<아티팩트 버킷>/config/targets.json)을 Lambda 가 실행 중에 읽는다.
+  #                모니터링 대상이 늘어도 다시 배포하지 않는다. 에이전트 계정이 없는 DB 는 모니터링 계정으로 조회한다.
+  TargetSource:
+    Type: String
+    Default: prefix
+    AllowedValues: [prefix, monitoring]
+  # monitoring 일 때: 이름 규약(db-monitoring/…, /db-monitoring/…)을 따르지 않는 모니터링 계정 시크릿의 ARN (쉼표로 구분).
+  MonitoringSecretArns:
+    Type: CommaDelimitedList
+    Default: ""
+  # 같은 엔진의 DB 를 더 조치 대상으로 쓰는 배포 (ACTION_TARGETS 에 같은 엔진의 DB 가 둘 이상): 그 DB 의 계정 시크릿은
+  # 기반 스택의 부트스트랩 Lambda 가 <EnvName>/db/<식별자>/… 로 만든다. true 일 때만 그 이름의 시크릿을 읽게 한다.
+  ExtraAccountSecrets:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+
+Rules:
+  AtLeastOneEngine:
+    Assertions:
+      - Assert: !Or
+          - !Equals [!Ref EnablePostgreSQL, "true"]
+          - !Equals [!Ref EnableMySQL, "true"]
+          - !Equals [!Ref EnableSQLServer, "true"]
+          - !Equals [!Ref TargetSource, "monitoring"]
+        AssertDescription: EnablePostgreSQL, EnableMySQL, EnableSQLServer 가운데 하나 이상이 true 여야 합니다 (TargetSource 가 monitoring 이면 없어도 됩니다).
+
+Conditions:
+  HasAmp: !Not [!Equals [!Ref AmpWorkspaceId, ""]]
+  UsePostgreSQL: !Equals [!Ref EnablePostgreSQL, "true"]
+  UseMySQL: !Equals [!Ref EnableMySQL, "true"]
+  UseSQLServer: !Equals [!Ref EnableSQLServer, "true"]
+  UseAnyEngine: !Or
+    - !Equals [!Ref EnablePostgreSQL, "true"]
+    - !Equals [!Ref EnableMySQL, "true"]
+    - !Equals [!Ref EnableSQLServer, "true"]
+  UseTargetList: !Equals [!Ref TargetSource, "monitoring"]
+  HasMonitoringSecretArns: !Not [!Equals [!Join ["", !Ref MonitoringSecretArns], ""]]
+  UseListedMonitoringSecrets: !And [!Condition UseTargetList, !Condition HasMonitoringSecretArns]
+  UseExtraAccountSecrets: !Equals [!Ref ExtraAccountSecrets, "true"]
+
+Resources:
+  DiagLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${EnvName}-diag"
+      RetentionInDays: 30
+
+  # ───────────────────────────── IAM: 진단 Lambda (읽기 전용) ─────────────────────────────
+  DiagRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+      Policies:
+        - PolicyName: dbops-diag-read-only
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # 엔진을 하나도 켜지 않은 배포(조치 계정 없이 모니터링 계정으로만 조사)에서는 이 문장 자체를 넣지 않는다
+              - !If
+                - UseAnyEngine
+                - Sid: ReadonlyDbSecrets
+                  Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource:
+                    - !If [UsePostgreSQL, { "Fn::ImportValue": !Sub "${EnvName}-PgReadonlySecretArn" }, !Ref "AWS::NoValue"]
+                    - !If [UseMySQL, { "Fn::ImportValue": !Sub "${EnvName}-MysqlReadonlySecretArn" }, !Ref "AWS::NoValue"]
+                    - !If [UseSQLServer, { "Fn::ImportValue": !Sub "${EnvName}-SqlServerReadonlySecretArn" }, !Ref "AWS::NoValue"]
+                - !Ref "AWS::NoValue"
+              # 위 읽기 전용 계정 시크릿은 기반 스택의 고객 관리형 키(AgentSecretsKey)로 암호화된다. 키 ID 는 기반 스택이 정하므로
+              #   Secrets Manager 를 거친 복호화를 그 시크릿의 ARN(암호화 컨텍스트 SecretARN)으로만 좁힌다
+              - !If
+                - UseAnyEngine
+                - Sid: DecryptReadonlyDbSecrets
+                  Effect: Allow
+                  Action: kms:Decrypt
+                  Resource: !Sub "arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*"
+                  Condition:
+                    StringEquals:
+                      kms:ViaService: !Sub "secretsmanager.${AWS::Region}.amazonaws.com"
+                      kms:EncryptionContext:SecretARN:
+                        - !If [UsePostgreSQL, { "Fn::ImportValue": !Sub "${EnvName}-PgReadonlySecretArn" }, !Ref "AWS::NoValue"]
+                        - !If [UseMySQL, { "Fn::ImportValue": !Sub "${EnvName}-MysqlReadonlySecretArn" }, !Ref "AWS::NoValue"]
+                        - !If [UseSQLServer, { "Fn::ImportValue": !Sub "${EnvName}-SqlServerReadonlySecretArn" }, !Ref "AWS::NoValue"]
+                - !Ref "AWS::NoValue"
+              # TargetSource=monitoring: 콘솔이 올린 대상 목록 파일과, 그 목록의 DB 를 조회할 모니터링 계정 시크릿.
+              #   시크릿은 설치 콘솔과 자동 발견의 이름 규약으로 미리 허용한다 (모니터링 대상이 늘어도 다시 배포하지 않게).
+              #   읽기 전용 모니터링 계정이며, 진단 Lambda 는 목록에 있는 대상의 것만 읽는다.
+              - !If
+                - UseTargetList
+                - Sid: TargetList
+                  Effect: Allow
+                  Action: s3:GetObject
+                  Resource: !Sub
+                    - "arn:${AWS::Partition}:s3:::${Bucket}/config/targets.json"
+                    - Bucket: { "Fn::ImportValue": !Sub "${EnvName}-ArtifactsBucket" }
+                - !Ref "AWS::NoValue"
+              - !If
+                - UseTargetList
+                - Sid: MonitoringDbSecrets
+                  Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource:
+                    - !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:db-monitoring/*"
+                    - !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:/db-monitoring/*"
+                - !Ref "AWS::NoValue"
+              - !If
+                - UseListedMonitoringSecrets
+                - Sid: ListedMonitoringDbSecrets
+                  Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Ref MonitoringSecretArns
+                - !Ref "AWS::NoValue"
+              # 같은 엔진의 DB 를 더 조치 대상으로 쓰는 배포: 그 DB 의 읽기 전용 계정 시크릿은 기반 스택의
+              #   부트스트랩 Lambda 가 <EnvName>/db/<식별자>/readonly 로 만든다 (Export 가 없으므로 이름으로 허용한다)
+              - !If
+                - UseExtraAccountSecrets
+                - Sid: ExtraReadonlyDbSecrets
+                  Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${EnvName}/db/*/readonly-??????"
+                - !Ref "AWS::NoValue"
+              - Sid: PerformanceInsights
+                Effect: Allow
+                Action: [pi:GetResourceMetrics, pi:DescribeDimensionKeys, pi:GetDimensionKeyDetails,
+                         pi:ListAvailableResourceMetrics, pi:ListAvailableResourceDimensions]
+                Resource: !Sub "arn:${AWS::Partition}:pi:${AWS::Region}:${AWS::AccountId}:metrics/rds/*"
+              - Sid: CloudWatchMetrics
+                Effect: Allow
+                Action: [cloudwatch:GetMetricStatistics, cloudwatch:GetMetricData, cloudwatch:ListMetrics]
+                Resource: "*"
+              - Sid: DescribeDatabases
+                Effect: Allow
+                Action: [rds:DescribeDBInstances, rds:DescribeDBClusters, rds:ListTagsForResource,
+                         elasticache:DescribeReplicationGroups, elasticache:DescribeCacheClusters,
+                         dynamodb:ListTables, dynamodb:DescribeTable, dynamodb:DescribeContributorInsights]
+                Resource: "*"
+              - Sid: DbLogQuery
+                Effect: Allow
+                Action: [logs:StartQuery, logs:FilterLogEvents]
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/rds/*"
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/elasticache/*"
+              - Sid: LogQueryResults
+                Effect: Allow
+                Action: [logs:GetQueryResults, logs:StopQuery, logs:DescribeLogGroups]
+                Resource: "*"
+              - !If
+                - HasAmp
+                - Sid: AmpQuery
+                  Effect: Allow
+                  Action: [aps:QueryMetrics, aps:GetLabels, aps:GetSeries, aps:GetMetricMetadata]
+                  Resource: !Sub "arn:${AWS::Partition}:aps:${AWS::Region}:${AWS::AccountId}:workspace/${AmpWorkspaceId}"
+                - !Ref AWS::NoValue
+
+  DiagFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: DiagLogGroup
+    Properties:
+      FunctionName: !Sub "${EnvName}-diag"
+      Description: AI DBOps read-only diagnostic tools (Gateway target)
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: handler.lambda_handler
+      Role: !GetAtt DiagRole.Arn
+      Timeout: 120
+      MemorySize: 1024
+      Code:
+        S3Bucket: { "Fn::ImportValue": !Sub "${EnvName}-ArtifactsBucket" }
+        S3Key: !Ref CodeKey
+      VpcConfig:
+        SubnetIds: !Split [",", { "Fn::ImportValue": !Sub "${InfraPrefix}-PrivateSubnets" }]
+        SecurityGroupIds: [{ "Fn::ImportValue": !Sub "${EnvName}-AgentDbClientSgId" }]
+      Environment:
+        Variables:
+          AMP_ENDPOINT: !If
+            - HasAmp
+            - !Sub "https://aps-workspaces.${AWS::Region}.amazonaws.com/workspaces/${AmpWorkspaceId}"
+            - ""
+          # 진단 전용: 쓰기 조치 경로는 모두 report_only 로 막힌다 (Gateway 에 조치 도구 없음)
+          OPERATION_MODE: report_only
+          # 등급은 조치 정책에만 쓰인다. 진단에서는 RDS 태그 조회를 피하려고 고정
+          AIOPS_TARGET_GRADE: silver
+          # TargetSource=monitoring: 실행 중에 읽는 대상 목록 (security/target_registry.py)
+          AIOPS_TARGETS_S3: !If
+            - UseTargetList
+            - !Sub
+              - "s3://${Bucket}/config/targets.json"
+              - Bucket: { "Fn::ImportValue": !Sub "${EnvName}-ArtifactsBucket" }
+            - !Ref "AWS::NoValue"
+
+  # ───────────────────────────── AgentCore Gateway ─────────────────────────────
+  GatewayRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: bedrock-agentcore.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: invoke-dbops-diag
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt DiagFunction.Arn
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub
+                  - "arn:${AWS::Partition}:s3:::${Bucket}/gateway/*"
+                  - Bucket: { "Fn::ImportValue": !Sub "${EnvName}-ArtifactsBucket" }
+
+  # 인바운드 인증: IAM(SigV4). 인증 없는 접근 불가
+  Gateway:
+    Type: AWS::BedrockAgentCore::Gateway
+    Properties:
+      Name: !Sub "${EnvName}-gw"
+      Description: AI DBOps read-only diagnostic tools
+      AuthorizerType: AWS_IAM
+      ProtocolType: MCP
+      RoleArn: !GetAtt GatewayRole.Arn
+
+  DiagTarget:
+    Type: AWS::BedrockAgentCore::GatewayTarget
+    Properties:
+      GatewayIdentifier: !GetAtt Gateway.GatewayIdentifier
+      Name: diag
+      Description: Read-only diagnostics (CloudWatch, PI, AMP, logs, PostgreSQL/MySQL catalog views)
+      CredentialProviderConfigurations:
+        - CredentialProviderType: GATEWAY_IAM_ROLE
+      TargetConfiguration:
+        Mcp:
+          Lambda:
+            LambdaArn: !GetAtt DiagFunction.Arn
+            ToolSchema:
+              S3:
+                Uri: !Sub
+                  - "s3://${Bucket}/${DiagSchemaKey}"
+                  - Bucket: { "Fn::ImportValue": !Sub "${EnvName}-ArtifactsBucket" }
+
+Outputs:
+  GatewayId:
+    Value: !GetAtt Gateway.GatewayIdentifier
+    Export: { Name: !Sub "${EnvName}-GatewayId" }
+  GatewayArn:
+    Value: !GetAtt Gateway.GatewayArn
+    Export: { Name: !Sub "${EnvName}-GatewayArn" }
+  GatewayUrl:
+    Value: !GetAtt Gateway.GatewayUrl
+    Export: { Name: !Sub "${EnvName}-GatewayUrl" }
+  DiagFunctionName:
+    Value: !Ref DiagFunction

@@ -1,0 +1,278 @@
+# =============================================================================
+# ⚠️ [NEW-C-3 경고] 이 파일의 ADOT awscloudwatch receiver 'metrics' 수집 설정은
+#    aws-otel-collector:v0.40.0 이미지에서는 동작하지 않습니다.
+#    awscloudwatch receiver의 metrics(GetMetricData) 수집 기능은 상위 버전에서
+#    추가되었으며, 필드 스키마(queries/named, stats/statistics 등)도 버전에 따라
+#    다릅니다. 따라서 이 파일은 '참고용'이며 실제 배포에 사용하지 마십시오.
+#
+# ✅ 실제 DynamoDB 수집은 deploy.sh 의 deploy_dynamodb_monitoring() 이 배포하는
+#    YACE(yet-another-cloudwatch-exporter:v0.55.0)가 담당합니다. YACE는 단일
+#    Pod로 CloudWatch AWS/DynamoDB 네임스페이스를 discovery 방식으로 수집하며,
+#    config.yaml 의 databases.dynamodb[].table_name 목록이 resourceFilters로
+#    반영됩니다. 신규 테이블은 config.yaml에 추가 후 재배포하세요.
+# =============================================================================
+# =============================================================================
+# DynamoDB CloudWatch Receiver Template (Auto-Discovery용)
+# DynamoDB CloudWatch 수신기 템플릿 - 자동 탐색에 의해 배포됨
+# -----------------------------------------------------------------------------
+# DynamoDB 테이블의 CloudWatch 메트릭을 수집하는 ADOT Collector 템플릿
+# DynamoDB는 직접 접속이 아닌 CloudWatch API를 통해 모니터링합니다.
+# discovery.sh의 envsubst에 의해 플레이스홀더가 치환됩니다.
+#
+# 치환 변수:
+#   ${EXPORTER_NAME}       - 익스포터 이름 (exporter-{identifier})
+#   ${NAMESPACE}           - K8s 네임스페이스
+#   ${REPLICAS}            - 레플리카 수
+#   ${DB_IDENTIFIER}       - DynamoDB 테이블 이름
+#   ${DB_ENGINE}           - DB 엔진 유형 (dynamodb)
+#   ${ACCOUNT_ID}          - AWS 계정 ID
+#   ${REGION}              - AWS 리전
+#   ${AWS_REGION}          - AWS 리전 (ADOT Collector용)
+#   ${DYNAMODB_TABLE_NAME} - DynamoDB 테이블 이름
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ${EXPORTER_NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    app: ${EXPORTER_NAME}
+    component: database-exporter
+    exporter-type: dynamodb-cloudwatch
+    # Auto-Discovery 관리 라벨
+    managed-by: auto-discovery
+    db-engine: ${DB_ENGINE}
+    db-instance: ${DB_IDENTIFIER}
+    account-id: "${ACCOUNT_ID}"
+    region: ${REGION}
+  annotations:
+    discovery.db-monitoring/deployed-at: "auto"
+    discovery.db-monitoring/source-engine: "${DB_ENGINE}"
+    discovery.db-monitoring/table-name: "${DYNAMODB_TABLE_NAME}"
+spec:
+  # M-1 수정: DynamoDB는 CloudWatch API pull 방식 → replicas 2면 두 Pod가
+  #   동일 메트릭을 각각 폴링하여 이중 수집(sum 2배 오류). 항상 1개로 고정.
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ${EXPORTER_NAME}
+      managed-by: auto-discovery
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: ${EXPORTER_NAME}
+        component: database-exporter
+        exporter-type: dynamodb-cloudwatch
+        managed-by: auto-discovery
+        db-engine: ${DB_ENGINE}
+        db-instance: ${DB_IDENTIFIER}
+        account-id: "${ACCOUNT_ID}"
+        region: ${REGION}
+      annotations:
+        # Prometheus 자동 스크래핑 설정
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8889"
+        prometheus.io/path: "/metrics"
+    spec:
+      # IRSA를 통한 CloudWatch 읽기 권한
+      serviceAccountName: db-discovery-sa
+      # 보안 컨텍스트
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        fsGroup: 65534
+      containers:
+        - name: adot-collector
+          # ADOT Collector 이미지 (ECR 퍼블릭)
+          image: public.ecr.aws/aws-observability/aws-otel-collector:v0.40.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: metrics
+              containerPort: 8889
+              protocol: TCP
+          # ADOT Collector 설정 파일 경로
+          args:
+            - "--config=/etc/otel/config.yaml"
+          volumeMounts:
+            - name: otel-config
+              mountPath: /etc/otel/config.yaml
+              subPath: config.yaml
+              readOnly: true
+          env:
+            # AWS 리전 설정
+            - name: AWS_REGION
+              value: "${AWS_REGION}"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          # Liveness Probe
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 13133
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          # Readiness Probe
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 13133
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+      volumes:
+        - name: otel-config
+          configMap:
+            name: ${EXPORTER_NAME}-config
+      terminationGracePeriodSeconds: 30
+      dnsPolicy: ClusterFirst
+      restartPolicy: Always
+---
+# =============================================================================
+# DynamoDB CloudWatch Receiver Service
+# Prometheus 스크래핑용 Service
+# =============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: ${EXPORTER_NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    app: ${EXPORTER_NAME}
+    component: database-exporter
+    exporter-type: dynamodb-cloudwatch
+    managed-by: auto-discovery
+    db-engine: ${DB_ENGINE}
+    db-instance: ${DB_IDENTIFIER}
+    account-id: "${ACCOUNT_ID}"
+    region: ${REGION}
+  # EXPORTER-HA: Service 레벨 prometheus.io/* 어노테이션 제거.
+  #   차트 기본 job 두 개(kubernetes-pods + kubernetes-service-endpoints)가 모두
+  #   어노테이션 기반이므로 Pod/Service 양쪽에 두면 동일 endpoint 를 두 번 수집한다.
+  #   DynamoDB 리시버는 replicas 1 고정(CloudWatch pull)이라 Pod 어노테이션 한 경로만
+  #   남겨 kubernetes-pods job 으로만 수집한다. 엔진 exporter 와 달리 endpoints 기반
+  #   전용 job 대상이 아니다(exporter-type=dynamodb-cloudwatch 는 keep 정규식 불일치).
+spec:
+  type: ClusterIP
+  selector:
+    app: ${EXPORTER_NAME}
+    managed-by: auto-discovery
+  ports:
+    - name: metrics
+      port: 8889
+      targetPort: metrics
+      protocol: TCP
+---
+# =============================================================================
+# ADOT Collector ConfigMap
+# DynamoDB 테이블별 CloudWatch 메트릭 수집 설정
+# =============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ${EXPORTER_NAME}-config
+  namespace: ${NAMESPACE}
+  labels:
+    app: ${EXPORTER_NAME}
+    component: database-exporter
+    exporter-type: dynamodb-cloudwatch
+    managed-by: auto-discovery
+    db-engine: ${DB_ENGINE}
+    db-instance: ${DB_IDENTIFIER}
+data:
+  config.yaml: |
+    # ==========================================================================
+    # OpenTelemetry Collector Configuration
+    # DynamoDB 테이블: ${DYNAMODB_TABLE_NAME} 모니터링 설정
+    # ==========================================================================
+
+    receivers:
+      # CloudWatch 메트릭 수신기 (OTEL awscloudwatch receiver 정식 문법)
+      # C-2 수정: 비표준 필드와 로그용 named 블록을 제거하고 정식 queries로 재작성.
+      #   metrics.queries[] 로 메트릭을 개별 나열하고, 각 query의 dimensions 맵에
+      #   TableName=${DYNAMODB_TABLE_NAME} 을 지정하여 "이 테이블만" 수집한다.
+      #   (dimensions에 name+value 쌍을 줘야 특정 테이블로 필터됨. 키만 주면 전체 수집)
+      awscloudwatch:
+        region: ${AWS_REGION}
+        metrics:
+          # 수집 주기/집계 윈도우 (GetMetricData API)
+          collection_interval: 60s
+          period: 60s
+          delay: 10m
+          queries:
+            - namespace: AWS/DynamoDB
+              metric_name: ConsumedReadCapacityUnits
+              dimensions:
+                TableName: ${DYNAMODB_TABLE_NAME}
+              stats: [Sum, Average, Maximum]
+            - namespace: AWS/DynamoDB
+              metric_name: ConsumedWriteCapacityUnits
+              dimensions:
+                TableName: ${DYNAMODB_TABLE_NAME}
+              stats: [Sum, Average, Maximum]
+            - namespace: AWS/DynamoDB
+              metric_name: ThrottledRequests
+              dimensions:
+                TableName: ${DYNAMODB_TABLE_NAME}
+              stats: [Sum]
+            - namespace: AWS/DynamoDB
+              metric_name: ReadThrottleEvents
+              dimensions:
+                TableName: ${DYNAMODB_TABLE_NAME}
+              stats: [Sum]
+            - namespace: AWS/DynamoDB
+              metric_name: WriteThrottleEvents
+              dimensions:
+                TableName: ${DYNAMODB_TABLE_NAME}
+              stats: [Sum]
+            - namespace: AWS/DynamoDB
+              metric_name: ConditionalCheckFailedRequests
+              dimensions:
+                TableName: ${DYNAMODB_TABLE_NAME}
+              stats: [Sum]
+            # SuccessfulRequestLatency는 Operation 차원이 함께 있어야 의미가 있으나,
+            # 테이블 단위 집계를 위해 TableName만 지정(Operation 미지정 시 테이블 전체).
+            - namespace: AWS/DynamoDB
+              metric_name: SuccessfulRequestLatency
+              dimensions:
+                TableName: ${DYNAMODB_TABLE_NAME}
+              stats: [Average, Maximum]
+
+    processors:
+      # 배치 처리 - 메트릭 전송 효율화
+      batch:
+        timeout: 30s
+        send_batch_size: 100
+
+    exporters:
+      # Prometheus 익스포터 - 스크래핑 엔드포인트 노출
+      prometheus:
+        endpoint: "0.0.0.0:8889"
+        namespace: dynamodb
+        resource_to_telemetry_conversion:
+          enabled: true
+
+    extensions:
+      # 헬스체크 엔드포인트
+      health_check:
+        endpoint: "0.0.0.0:13133"
+
+    service:
+      extensions: [health_check]
+      pipelines:
+        metrics:
+          receivers: [awscloudwatch]
+          processors: [batch]
+          exporters: [prometheus]

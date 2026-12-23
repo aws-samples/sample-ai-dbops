@@ -1,0 +1,186 @@
+# =============================================================================
+# Oracle OPTIONAL (기본 비활성, Custom-D) — 2026-10-15 own-oracle-audit 기반 보강 스크립트
+# =============================================================================
+# 2026-10-15 업데이트: V$TRANSACTION(OR-045), V$SYSSTAT 확장(OR-066/067/069)은 상대적 저비용으로
+# 예상되어(실측 전) 기본편입(O) 완료 — custom-metrics/oracle/standard.yaml +
+# custom-metrics/oracle/official/standard.yaml 참조(gapc_active_transactions,
+# gapc_sysstat_extended, gapc_sysstat_current_gauge). 이 파일에는 더 이상 포함되지 않는다.
+#
+# 분류: "Custom D" (작성·검증 완료, 기본 적용 보류 — 미구현/미확인 아님). 이 파일에 남은 2개
+# (OR-052, OR-053)만 부하/환경 불확실성으로 D 유지한다 — 상세 기준은 docs/oracle-gap-completion-20261015.md.
+#
+# 라이선스 전제: 없음(V$ARCHIVED_LOG/V$ARCHIVE_GAP 모두 Diagnostics/Tuning Pack 불필요,
+#                Oracle Database 기본 동적 성능 뷰). optional-diagnostics-pack.yaml(ASH, 라이선스 게이트)과는
+#                게이트 종류가 다르다 — 여긴 '부하/환경 불확실성' 게이트, 거긴 '라이선스' 게이트.
+#
+# deploy.sh의 _render_cm oracle <tier> 렌더 목록(custom-metrics/oracle/official/*.yaml 3개)에
+# 이 파일이 없으므로 기본 배포에 자동 포함되지 않는다(opt-in). 활성화/비활성화 절차는
+# docs/oracle-gap-completion-20261015.md에 사용자가 그대로 실행할 수 있는 명령으로 기술한다.
+# =============================================================================
+
+metrics:
+  # ─────────────────────────────────────────────────────────────────────────
+  # OR-052: 아카이브 로그 생성량(최근 1시간 범위)
+  # 진단 가치: Redo→Archive 생성 추세로 백업/디스크 소비 예측, 비정상 급증 탐지.
+  # 부하 원천: V$ARCHIVED_LOG는 보존 기간에 비례해 커지는 뷰. completion_time 시간창(1시간) 필터는
+  #           "결과 행 범위"를 1시간으로 bound할 뿐, 적합한 인덱스/파티션이 없으면 Oracle이 여전히
+  #           보존된 전체 메타데이터를 스캔한 뒤 필터링할 수 있다(스캔 범위 자체를 보증하지 않음).
+  #           기본 보류 이유는 이 실행계획(인덱스 활용 여부)이 환경마다 달라 저비용임을 보증하려면
+  #           운영자의 실측(쿼리 플랜 확인)이 필요하기 때문.
+  # 중복계상 주의: V$ARCHIVED_LOG는 다중 아카이브 destination(dest_id) 또는 재아카이브(resetlogs 이후
+  #           재생성 등) 상황에서 동일 논리 로그가 여러 행으로 나타날 수 있어 COUNT(*)/SUM이 과대계상될
+  #           가능성이 있다. 이 쿼리는 dest_id=1 AND archived='YES' AND deleted='NO' 조건으로 1차
+  #           destination·유효 아카이브 행만 한정해 중복을 줄였다 — 다만 멀티-dest 환경에서 dest_id=1이
+  #           항상 "대표" destination인지, 또는 thread#/sequence#/resetlogs_id 기준 명시적 DISTINCT가
+  #           추가로 필요한지는 운영자의 실제 V$ARCHIVED_LOG 구성(destination 개수/구성)에 따라
+  #           검토가 필요하다 — 범용적으로 보증하지 않음.
+  # 범위: 단일 인스턴스, 세션/SQL 식별자 미노출(집계만).
+  # 버전: Oracle 11g+ 전 버전 지원(V$ARCHIVED_LOG 기본 뷰). 권한: SELECT_CATALOG_ROLE 또는 동급.
+  # 한계: 1시간 롤링 윈도만 보며 과거 트렌드/일별 집계는 제공하지 않음.
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "gapc_archive_log_generation"
+    metricsdesc:
+      log_count: "Archived logs generated in the last hour / 최근 1시간 생성된 아카이브 로그 수"
+      total_bytes: "Total bytes archived in the last hour / 최근 1시간 아카이브 총 바이트"
+    request: |
+      SELECT
+        COUNT(*) AS log_count,
+        COALESCE(SUM(blocks * block_size), 0) AS total_bytes
+      FROM v$archived_log
+      WHERE completion_time > SYSDATE - 1/24
+        AND dest_id = 1
+        AND archived = 'YES'
+        AND deleted = 'NO'
+      -- ⚠️ completion_time 조건은 결과 범위(최근 1시간) bound이며 스캔 범위를 보증하지 않는다
+      --    (인덱스/파티션 유무에 따라 전체 스캔 후 필터링될 수 있음) — 제거하지 말 것.
+      -- ⚠️ dest_id/archived/deleted 조건은 다중 destination·재아카이브로 인한 동일 로그 중복계상을
+      --    줄이기 위한 것 — 멀티-dest 환경에서는 운영자가 자신의 destination 구성을 확인할 것.
+    scrapeinterval: 3600s
+    querytimeout: 10s
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # OR-053: 아카이브 갭(Data Guard, standby 전용)
+  # 진단 가치: Standby가 받지 못한 아카이브 로그 구간(복제 단절) 조기 탐지 — Primary에선 항상 0행.
+  # 부하 원천: V$ARCHIVE_GAP은 설계상 행 수가 thread 개수 수준(보통 0~소수)으로 자체 bound되어
+  #           구조적으로 저비용일 것으로 예상되나, 실제 운영 환경에서의 실측치는 없음.
+  # 범위: EC2/온프레미스 self-managed 또는 Oracle Data Guard를 구성한 환경(RDS Oracle Enterprise
+  #       Edition의 Active Data Guard/read replica 포함) 대상 — "RDS는 Data Guard를 지원하지 않는다"는
+  #       단정은 사실오류이므로 삭제했다. RDS Oracle Enterprise Edition은 Active Data Guard 기반 read
+  #       replica를 지원한다. 다만 그 환경에서 운영자(애플리케이션/모니터링 계정)가 V$ARCHIVE_GAP에
+  #       대한 조회 권한을 실제로 갖는지, 그리고 standby 측 조회 대상 가용성이 어떤지는 이 작업에서
+  #       검증하지 않았다 — "미지원"이 아니라 "접근권한/대상가용성 미검증"으로 한정한다.
+  # 버전: Oracle 11g+ (V$ARCHIVE_GAP 기본 뷰). 권한: SELECT_CATALOG_ROLE 또는 동급.
+  # 한계: primary에서 조회 시 항상 0행 예상(검증 대상 아님). standby/운영자 환경별 조회 가능성은
+  #       개별 확인 필요 — 이것이 기본 보류의 핵심 이유(미검증 영역을 기본값으로 노출하지 않음).
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "gapc_archive_gap"
+    metricsdesc:
+      gap_count: "Archive gap entries (standby only; 0 on primary) / 아카이브 갭 건수(standby 전용, primary는 보통 0)"
+    labels:
+      - thread_num
+    request: |
+      SELECT
+        TO_CHAR(thread#) AS thread_num,
+        COUNT(*) AS gap_count
+      FROM v$archive_gap
+      GROUP BY thread#
+    scrapeinterval: 3600s
+    querytimeout: 10s
+    ignorezeroresult: true
+
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # OR-012: 리터럴 미사용 SQL 탐지 — V$SQL force_matching_signature 그룹화
+  # 진단 가치: 동일 구조이나 리터럴만 다른 SQL 변형이 다수 존재 -- bind variable 미사용으로 인한
+  #           shared pool 부담/하드파싱 과다 탐지.
+  # 2026-10-15 신규 구현(own-oracle coverage-gaps 1차 real_gap 처리). Custom-D로 유지.
+  # 부하 원천: V\$SQL 전체를 force_matching_signature로 GROUP BY -- 기존에 플래그한 sup_sql_plan_steps
+  #           (V\$SQL 전체 elapsed_time 정렬)와 동일한 "V\$SQL 전체 스캔" 부하 패턴을 공유한다. 바쁜
+  #           인스턴스에서 V\$SQL 행수가 수천~수만일 수 있어 기본 적용을 보류한다 -- 이는 OR-052/053과
+  #           같은 '부하 불확실성' 게이트이며, sup_sql_plan_steps에 적용한 것과 동일한 기준으로 D 유지.
+  # 범위: force_matching_signature != 0 (바인드 가능 SQL만), 변형 5개 이상인 그룹만, 상위 20개로 제한.
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "gapc_literal_sql_variants"
+    metricsdesc:
+      variant_count: "Distinct SQL_ID variants sharing the same force_matching_signature / 동일 서명 리터럴 변형 수"
+      total_executions: "Total executions across all variants in the group / 그룹 내 전체 실행 횟수 합"
+    labels:
+      - force_matching_signature
+    request: |
+      SELECT
+        TO_CHAR(force_matching_signature) AS force_matching_signature,
+        COUNT(DISTINCT sql_id) AS variant_count,
+        COALESCE(SUM(executions), 0) AS total_executions
+      FROM v$sql
+      WHERE force_matching_signature != 0
+      GROUP BY force_matching_signature
+      HAVING COUNT(DISTINCT sql_id) > 5
+      ORDER BY COUNT(DISTINCT sql_id) DESC
+      FETCH FIRST 20 ROWS ONLY
+      -- ⚠️ V$SQL 전체 스캔 후 그룹화 -- sup_sql_plan_steps와 동일한 부하 패턴. FETCH FIRST는 결과
+      --    행수만 제한하며 스캔 범위를 보증하지 않음(기존 own-oracle 교정과 동일 원칙).
+    scrapeinterval: 3600s
+    querytimeout: 15s
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # OR-007: 세션별 대기 상세 파라미터(p1/p2/p3) — V$SESSION
+  # 진단 가치: 어떤 블록/파일/오브젝트에서 대기 중인지 식별(예: file#/block# for buffer busy waits).
+  # 2026-10-15 신규 구현(own-oracle coverage-gaps 1차 real_gap 처리). Custom-D로 유지.
+  # 부하 원천: 쿼리 자체는 V$SESSION 1회 스캔으로 경량이나, 결과 "행수"가 활성 세션 수에 비례하는
+  #           per-session 카디널리티 레이블(sid)을 노출한다 -- 세션 수가 많은 인스턴스에서 타임시리즈
+  #           카디널리티 급증 위험이 기본 보류의 핵심 이유(쿼리 비용이 아니라 레이블 카디널리티 게이트).
+  # 범위: wait_class != 'Idle' AND state = 'WAITING'인 세션만(현재 실제 대기 중인 세션으로 한정).
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "gapc_session_wait_params"
+    metricsdesc:
+      p1: "Wait event parameter 1 (meaning depends on event) / 대기 이벤트 파라미터1(이벤트별 의미 다름)"
+      p2: "Wait event parameter 2 / 대기 이벤트 파라미터2"
+      p3: "Wait event parameter 3 / 대기 이벤트 파라미터3"
+    labels:
+      - sid_label
+      - wait_event
+    request: |
+      SELECT
+        TO_CHAR(sid) AS sid_label,
+        event AS wait_event,
+        COALESCE(p1, 0) AS p1,
+        COALESCE(p2, 0) AS p2,
+        COALESCE(p3, 0) AS p3
+      FROM v$session
+      WHERE wait_class != 'Idle'
+        AND state = 'WAITING'
+      -- ⚠️ sid 레이블은 세션 수에 비례하는 카디널리티 -- 바쁜 인스턴스에서 타임시리즈 폭증 위험.
+    scrapeinterval: 300s
+    querytimeout: 10s
+    ignorezeroresult: true
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # OR-008: 세션별 누적 통계(선별) — V$SESSTAT
+  # 진단 가치: 세션 단위 logical reads/physical reads/CPU 사용량으로 개별 세션의 리소스 소비 식별.
+  # 2026-10-15 신규 구현(own-oracle coverage-gaps 1차 real_gap 처리). Custom-D로 유지.
+  # 부하 원천: OR-007과 동일한 per-session 카디널리티 게이트(세션 수 x 통계명 수) -- 통계명을 3개로
+  #           제한해 카디널리티를 최소화했으나, 세션 수 자체가 많은 인스턴스에서는 여전히 위험.
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "gapc_session_stats_extended"
+    metricsdesc:
+      value: "Per-session cumulative statistic value (selected stat_name only) / 세션별 누적 통계값(선별 통계명만)"
+    metricstype:
+      value: "counter"
+    labels:
+      - sid_label
+      - stat_name
+    request: |
+      SELECT
+        TO_CHAR(ss.sid) AS sid_label,
+        sn.name AS stat_name,
+        COALESCE(ss.value, 0) AS value
+      FROM v$sesstat ss
+      JOIN v$statname sn ON ss.statistic# = sn.statistic#
+      WHERE sn.name IN (
+        'session logical reads',
+        'physical reads',
+        'CPU used by this session'
+      )
+      -- ⚠️ sid 레이블은 세션 수에 비례하는 카디널리티(통계명 3개로 제한해 완화했으나 여전히 주의 필요).
+    scrapeinterval: 300s
+    querytimeout: 10s

@@ -1,0 +1,137 @@
+# =============================================================================
+# Redis / Valkey Exporter 템플릿
+# ElastiCache for Valkey / Redis 인스턴스 모니터링용
+# 환경변수 치환(envsubst)으로 동적 생성됩니다.
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ${DEPLOY_NAME}
+  namespace: ${TARGET_NAMESPACE}
+  labels:
+    app: redis-exporter
+    db-discovery/managed-by: auto-discovery
+    db-discovery/exporter-type: redis
+    db-discovery/source-type: ${SOURCE_TYPE}
+  annotations:
+    db-discovery/account-id: "${ACCOUNT_ID_LABEL}"
+    db-discovery/region: "${REGION_LABEL}"
+    db-discovery/db-identifier: "${DB_IDENTIFIER}"
+    db-discovery/endpoint: "${DB_ENDPOINT}"
+    db-discovery/port: "${DB_PORT}"
+    db-discovery/engine: "redis"
+    db-discovery/cluster-id: "${CLUSTER_ID}"
+    db-discovery/created-at: "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+spec:
+  replicas: 1
+  # HA: 업데이트 시에도 기존 Pod 유지 (메트릭 갭 방지)
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: redis-exporter
+      db-instance: ${DB_IDENTIFIER}
+  template:
+    metadata:
+      labels:
+        app: redis-exporter
+        db-instance: ${DB_IDENTIFIER}
+        db-discovery/managed-by: auto-discovery
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9121"
+        prometheus.io/path: "/metrics"
+    spec:
+      terminationGracePeriodSeconds: 5
+      priorityClassName: db-exporter-priority
+      tolerations:
+        - key: "node.kubernetes.io/not-ready"
+          operator: "Exists"
+          effect: "NoExecute"
+          tolerationSeconds: 10
+        - key: "node.kubernetes.io/unreachable"
+          operator: "Exists"
+          effect: "NoExecute"
+          tolerationSeconds: 10
+      containers:
+        - name: redis-exporter
+          image: ${EXPORTER_IMAGE}
+          ports:
+            - containerPort: 9121
+              name: metrics
+              protocol: TCP
+          env:
+            # ElastiCache in-transit encryption(TLS) 활성화 시 rediss:// 스킴 사용 (BUG-1)
+            - name: REDIS_ADDR
+              value: "rediss://${DB_ENDPOINT}:${DB_PORT}"
+            # ElastiCache는 AWS 관리 인증서 사용. 자체 서명/검증 이슈 대응을 위해 워크샵에서는 검증 skip.
+            - name: REDIS_EXPORTER_SKIP_TLS_VERIFICATION
+              value: "true"
+            # AUTH 토큰이 있는 경우 Secret에서 주입 (없으면 무시됨)
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ${SECRET_NAME}
+                  key: password
+                  optional: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+          # M-7: redis_exporter는 /health 미노출(/ 와 /metrics만) → startup/liveness는 tcpSocket
+          startupProbe:
+            tcpSocket:
+              port: 9121
+            periodSeconds: 2
+            failureThreshold: 15
+            successThreshold: 1
+          livenessProbe:
+            tcpSocket:
+              port: 9121
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: 9121
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ${DEPLOY_NAME}
+  namespace: ${TARGET_NAMESPACE}
+  labels:
+    app: redis-exporter
+    db-discovery/managed-by: auto-discovery
+    db-instance: ${DB_IDENTIFIER}
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "9121"
+    prometheus.io/path: "/metrics"
+    db-discovery/account-id: "${ACCOUNT_ID_LABEL}"
+    db-discovery/region: "${REGION_LABEL}"
+    db-discovery/db-identifier: "${DB_IDENTIFIER}"
+    db-discovery/endpoint: "${DB_ENDPOINT}"
+spec:
+  type: ClusterIP
+  ports:
+    - port: 9121
+      targetPort: 9121
+      protocol: TCP
+      name: metrics
+  selector:
+    app: redis-exporter
+    db-instance: ${DB_IDENTIFIER}

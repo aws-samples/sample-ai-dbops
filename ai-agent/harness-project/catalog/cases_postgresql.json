@@ -1,0 +1,811 @@
+{
+ "source": "DBOPS_메트릭_로그_기반_트러블슈팅_Custom표시_20261025.pptx",
+ "engine": "postgresql",
+ "cases": [
+  {
+   "case_id": "PG-TS-001",
+   "engine": "postgresql",
+   "title": "Idle-in-transaction 세션 누적으로 Vacuum …",
+   "actions": [
+    {
+     "action_id": "PG-TS-001-A01",
+     "text": "horizon 차단 세션 종료 권고(사람 승인)"
+    },
+    {
+     "action_id": "PG-TS-001-A02",
+     "text": "애플리케이션 트랜잭션 커밋 주기 점검"
+    },
+    {
+     "action_id": "PG-TS-001-A03",
+     "text": "idle_in_transaction_session_timeout 설정 검토"
+    }
+   ],
+   "situation": "pg_std_vacuum_horizon의 horizon age 상승과 idle-in-trx 세션 수 증가가 동시에 관찰됨.",
+   "cause_path": "미종료 트랜잭션이 오래된 backend_xmin 또는 할당된 XID를 보유하면 vacuum이 회수 가능한 버전의 경계를 제한할 수 있다. 다만 READ COMMITTED의 문장 스냅샷은 문장 종료 후 해제될 수 있으므로 모든 idle-in-transaction 세션이 과거 스냅샷을 고정한다고 단정하지 …",
+   "metric_reason": "pg_std_vacuum_horizon은 horizon을 막는 후보(가장 오래된 xmin 보유자)를 제공하며 pg_std_vacuum_horizon_session_cohort와 결합해야 코호트 식별 가능.",
+   "log_evidence": "idle_in_transaction_session_timeout 설정 시 세션 강제 종료 로그",
+   "differential_checks": "pid@backend_start와 backend_xmin/xid를 함께 확인. 슬롯·prepared xact·standby feedback도 별도 보유자; 상한/권한 결측이면 종료 권고 보류.",
+   "do_not_conclude": "타임아웃 미설정 시 idle-in-trx 자체는 로그에 남지 않음. / 공식 문서(routine-vacuuming.html) 반영: 비상 wraparound 상황이라도 VACUUM FULL/전체 FREEZE를 일괄 권고하지 않음 - 먼저 horizon …"
+  },
+  {
+   "case_id": "PG-TS-002",
+   "engine": "postgresql",
+   "title": "XID Wraparound 위험 선행 경고(DB 전체)",
+   "actions": [
+    {
+     "action_id": "PG-TS-002-A01",
+     "text": "horizon 차단 요인 해소를 최우선 조치로 권고(VACUUM FULL/FREEZE"
+    },
+    {
+     "action_id": "PG-TS-002-A02",
+     "text": "차단 해소 후에도 age 높은 테이블에만 targeted VACUUM(FREEZE)"
+    }
+   ],
+   "situation": "pg_deep_xid_age의 DB 전체 XID age가 autovacuum_freeze_max_age에 근접.",
+   "cause_path": "1) 테이블들이 충분히 freeze되지 않은 채 트랜잭션 ID가 계속 소비됨 2) age가 상한에 근접하면 비상 autovacuum이 강제 실행됨 3) 상한을 넘기면 신규 트랜잭션 할당이 중단되는 치명적 가용성 장애로 진행.",
+   "metric_reason": "pg_deep_xid_age는 DB 전체 집계이며 어느 테이블이 freeze 안 됐는지는 pg_deep_table_xid_age(테이블별)로 좁혀야 함.",
+   "log_evidence": "비상 autovacuum 강제 실행/wraparound 경고(에러 로그)",
+   "differential_checks": "pg_deep_table_xid_age로 freeze 미완료 테이블 식별; pg_std_vacuum_horizon/session_cohort로 horizon 차단 요인 우선 확인; …",
+   "do_not_conclude": "DB 전체 age만으로는 원인 테이블 특정 불가. / 비상 상황이라도 전체 DB에 VACUUM FULL 실행은 배타적 락/재작성 비용이 커 공식 문서가 권장하지 않음 - horizon 차단 해소가 선행되어야 함."
+  },
+  {
+   "case_id": "PG-TS-003",
+   "engine": "postgresql",
+   "title": "Autovacuum 워커 큐 적체",
+   "actions": [
+    {
+     "action_id": "PG-TS-003-A01",
+     "text": "horizon 차단이 없으면 autovacuum_max_workers 또는 cost_limit 상향"
+    },
+    {
+     "action_id": "PG-TS-003-A02",
+     "text": "대형 테이블은 저부하 시간대 수동 targeted VACUUM 고려(사람 승인)"
+    }
+   ],
+   "situation": "pg_std_autovacuum_worker_queue에서 대기 테이블 수 지속 증가 또는 실행 워커 장시간 종료 안 됨.",
+   "cause_path": "1) autovacuum_max_workers가 동시 vacuum 필요 테이블 수보다 부족 2) 대형 테이블 vacuum이 장시간 워커를 점유 3) 다른 테이블이 큐 대기 중 dead tuple이 더 쌓이는 악순환.",
+   "metric_reason": "pg_std_autovacuum_worker_queue는 큐/워커 스냅샷, pg_deep_autovacuum_progress(진행률)와 결합해야 멈춤과 저속 진행을 구분 가능.",
+   "log_evidence": "log_autovacuum_min_duration 설정 시 각 vacuum 완료 기록",
+   "differential_checks": "pg_deep_autovacuum_progress로 실행 워커 phase/진행률 확인; pg_std_vacuum_horizon으로 horizon 차단 동반 확인(차단 중이면 워커 늘려도 효과 없음); …",
+   "do_not_conclude": "워커 적체 자체는 일반적으로 로그화되지 않음. / 워커 적체가 horizon 차단과 동시 발생 시 워커 수 증설만으로 근본 해소 안 됨 - 두 신호를 함께 봐야 함."
+  },
+  {
+   "case_id": "PG-TS-004",
+   "engine": "postgresql",
+   "title": "Idle-in-transaction과 블로킹 체인 동시 발생",
+   "actions": [
+    {
+     "action_id": "PG-TS-004-A01",
+     "text": "루트 가해자 트랜잭션 종료 권고(사람 승인, pg_terminate_backend)"
+    },
+    {
+     "action_id": "PG-TS-004-A02",
+     "text": "애플리케이션 트랜잭션 범위 축소 권고"
+    }
+   ],
+   "situation": "pg_rt_blocking_sessions에서 특정 PID가 다수 피해자를 블로킹하는 가해자로 식별되고 해당 PID가 idle-in-transaction 상태.",
+   "cause_path": "1) 애플리케이션이 행을 잠근 트랜잭션을 커밋하지 않고 유지 2) 동일 행/테이블을 요구하는 다른 트랜잭션들이 해당 PID에 블로킹 3) 가해자가 트랜잭션을 종료하기 전까지 체인 전체가 해소되지 않음.",
+   "metric_reason": "pg_rt_blocking_sessions는 pg_blocking_pids() 기반 실시간 그래프 - 어떤 SQL을 실행했는지는 세션 목록(PG-001, 완전동등 경로 없음)과 결합 제한적.",
+   "log_evidence": "lock_timeout 설정 시 타임아웃 에러로 간접 기록",
+   "differential_checks": "블로킹 그래프의 루트 가해자 PID 식별; 해당 PID의 idle-in-trx 지속시간; pg_std_lock_counts로 대기 중 잠금 모드 확인",
+   "do_not_conclude": "블로킹 자체는 일반적으로 로그화되지 않음. / pg_blocking_pids 기반 체인은 스냅샷이라 스크레이프 간격 사이의 짧은 블로킹은 놓칠 수 있음. pg_terminate_backend는 DB 기능상의 후보이며 현행 KILL_SESSION 도구는 …"
+  },
+  {
+   "case_id": "PG-TS-005",
+   "engine": "postgresql",
+   "title": "데드락 발생(카운터만, 전문은 로그 필요)",
+   "actions": [
+    {
+     "action_id": "PG-TS-005-A01",
+     "text": "반복 패턴이면 잠금 순서 통일/인덱스 추가로 애플리케이션 재설계"
+    }
+   ],
+   "situation": "pg_rt_database_counters의 deadlocks 카운터 증가.",
+   "cause_path": "1) 두 트랜잭션이 서로 다른 순서로 자원을 잠그려 시도 2) 데드락 탐지기가 한쪽을 에러로 강제 종료 3) 카운터만 증가, 어떤 SQL 두 건이 충돌했는지는 로그에만 기록됨.",
+   "metric_reason": "database_counters의 deadlocks는 stat_database 기반 발생 횟수 - 전문은 메트릭에 없음.",
+   "log_evidence": "error-log(deadlock detected, Process N waits for ... 전문)",
+   "differential_checks": "deadlocks 카운터 반복성; error-log에서 deadlock detected 블록 전문 확인",
+   "do_not_conclude": "데드락 상세 로그가 비활성이거나 수집되지 않으면 카운터 증가만 알 수 있고 원인 SQL 쌍은 확인 불가. / 로그 없이는 카운터 증가만 보고 가능 - 어떤 쿼리 쌍인지는 로그 없이 증명 불가."
+  },
+  {
+   "case_id": "PG-TS-006",
+   "engine": "postgresql",
+   "title": "잠금 대기 적체(모드별 분포)",
+   "actions": [
+    {
+     "action_id": "PG-TS-006-A01",
+     "text": "보유자 트랜잭션 종료/커밋 유도(사람 승인)"
+    },
+    {
+     "action_id": "PG-TS-006-A02",
+     "text": "log_lock_waits 미활성 시 활성화 권고(설정변경)"
+    },
+    {
+     "action_id": "PG-TS-006-A03",
+     "text": "advisory이면 앱의 세션·트랜잭션별 해제 누락과 연결 풀 재사용을 먼저"
+    }
+   ],
+   "situation": "pg_std_lock_counts에서 granted=false(대기 중) 락 수 상승, 특정 모드 비중 높음.",
+   "cause_path": "장기 트랜잭션이나 DDL이 가진 잠금과 호환되지 않는 요청은 큐에서 대기한다. 대기열 증가 속도는 요청 유입과 해제에 따라 달라지므로 반드시 선형 증가하지는 않는다. Advisory lock은 앱이 정한 키를 사용하는 잠금이며 세션 또는 트랜잭션 수명에 따라 해제된다. 테이블 잠금으로 귀속하면 안 된다.",
+   "metric_reason": "pg_std_lock_counts는 모드별 집계 - 보유자(가해자) PID는 pg_rt_blocking_sessions와 결합해야 특정됨.",
+   "log_evidence": "log_lock_waits 설정 시 deadlock_timeout 초과 대기 기록",
+   "differential_checks": "granted=false 비중 추세; pg_rt_blocking_sessions 로 보유자 PID 식별; log_lock_waits 로그 라인 대조; advisory 의심 시 pg_locks의 locktype/PID/키와 앱의 …",
+   "do_not_conclude": "로그가 없어도 현재 blocker와 waitstart 등 지원되는 상태 조회로 진행 중인 대기를 확인할 수 있다. 종료된 짧은 대기나 상세 과거 이력은 재구성이 제한된다. / 모드별 집계만으로는 보유자를 특정할 수 없음. …"
+  },
+  {
+   "case_id": "PG-TS-007",
+   "engine": "postgresql",
+   "title": "쿼리별 디스크 스필(temp_files) 급증",
+   "actions": [
+    {
+     "action_id": "PG-TS-007-A01",
+     "text": "해당 쿼리 인덱스/재작성으로 정렬 회피 검토"
+    },
+    {
+     "action_id": "PG-TS-007-A02",
+     "text": "work_mem 상향 검토(설정변경, 동시성 고려)"
+    }
+   ],
+   "situation": "database_counters의 temp_files/temp_bytes(전역)와 Top SQL 쿼리별 지표가 동시 상승.",
+   "cause_path": "1) work_mem을 초과하는 정렬/해시 작업 발생 2) 메모리 대신 디스크 임시파일로 전환되며 I/O 비용 급증 3) 동시 다발 시 디스크 경쟁까지 가중.",
+   "metric_reason": "database_counters의 temp_files는 DB 전역 누적 - 어떤 쿼리가 유발했는지는 pg_std_top_sql_by_time의 쿼리별 분해 필요(pg_stat_statements 전제).",
+   "log_evidence": "log_temp_files 설정 시 임계 초과 파일 기록",
+   "differential_checks": "temp_files/temp_bytes 전역 추세; log_temp_files 활성 시 개별 파일/쿼리 로그 대조; work_mem 설정값과 동시 실행 쿼리 수",
+   "do_not_conclude": "log_temp_files 미설정 시 어떤 쿼리가 몇 바이트를 스필했는지 로그로 확인 불가. / work_mem은 커넥션당 적용되어 상향 시 전체 메모리가 동시 실행 수만큼 배수로 증가할 수 있음."
+  },
+  {
+   "case_id": "PG-TS-008",
+   "engine": "postgresql",
+   "title": "체크포인트 지연 및 bgwriter 비효율",
+   "actions": [
+    {
+     "action_id": "PG-TS-008-A01",
+     "text": "max_wal_size 상향 또는 checkpoint_completion_target 조정(설정변경)"
+    },
+    {
+     "action_id": "PG-TS-008-A02",
+     "text": "log_checkpoints 미활성 시 활성화 권고"
+    }
+   ],
+   "situation": "pg_rt_checkpointer_stats에서 requested checkpoint 비중이 높고 timed checkpoint 대비 빈번.",
+   "cause_path": "1) WAL 생성량이 max_wal_size를 빠르게 소진 2) size-based checkpoint가 빈번히 트리거 3) 체크포인트 집중 시 I/O 스파이크로 커밋 지연 증가.",
+   "metric_reason": "pg_rt_checkpointer_stats(stat_checkpointer)는 timed vs requested 체크포인트 구분 제공 - 구분 없이 느리다고만 보고하면 원인 분리 안 됨.",
+   "log_evidence": "log_checkpoints 활성 시 체크포인트 소요시간/버퍼 수 기록",
+   "differential_checks": "timed vs requested 비율; pg_std_wal_stats로 WAL 생성량 추세; log_checkpoints 로그 대조",
+   "do_not_conclude": "log_checkpoints 비활성 시 체크포인트 세부 사유 확인 불가. / requested checkpoint 비중만으로는 WAL 폭증의 원인 워크로드까지 특정 못 함."
+  },
+  {
+   "case_id": "PG-TS-009",
+   "engine": "postgresql",
+   "title": "클라이언트 연결 암호화 구성 가시성(TLS/GSS)",
+   "actions": [
+    {
+     "action_id": "PG-TS-009-A01",
+     "text": "원격 TCP 연결에서 ssl=false 및 encrypted=false가 확인된 경우 TLS"
+    },
+    {
+     "action_id": "PG-TS-009-A02",
+     "text": "legacy_tls_connections가 있으면 클라이언트와 서버 TLS 정책"
+    }
+   ],
+   "situation": "pg_std_connection_security에서 non_tls_connections(ssl=false) 비중이 높게 나타남.",
+   "cause_path": "pg_stat_ssl의 ssl=false는 TLS 미사용이다. GSSAPI 인증(gss_authenticated)과 전송 암호화(encrypted)는 다른 속성이다. GSS 암호화 또는 로컬 소켓도 있으므로 non_tls를 원격 평문으로 단정하지 않는다.",
+   "metric_reason": "gss_authenticated_connections는 인증 수, gss_encrypted_connections는 암호화 수다. tls_visibility_unknown은 TLS 가시성 미확인이다. 집계 수만으로 연결별 TLS/GSS/원격 여부 교집합을 재구성하지 않는다.",
+   "log_evidence": "해당 증상은 표준 DB 오류 로그에 반드시 남는 사건이 아니다. 필요한 설정이 켜져 있고 관련 로그가 전달되는 경우에만 보조 확인한다.",
+   "differential_checks": "gss_encrypted_connections와 tls_connections·non _tls_connections·tls_visibility_unknown을 구분; …",
+   "do_not_conclude": "로그화되지 않음. / gss_authenticated_connections >0은 암호화의 증거가 아니다. encrypted 상태와 연결별 원격 여부를 확인해야 한다. 권한/가시성이 부족하면 보안 상태 미확인으로 남긴다."
+  },
+  {
+   "case_id": "PG-TS-010",
+   "engine": "postgresql",
+   "title": "확장 통계(Extended Statistics) 노후화 - 부모 …",
+   "actions": [
+    {
+     "action_id": "PG-TS-010-A01",
+     "text": "부모 테이블 수동 ANALYZE로 통계 갱신(경량 조치)"
+    },
+    {
+     "action_id": "PG-TS-010-A02",
+     "text": "플랜 회귀가 재현되면 확장 통계 객체 재정의 검토(사람 승인)"
+    }
+   ],
+   "situation": "pg_deep_extended_stats_staleness에서 parent_analyze_age_seconds_max가 길게 나타나 확장 통계도 오래됐다고 해석하려는 상황.",
+   "cause_path": "1) CREATE STATISTICS로 생성된 확장 통계 객체는 부모 테이블 ANALYZE 시 함께 갱신됨 2) 그러나 이 지표는 stxrelid(부모 테이블)의 last_analyze/last_autoanalyze 기준 경과시간만 계산하며 pg_statistic_ext 내부의 개별 통계 객체 자체 …",
+   "metric_reason": "parent_analyze_age_seconds_max는 부모 테이블 ANALYZE 경과시간의 proxy(대리값)이며 확장 통계 객체 고유의 freshness 측정값이 아님 - 이 값만으로 '이 확장 통계가 플래너 오판의 직접 원인'이라 확정하면 과잉추론.",
+   "log_evidence": "해당 증상은 표준 DB 오류 로그에 반드시 남는 사건이 아니다. 필요한 설정이 켜져 있고 관련 로그가 전달되는 경우에만 보조 확인한다.",
+   "differential_checks": "parent_analyze_age_seconds_max와 parent_mod_since_analyze_max를 함께 확인; 다중 컬럼 조건 쿼리의 실행계획 회귀가 실제로 관찰되는지 Top SQL과 교차; …",
+   "do_not_conclude": "로그화되지 않음. / 이 지표는 확장 통계 객체 자체의 freshness가 아니라 부모 테이블 ANALYZE 시각의 proxy일 뿐이다. source_sections: collector_sql_sections.json:0.pg_deep_extended_stats_staleness …"
+  },
+  {
+   "case_id": "PG-TS-011",
+   "engine": "postgresql",
+   "title": "pg_stat_io 기반 fsync 지연 - 체크포인터 vs 백엔드 …",
+   "actions": [
+    {
+     "action_id": "PG-TS-011-A01",
+     "text": "relation fsync 증가를 체크포인트·버퍼 쓰기·스토리지 추세로 감별"
+    },
+    {
+     "action_id": "PG-TS-011-A02",
+     "text": "실제 원인이 확인된 경우에만 체크포인트 정책·스토리지 개선을 별도"
+    }
+   ],
+   "situation": "PG16+ 선택 수집의 backend_type/object/context별 fsync 횟수·시간이 기준선 대비 증가해 relation I/O 동기화 부담이 의심된다.",
+   "cause_path": "일반 backend의 relation 파일 fsync는 fsync 요청 큐 포화 등 조건에서 발생할 수 있다. 이 값만으로 체크포인터 지체를 확정할 수 없고 WAL 커밋 sync와도 다른 경로다.",
+   "metric_reason": "PG-094는 fsyncs와 fsync_time의 backend/object/context별 누적값을 선택 수집한다. 동일 reset/시간 창의 증가량으로 횟수·평균 시간을 구하며 track_io_timing 및 NULL/미지원 조건을 확인한다. D목록 opt-in 기본 OFF.",
+   "log_evidence": "해당 증상은 표준 DB 오류 로그에 반드시 남는 사건이 아니다. 필요한 설정이 켜져 있고 관련 로그가 전달되는 경우에만 보조 확인한다.",
+   "differential_checks": "선택 수집·PG 버전·track_io_timing을 확인하고 relation fsync와 pg_stat_wal의 WAL sync를 구별한다. 체크포인트·버퍼/쓰기·스토리지 추세로 원인을 교차 검증한다.",
+   "do_not_conclude": "fsync 지연 자체는 로그화되지 않음. / 미활성 시 상세 차원별 관측이 제한되나 버전별 다른 통계/직접 조회까지 불가능하다는 뜻은 아니다. Aurora에는 일반 PostgreSQL 파일 fsync 해석을 그대로 적용하지 않는다."
+  },
+  {
+   "case_id": "PG-TS-012",
+   "engine": "postgresql",
+   "title": "복제 슬롯 방치로 WAL 디스크 누적",
+   "actions": [
+    {
+     "action_id": "PG-TS-012-A01",
+     "text": "방치 확인된 슬롯 삭제(사람 승인, 비가역적 - 컨슈머 재동기화 필요성"
+    }
+   ],
+   "situation": "pg_std_slot_wal_status에서 특정 슬롯의 wal_status가 lost에 근접하거나 디스크 보존량이 계속 증가.",
+   "cause_path": "1) 복제 슬롯을 사용하는 컨슈머(레플리카/논리구독)가 끊긴 채 슬롯만 남음 2) PostgreSQL은 재개 가능성에 대비해 WAL을 삭제하지 않고 보존 3) 디스크 여유공간이 WAL 누적으로 소진되며 동시에 vacuum horizon도 이 슬롯 때문에 차단될 수 있음.",
+   "metric_reason": "pg_std_slot_wal_status/slot_retention_summary는 슬롯별 상태·보존량 제공 - 컨슈머 생존 여부는 pg_std_subscription_workers(논리) 또는 물리 레플리카 연결 상태와 결합 필요.",
+   "log_evidence": "해당 증상은 표준 DB 오류 로그에 반드시 남는 사건이 아니다. 필요한 설정이 켜져 있고 관련 로그가 전달되는 경우에만 보조 확인한다.",
+   "differential_checks": "슬롯별 wal_status/디스크 사용량 추세; 컨슈머 생존 확인(구독/레플리카 연결 상태); pg_std_vacuum_horizon과 교차해 horizon 차단 동반 여부 확인",
+   "do_not_conclude": "슬롯 방치 자체는 로그화되지 않음. / 슬롯 삭제는 비가역적 - 단순 디스크 압박만으로 즉시 삭제를 권고하면 데이터 공백을 유발할 수 있음."
+  },
+  {
+   "case_id": "PG-TS-013",
+   "engine": "postgresql",
+   "title": "Standby 복제 충돌(쿼리 취소)",
+   "actions": [
+    {
+     "action_id": "PG-TS-013-A01",
+     "text": "hot_standby_feedback 활성화 검토(단 Primary의 vacuum horizon을"
+    },
+    {
+     "action_id": "PG-TS-013-A02",
+     "text": "max_standby_streaming_delay 상향 검토(설정변경)"
+    }
+   ],
+   "situation": "pg_std_replication_conflicts에서 confl_* 계열 카운트 증가, standby에서 쿼리 취소 발생.",
+   "cause_path": "1) Primary의 VACUUM이 standby에서 아직 읽고 있는 row version을 회수(또는 DDL 수행) 2) standby가 max_standby_streaming_delay를 초과하면 해당 쿼리를 강제 취소 3) 분석/리포팅 워크로드가 반복적으로 끊기는 현상.",
+   "metric_reason": "pg_std_replication_conflicts는 충돌 유형별 카운트만 제공 - 어떤 쿼리가 취소됐는지는 standby측 로그 필요.",
+   "log_evidence": "error-log(standby, canceling statement due to conflict with recovery)",
+   "differential_checks": "confl_* 유형별 추세; hot_standby_feedback 설정 여부; max_standby_streaming_delay 현재값",
+   "do_not_conclude": "로그 없이는 어떤 쿼리가 취소됐는지 알 수 없음. / hot_standby_feedback을 켜면 standby 쿼리 취소는 줄지만 Primary의 vacuum horizon이 지연되어 bloat이 증가할 수 있음 - 한 케이스의 해법이 다른 케이스(비상 …"
+  },
+  {
+   "case_id": "PG-TS-014",
+   "engine": "postgresql",
+   "title": "논리복제 구독 에러/정체",
+   "actions": [
+    {
+     "action_id": "PG-TS-014-A01",
+     "text": "충돌 레코드 해소 후 구독 재개(사람 승인)"
+    },
+    {
+     "action_id": "PG-TS-014-A02",
+     "text": "반복 시 발행/구독측 스키마 동기화 점검"
+    }
+   ],
+   "situation": "pg_std_logical_replication_errors에서 구독 워커 에러 반복, pg_std_subscription_workers의 최종 수신 경과시간 비정상 증가.",
+   "cause_path": "1) 구독 측에서 충돌 데이터(제약 위반 등) 또는 스키마 불일치 발생 2) apply 워커가 에러로 중단되고 재시도만 반복 3) 수동 개입(충돌 해소/스킵) 없이는 자동 복구 안 됨.",
+   "metric_reason": "pg_std_subscription_workers는 클러스터 범위 집계 - 특정 구독 하나를 지목하려면 추가 확인 필요, 클러스터 전체로 뭉뚱그려 특정 구독을 단정하면 과잉추론.",
+   "log_evidence": "error-log(logical replication worker 에러 상세)",
+   "differential_checks": "logical_replication_errors 반복 여부; error-log에서 구체 충돌 레코드/제약 확인; subscription_workers 경과시간이 클러스터 범위임을 감안해 영향 구독 개별 확인(온디맨드)",
+   "do_not_conclude": "로그 없이는 어떤 레코드/제약이 충돌했는지 알 수 없음. / subscription_workers가 클러스터 범위 지표이므로 특정 구독을 원인으로 지목하려면 이 지표 하나만으로는 부족함."
+  },
+  {
+   "case_id": "PG-TS-015",
+   "engine": "postgresql",
+   "title": "FK 토폴로지 복잡도로 인한 연쇄 잠금/검증 비용",
+   "actions": [
+    {
+     "action_id": "PG-TS-015-A01",
+     "text": "자식 FK 컬럼 인덱스 존재 여부 점검"
+    },
+    {
+     "action_id": "PG-TS-015-A02",
+     "text": "과도한 FK 체인은 스키마 재설계 후보로 플래그(실행은 사람 승인)"
+    }
+   ],
+   "situation": "pg_deep_fk_topology에서 특정 부모 테이블의 자식 FK out-degree가 비정상적으로 큼.",
+   "cause_path": "1) 부모 테이블 UPDATE/DELETE 시 다수 자식 테이블에 대한 FK 검증이 연쇄적으로 실행 2) 자식 수가 많을수록 각 자식에 대한 락 획득/인덱스 스캔이 누적되어 트랜잭션 지연 증가 3) 이는 블로킹 체인(PG-017)의 근본 원인이 FK 설계에 있을 수 있음을 시사.",
+   "metric_reason": "pg_deep_fk_topology는 루트 FK 수/미검증 FK/최대 in·out degree 집계 - 특정 부모-자식 쌍 상세는 PG-102(온디맨드 수동)로만 확인 가능.",
+   "log_evidence": "해당 증상은 표준 DB 오류 로그에 반드시 남는 사건이 아니다. 필요한 설정이 켜져 있고 관련 로그가 전달되는 경우에만 보조 확인한다.",
+   "differential_checks": "최대 out-degree 부모 테이블 식별; 해당 테이블 UPDATE/DELETE 빈도 및 지연 추세와 교차; PG-102로 부모-자식 상세 온디맨드 확인",
+   "do_not_conclude": "로그화되지 않음. / degree가 높다고 즉시 문제는 아니며 실제 변경 빈도가 낮으면 영향이 작음 - Top SQL과 결합 없이 단정하면 과잉추론."
+  },
+  {
+   "case_id": "PG-TS-016",
+   "engine": "postgresql",
+   "title": "미사용 인덱스 제거 안전성 검증",
+   "actions": [
+    {
+     "action_id": "PG-TS-016-A01",
+     "text": "중복·과잉이 확인되고 제약과 업무 쿼리에 영향 없는 인덱스만 승인 후"
+    },
+    {
+     "action_id": "PG-TS-016-A02",
+     "text": "scope_skipped 또는 의존성 미확인은 제거 판단 보류"
+    }
+   ],
+   "situation": "idx_scan=0인 인덱스가 식별되지만 유니크/PK/FK 참조 제약 때문에 단순 삭제가 불가능한 경우.",
+   "cause_path": "관측 구간 idx_scan=0은 미사용 후보이며 영구 미사용의 증명이 아니다. 중복·과잉 인덱스는 읽기 이득 없이 쓰기·WAL·공간 비용을 추가할 수 있다. 제약·replica identity·내부 의존성은 제거를 제한한다.",
+   "metric_reason": "pg_deep_index_drop_safety는 blocked/duplicate_candidate/needs_review/in_use별 개수·검토 바이트를 제공한다. drop_scope는 대상 수와 5,000개 초과 시 scope_skipped만 제공하며 영향받는 쿼리 목록이 아니다.",
+   "log_evidence": "해당 증상은 표준 DB 오류 로그에 반드시 남는 사건이 아니다. 필요한 설정이 켜져 있고 관련 로그가 전달되는 경우에만 보조 확인한다.",
+   "differential_checks": "scope_skipped=0인지 선행 확인; duplicate_candid ate/needs_review는 후보 수일 뿐 개별 인덱스 안전 인증 아님; …",
+   "do_not_conclude": "로그화되지 않음. / 수집 SQL의 동일성 후보 판정은 표현식 등 모든 의미 동등성을 증명하지 않는다. 통계 리셋·짧은 관측기간·다른 노드 조회를 확인한다. 5,000개 초과 시 판정 행 없음은 문제 없음이 아니다."
+  },
+  {
+   "case_id": "PG-TS-017",
+   "engine": "postgresql",
+   "title": "커밋/롤백 비율 악화(애플리케이션 에러 신호)",
+   "actions": [
+    {
+     "action_id": "PG-TS-017-A01",
+     "text": "DB 변경이 아닌 애플리케이션 로직/제약 설계 재검토 권고"
+    }
+   ],
+   "situation": "pg_rt_database_counters의 xact_rollback 비중이 xact_commit 대비 비정상적으로 상승.",
+   "cause_path": "1) 애플리케이션 로직 오류/제약 위반/낙관적 동시성 충돌이 반복되어 트랜잭션이 커밋되지 못하고 롤백됨 2) 롤백된 작업은 재시도되는 경우가 많아 전체 처리량 중 유효 작업 비율이 낮아짐 3) DB 성능 문제가 아니라 애플리케이션/데이터 품질 문제일 가능성이 높음.",
+   "metric_reason": "xact_commit/xact_rollback은 DB 전역 집계 - 어떤 제약을 어떤 쿼리가 위반했는지는 에러 로그가 있어야 확인 가능.",
+   "log_evidence": "error-log(제약 위반/권한 거부 등 구체 에러, 조건: 로그 수집 활성 시)",
+   "differential_checks": "rollback/commit 비율 추세; error-log에서 반복되는 제약/권한 에러 패턴 확인",
+   "do_not_conclude": "로그 없이는 rollback 상승의 구체 원인(제약 위반 vs 동시성 충돌 vs 명시적 ROLLBACK)을 구분할 수 없음. / 롤백 비율 상승 자체는 DB 엔진 결함이 아님 - 성능 튜닝 대상으로 오인해 DB 설정을 조정하면 근본 원인을 놓침."
+  },
+  {
+   "case_id": "PG-TS-018",
+   "engine": "postgresql",
+   "title": "권한/인증 실패 반복(조건부 로그, 보안 신호)",
+   "actions": [
+    {
+     "action_id": "PG-TS-018-A01",
+     "text": "반복 패턴이 의심되면 pg_hba.conf 접근 제어 재검토(설정변경, 보안팀"
+    },
+    {
+     "action_id": "PG-TS-018-A02",
+     "text": "애플리케이션 자격증명 회전/오류 수정 권고"
+    }
+   ],
+   "situation": "에러 로그에 password authentication failed 또는 permission denied 라인이 반복 기록(로그 수집이 활성화된 경우에 한함).",
+   "cause_path": "1) 애플리케이션 자격증명 오류 또는 무단 접근 시도가 반복됨 2) 매 시도마다 인증 처리 비용이 소모되며 반복 빈도가 높으면 연결 자원 소모로 이어질 수 있음 3) 메트릭(연결 수)만으로는 원인이 보안 문제인지 설정 오류인지 알 수 없음.",
+   "metric_reason": "이 범주는 메트릭으로는 식별되지 않으며 에러 로그가 핵심 증거 - 로그 수집이 꺼져 있으면 이 케이스 전체가 진단 불가.",
+   "log_evidence": "error-log(password authentication failed, permission denied, pg_hba.conf 거부 라인) - 단 로그 수집이 활성화되어 있을 때만 확보 가능",
+   "differential_checks": "error-log에서 실패 유형별 반복 패턴 확인(로그 활성 전제); 짧은 시간 내 반복 횟수(brute-force 의심 패턴) 실패유형: 첫 줄+severity 완전일치만 근거(확정 아님)",
+   "do_not_conclude": "로그가 수집되지 않으면 연결 실패의 성격(인증 실패/권한 거부/한도 초과)을 전혀 구분할 수 없어 보안 사고 여부 판단이 불가능. / 메트릭만으로는 이 범주를 전혀 식별할 수 없으며 로그 미수집 시 진단 불가로만 보고해야 함 - 메트릭 공백을 근거로 …"
+  },
+  {
+   "case_id": "PG-TS-019",
+   "engine": "postgresql",
+   "title": "디스크 풀로 인한 쓰기 중단/PANIC(조건부 로그)",
+   "actions": [
+    {
+     "action_id": "PG-TS-019-A01",
+     "text": "임시파일·보존 WAL·데이터 증가 원인을 구분하고 안전한 보존정책/쿼리"
+    },
+    {
+     "action_id": "PG-TS-019-A02",
+     "text": "슬롯은 실제 소비자·재동기화 영향을 확인하고 승인 후 처리하며"
+    }
+   ],
+   "situation": "지원 제품에서 CloudWatch 스토리지 여유 감소가 선행 신호이며, No space left on device/PANIC 로그가 발생하면 이미 쓰기 실패로 진행했을 수 있다.",
+   "cause_path": "1) WAL 또는 테이블 데이터 증가가 디스크 여유공간을 계속 소비 2) 여유공간이 바닥나면 WAL 쓰기가 실패하며 데이터 일관성을 지키기 위해 PANIC 후 재시작 3) 재시작 시 WAL replay로 복구되며 공간이 확보되지 않으면 재발.",
+   "metric_reason": "PG-084의 CW 경로가 활성인 RDS PostgreSQL은 FreeStorageSpace로 사전 경고가 가능하다. Aurora의 FreeLocalStorage는 인스턴스 로컬 임시 공간이며 클러스터 공유 데이터 볼륨 여유가 아니다. DB 크기는 사용량 보조 신호일 뿐 두 여유량을 대체하지 않는다.",
+   "log_evidence": "error-log(No space left on device, PANIC, WAL replay 라인) - 로그 수집 활성 시",
+   "differential_checks": "제품·측정 저장영역·활성 경로·최신성 확인; 로컬 임시파일/WAL/데이터 볼륨을 구별; 공간 소진 속도와 쓰기량·슬롯 보존량 대조; Aurora 공유 볼륨은 별도 해당 지표와 한도 확인",
+   "do_not_conclude": "CW 여유공간 지표가 유효하면 로그 없이도 공간 소진 위험을 경고할 수 있다. 로그가 없으면 PANIC 원인 확정은 제한된다. EC2/외부 DB는 별도 호스트 공간 수집이 없으면 이 선행 신호가 없다. …"
+  },
+  {
+   "case_id": "PG-TS-020",
+   "engine": "postgresql",
+   "title": "체크섬 오류/데이터 손상 의심(조건부 로그, data_checksum…",
+   "actions": [
+    {
+     "action_id": "PG-TS-020-A01",
+     "text": "관련 오류와 대상 릴레이션·백업 상태 확인 뒤 복구 런북을"
+    },
+    {
+     "action_id": "PG-TS-020-A02",
+     "text": "데이터 손상 확인 전 트래픽 차단·복제본 교체·복구 작업은 실행하지 않음"
+    }
+   ],
+   "situation": "에러 로그에 invalid page in block, checksum verification failed 등 데이터 손상 라인 기록(data_checksums 활성 및 로그 수집 활성 시에만 …",
+   "cause_path": "1) 스토리지 계층의 silent corruption, 비정상 종료 중 불완전한 쓰기, 하드웨어 결함으로 특정 페이지가 손상 2) data_checksums가 활성화된 클러스터에서는 해당 페이지 접근 시 체크섬 불일치로 즉시 에러 반환 3) 복구에는 해당 릴레이션의 백업 복원 또는 복제본 재동기화가 …",
+   "metric_reason": "이 범주는 메트릭으로 사전 예측이 거의 불가능 - data_checksums 활성 여부가 전제조건이며 비활성 클러스터에서는 손상이 조용히 진행되어 에러조차 발생하지 않을 수 있음.",
+   "log_evidence": "error-log(checksum verification failed, invalid page in block N of relation) - data_checksums 활성 및 로그 수집 활성 시",
+   "differential_checks": "data_checksums 활성 여부 확인(전제조건, 선행); 에러 로그에서 손상 페이지/릴레이션 식별; 해당 릴레이션 백업 최신성 확인",
+   "do_not_conclude": "data_checksums가 비활성화된 클러스터에서는 손상이 로그에도 나타나지 않고 조용히 진행될 수 있어 로그 없음이 손상 없음을 의미하지 않음. / 에러 로그가 없거나 체크섬 검증이 비활성이면 손상 여부는 확인되지 않는다. …"
+  },
+  {
+   "case_id": "PG-TS-021",
+   "engine": "postgresql",
+   "title": "크래시 복구(WAL Replay) 및 OOM 재시작(조건부 로그)",
+   "actions": [
+    {
+     "action_id": "PG-TS-021-A01",
+     "text": "재발 방지를 위해 메모리 설정(shared_buffers/work_mem 총합)"
+    },
+    {
+     "action_id": "PG-TS-021-A02",
+     "text": "OOM 의심 시 호스트 메모리 여유 확보"
+    }
+   ],
+   "situation": "에러 로그에 database system was not properly shut down 및 redo starts/ends at 라인 기록, 재시작 전후 database_counters가 …",
+   "cause_path": "1) OOM Killer, 강제 종료, 하드웨어 장애로 postgres가 비정상 종료 2) 재기동 시 WAL을 마지막 체크포인트부터 재생(redo)하여 일관성 복구 3) 복구 시간은 마지막 체크포인트 이후 WAL 양에 비례, 복구 중 서비스 불가.",
+   "metric_reason": "메트릭 시계열의 불연속(gap)만으로는 재시작 원인(OOM/강제종료/정상 유지보수)을 구분할 수 없음 - 에러 로그가 유일한 1차 증거이며 로그 미수집 시 원인 불명으로만 보고해야 함.",
+   "log_evidence": "error-log(database system was not properly shut down, redo starts at, redo done at) - 로그 수집 활성 시; …",
+   "differential_checks": "에러 로그에서 shutdown/redo 타임스탬프 및 사유 확인(로그 활성 전제); 재시작 직전 호스트 메모리 추세로 OOM 가능성 보조 확인; …",
+   "do_not_conclude": "로그 미보존/미수집 시 재시작 원인 재구성 불가 - 메트릭 공백만으로 OOM/디스크/강제종료를 구분해 단정하면 거짓 추론. / 에러 로그가 없으면(no_logs) 재시작 원인은 불명으로만 보고해야 하며 메트릭 공백을 근거로 특정 원인을 단정하면 거짓 추론."
+  },
+  {
+   "case_id": "PG-TS-022",
+   "engine": "postgresql",
+   "title": "제약 위반으로 반복 실패하는 애플리케이션 쿼리(조건부 로그)",
+   "actions": [
+    {
+     "action_id": "PG-TS-022-A01",
+     "text": "DB 변경이 아닌 애플리케이션 로직 수정(중복 체크/트랜잭션 재시도"
+    }
+   ],
+   "situation": "에러 로그에 duplicate key value violates unique constraint, violates foreign key constraint 등이 반복 기록(로그 수집 활성 시).",
+   "cause_path": "1) 애플리케이션 로직 오류 또는 동시성 경합(동일 유니크 키 동시 삽입 등)으로 제약을 위반하는 SQL이 반복 실행 2) PostgreSQL이 즉시 에러로 거부 3) 반복 재시도가 많으면 처리량 낭비와 xact_rollback 비율 상승으로 연결.",
+   "metric_reason": "이 범주는 성능 메트릭으로는 거의 드러나지 않음(실패가 빠르게 완료됨) - xact_rollback 비율 상승이 간접 신호가 될 수 있으나 구체 제약명은 로그에만 있음.",
+   "log_evidence": "error-log(제약 위반 상세: constraint명/테이블명 포함) - 로그 수집 활성 시",
+   "differential_checks": "error-log에서 반복되는 constraint명/테이블명 패턴(로그 활성 전제); database_counters의 xact_rollback 비중 동반 추세",
+   "do_not_conclude": "로그가 수집되지 않으면 어떤 제약이 어떤 테이블에서 위반되는지 전혀 알 수 없음 - xact_rollback 상승만으로는 원인 구분 불가. / 메트릭만으로는 이 전체 범주가 진단 불가 영역 - 로그가 유일한 원인 증거이며 로그 미수집 시 완전히 불명으로 …"
+  },
+  {
+   "case_id": "PG-TS-023",
+   "engine": "postgresql",
+   "title": "연결 슬롯 소진과 연결 풀 과다",
+   "actions": [
+    {
+     "action_id": "PG-TS-023-A01",
+     "text": "앱의 연결 반환 누락을 수정하고 풀 상한·대기시간을 합산 용량에 맞춰"
+    },
+    {
+     "action_id": "PG-TS-023-A02",
+     "text": "메모리 여유를 검증한 뒤 DB 연결 한도 또는 풀러 도입을 별도 계획"
+    }
+   ],
+   "situation": "새 연결이 거부되거나 앱 연결 대기 시간이 늘고 DB 연결 수가 설정 한도에 근접한다.",
+   "metric_reason": "현재 세션·상태 분포와 예약을 뺀 client-backend 예산을 비교한다. 유효 관측에서 headroom 0은 예산 여유 소진, 음수는 초과다. 가시성 제한의 NULL/NO_DATA는 0이 아니다. 접속 거부 원인은 확정하지 못하며 현재 idle·건수는 PI 구간 평균 AAS와 다르다.",
+   "log_evidence": "연결/해제·인증 로그가 켜져 있으면 거부 사유와 연결 churn을 확인한다. 앱 풀 대기는 DB 서버 로그에 남지 않을 수 있다.",
+   "differential_checks": "예약 연결과 관리용 접근 여유, 앱별 풀 상한·총 인스턴스 수·대기열·연결 반환을 점검한다. 수집기 계정도 접속할 수 없어 결측될 수 있다.",
+   "do_not_conclude": "수치로 포화 후보는 볼 수 있지만 풀별 누수·클라이언트 귀속은 앱 설정·추가 조회가 필요하다. / 연결 수 증가만으로 세션 일괄 종료나 max_connections 증설을 정당화하지 않는다. …"
+  },
+  {
+   "case_id": "PG-TS-024",
+   "engine": "postgresql",
+   "title": "CPU·메모리/스왑 리소스 압력 분리",
+   "actions": [
+    {
+     "action_id": "PG-TS-024-A01",
+     "text": "원인 SQL과 동시성을 줄이는 앱·쿼리 개선을 우선 검토"
+    },
+    {
+     "action_id": "PG-TS-024-A02",
+     "text": "부하 기준선을 측정한 뒤 메모리 설정 및 인스턴스 용량 변경을 계획"
+    }
+   ],
+   "situation": "CPU 또는 OS load가 높아지고 FreeableMemory 감소·스왑 증가와 함께 응답 지연이 나타난다.",
+   "cause_path": "다수 backend와 sort/hash 작업은 동시 메모리 요구를 늘린다. 실행 가능 프로세스 증가는 CPU 큐를, I/O 대기 증가는 Linux load를 높일 수 있으며 둘의 해결책은 다르다.",
+   "metric_reason": "CPUUtilization·load average·FreeableMemory·SwapUsage를 동일 인스턴스/시간에 비교한다. FreeableMemory 감소는 캐시 사용일 수도 있고, 기존 SwapUsage가 남아 있다는 사실만으로 현재 swapping을 확정하지 않는다.",
+   "log_evidence": "OOM·프로세스 종료는 PostgreSQL 로그와 OS/RDS 이벤트에서 교차 확인한다. 서버 로그에 메모리 압력의 모든 원인이 남지는 않는다.",
+   "differential_checks": "vCPU 대비 runnable/load·I/O 대기·메모리 회수·swap-in/out 및 동시 SQL 수를 확인한다. work_mem은 서버 전체 고정 예산이 아니라 연산/worker별 사용 가능량임을 고려한다.",
+   "do_not_conclude": "호스트 추세로 자원 압력 후보는 분리할 수 있으나 어떤 SQL·프로세스가 소모했는지 별도 관측이 필요하다. / 일반 EC2/외부 PostgreSQL에는 RDS CloudWatch 지표가 자동 존재하지 않는다. …"
+  },
+  {
+   "case_id": "PG-TS-025",
+   "engine": "postgresql",
+   "title": "Top SQL의 시간 기여와 호출량 분리",
+   "actions": [
+    {
+     "action_id": "PG-TS-025-A01",
+     "text": "가장 영향 큰 SQL 조사 순위 작성"
+    }
+   ],
+   "situation": "전체 시간·평균시간·호출수와 CPU 비교",
+   "cause_path": "pg_stat_statements는 쿼리를 정규화(리터럴 제거)해 누적 시간/호출수를 집계하므로 특정 세션이 아닌 쿼리 패턴 단위로 집계된다.",
+   "metric_reason": "시간/호출수 counter(reset), 평균시간 파생 gauge·CPU 호스트 gauge. 보유 PG 2표본→PROD/WS 체인 report-only; 교집합만·전체부하 아님·자동수집/신뢰도/조치 상승 없음.",
+   "log_evidence": "log_min_duration_statement 이상인 느린 쿼리는 통합 로그에 별도 기록될 수 있음",
+   "differential_checks": "정규화 SQL·리셋·정렬축 확인",
+   "do_not_conclude": "reset 전 이력·세션 전문 재구성 불가. 보유 PG 2표본만 체인 report-only 소비; PROD cpu_spike/WS 선택입력, 자동수집 아님. PI 기간/차원 차이·workload_total=None."
+  },
+  {
+   "case_id": "PG-TS-026",
+   "engine": "postgresql",
+   "title": "JIT 컴파일 비용 재평가",
+   "actions": [
+    {
+     "action_id": "PG-TS-026-A01",
+     "text": "쿼리/세션 단위 JIT 설정 변경 검토"
+    }
+   ],
+   "situation": "JIT 시간/plan time이 실행시간 대비 높음",
+   "cause_path": "JIT 컴파일은 실행 전 추가 컴파일 단계를 거쳐 반복 실행 비용을 줄이려 하지만, 단발성/경량 쿼리에서는 컴파일 오버헤드가 실행시간을 초과할 수 있다.",
+   "metric_reason": "pg_stat_statements의 jit_* 시간과 total_plan_time은 reset 가능한 누적 밀리초 값이며, mean_plan_time 등 평균은 파생값이다. total/mean을 구별하고 동일 기간의 calls·실행시간과 비교한다. …",
+   "log_evidence": "EXPLAIN (ANALYZE) 로그 또는 수동 실행 결과에 JIT 타이밍 노출, 기본 로그에는 불포함",
+   "differential_checks": "해당 쿼리 계획·버전·설정 확인",
+   "do_not_conclude": "JIT/계획 타이밍이 미계측이면 0이나 컬럼 부재가 나올 수 있다. 로그 없이도 활성 통계로 비용 후보를 찾을 수 있으나 전체 실행계획은 별도 확인이 필요하다. / track=all은 중첩 문장 수집 범위이며 계획 타이밍 활성화와 다른 설정이다. …"
+  },
+  {
+   "case_id": "PG-TS-027",
+   "engine": "postgresql",
+   "title": "I/O 집중 SQL 개선",
+   "actions": [
+    {
+     "action_id": "PG-TS-027-A01",
+     "text": "필터·인덱스·캐시 이용 개선"
+    }
+   ],
+   "situation": "쿼리별 블록·읽기시간 증가와 호스트 I/O 지연",
+   "cause_path": "shared_buffers에서 찾지 못한 블록을 읽으면 OS 캐시 또는 스토리지에서 가져온다. shared_blks_read가 증가해도 모두 물리 디스크 I/O는 아니므로 block timing·OS/RDS I/O·실행계획으로 병목을 구별한다.",
+   "metric_reason": "블록 수는 누적 counter, 읽기시간은 track_io_timing 활성 시에만 수집되는 opt-in 성격의 누적값.",
+   "log_evidence": "느린 쿼리 로그와 결합 가능하나 I/O 시간 자체는 로그에 기본 노출 안됨",
+   "differential_checks": "pg_stat_statements/DI 차원·인덱스·계획 확인",
+   "do_not_conclude": "track_io_timing 비활성 시 I/O 시간 분해 불가 / 블록 읽기만으로 인덱스 누락 확정 금지"
+  },
+  {
+   "case_id": "PG-TS-028",
+   "engine": "postgresql",
+   "title": "스캔 증가 테이블 인덱스 설계",
+   "actions": [
+    {
+     "action_id": "PG-TS-028-A01",
+     "text": "대상 테이블 CREATE INDEX CONCURRENTLY 제안"
+    }
+   ],
+   "situation": "seq scan·테이블 I/O와 특정 SQL 시간 증가",
+   "cause_path": "인덱스가 없거나 선택도가 낮으면 planner가 순차 스캔(seq scan)을 선택해 테이블 전체를 읽으며 I/O와 CPU가 함께 증가한다.",
+   "metric_reason": "seq_scan/seq_tup_read는 누적 counter(rate 적용), 테이블 I/O는 블록 단위 counter.",
+   "log_evidence": "느린 쿼리 로그에 EXPLAIN 없이는 seq scan 여부 직접 노출 안됨",
+   "differential_checks": "실제 조건절·계획·테이블 크기·기존 인덱스 확인",
+   "do_not_conclude": "실제 실행계획 확인 없이는 인덱스 누락을 메트릭만으로 확정 불가 / 작은 테이블의 seq scan은 정상일 수 있음"
+  },
+  {
+   "case_id": "PG-TS-029",
+   "engine": "postgresql",
+   "title": "통계 노후 테이블 ANALYZE 계획",
+   "actions": [
+    {
+     "action_id": "PG-TS-029-A01",
+     "text": "지정 테이블 ANALYZE 제안"
+    }
+   ],
+   "situation": "DML 변화와 analyze 오래됨, SQL 시간 악화",
+   "cause_path": "planner는 pg_statistic 통계를 기반으로 카디널리티를 추정하므로, DML로 데이터 분포가 바뀌었는데 ANALYZE가 지연되면 추정이 틀어져 비효율 계획이 선택된다.",
+   "metric_reason": "n_mod_since_analyze는 gauge(추정치), last_analyze는 timestamp 컨텍스트, SQL 시간은 pg_stat_statements counter.",
+   "log_evidence": "log_autovacuum_min_duration 이상이면 autoanalyze 수행 로그 기록",
+   "differential_checks": "pg_stat reset·카디널리티 추정과 진행 작업 확인",
+   "do_not_conclude": "수동 analyze 미기록 시 통계 노후 여부는 n_mod_since_analyze로만 추정 / analyze 시 계획 변경 위험"
+  },
+  {
+   "case_id": "PG-TS-030",
+   "engine": "postgresql",
+   "title": "dead tuple 누적 테이블 일반 VACUUM",
+   "actions": [
+    {
+     "action_id": "PG-TS-030-A01",
+     "text": "일반 VACUUM 대상·업무 창 제안"
+    }
+   ],
+   "situation": "dead tuple 증가·vacuum 지연·horizon 이상",
+   "cause_path": "UPDATE/DELETE는 이전 튜플을 즉시 삭제하지 않고 dead tuple로 남기며, VACUUM이 이를 회수해 공간을 재사용 가능하게 만든다.",
+   "metric_reason": "n_dead_tup은 gauge(현재 추정치), last_vacuum/autovacuum_count는 타임스탬프/counter 컨텍스트.",
+   "log_evidence": "log_autovacuum_min_duration 이상 autovacuum 실행 시 세부 로그(회수량/소요시간) 기록",
+   "differential_checks": "작업 중 vacuum·장기 트랜잭션·slot horizon 확인",
+   "do_not_conclude": "수동 VACUUM은 기본적으로 로그에 남지 않을 수 있음(세션 로그 설정 의존) / VACUUM은 파일 크기 즉시 축소 아님"
+  },
+  {
+   "case_id": "PG-TS-031",
+   "engine": "postgresql",
+   "title": "테이블 bloat 재작성 실익 평가",
+   "actions": [
+    {
+     "action_id": "PG-TS-031-A01",
+     "text": "REWRITE/VACUUM FULL 대안의 비용 비교"
+    }
+   ],
+   "situation": "bloat 추정과 저장 공간 부족 동반",
+   "cause_path": "MVCC로 남는 dead tuple·페이지 단편화가 누적되면 테이블/인덱스 파일에 bloat(미회수 공간)가 생기며, VACUUM은 공간을 재사용 가능하게 할 뿐 파일을 즉시 줄이지 않는다.",
+   "metric_reason": "bloat 추정치는 통계 기반 근사 gauge(실측 아님), pgstattuple 기반 정확값은 opt-in 함수 호출로만 얻는 실측 gauge.",
+   "log_evidence": "VACUUM FULL/REWRITE 수행 시 로그에 소요시간 기록 가능, bloat 자체는 로그화 안됨",
+   "differential_checks": "PG-036 pgstattuple은 opt-in, 파일 반환·락/공간 확인",
+   "do_not_conclude": "pgstattuple 미실행 시 추정 bloat와 실제 bloat의 오차는 메트릭만으로 검증 불가 / 추정값만으로 FULL 실행 금지, 현행 FULL stub"
+  },
+  {
+   "case_id": "PG-TS-032",
+   "engine": "postgresql",
+   "title": "인덱스 재구축 필요성 판별",
+   "actions": [
+    {
+     "action_id": "PG-TS-032-A01",
+     "text": "REINDEX CONCURRENTLY 적용성 평가"
+    }
+   ],
+   "situation": "크기 증가·읽기비용과 인덱스 사용 패턴",
+   "cause_path": "인덱스도 테이블처럼 MVCC 버전 누적으로 bloat가 발생하며, 크기 증가와 조회 비용 상승이 동반되면 재구축(REINDEX)이 필요할 수 있다.",
+   "metric_reason": "인덱스 크기는 gauge(스냅샷), idx_blks_read 등은 counter. bloat 실측은 pgstattuple opt-in.",
+   "log_evidence": "REINDEX CONCURRENTLY 수행 로그 외 bloat 자체는 비로그 신호",
+   "differential_checks": "실제 bloat/손상·버전·여유공간 확인",
+   "do_not_conclude": "실측 없이는 크기 증가가 bloat인지 데이터 증가인지 구분 불가 / 현재 지표만으로 bloat 실측 불가"
+  },
+  {
+   "case_id": "PG-TS-033",
+   "engine": "postgresql",
+   "title": "HOT update 개선과 fillfactor 검토",
+   "actions": [
+    {
+     "action_id": "PG-TS-033-A01",
+     "text": "테이블별 fillfactor/인덱스 구조 조정안"
+    }
+   ],
+   "situation": "UPDATE↑·HOT 비율↓·쓰기 비용↑",
+   "cause_path": "HOT(Heap-Only Tuple) update는 인덱스 키가 바뀌지 않는 UPDATE를 같은 페이지 내에서 처리해 인덱스 갱신을 생략한다. fillfactor가 너무 높으면 페이지 여유 공간이 없어 HOT이 실패하고 일반 update로 전환된다.",
+   "metric_reason": "n_tup_hot_upd/n_tup_upd는 누적 counter, HOT 비율은 둘의 파생 gauge.",
+   "log_evidence": "HOT 실패 여부는 로그화되지 않음",
+   "differential_checks": "인덱스 열 변경·페이지 여유·테이블 구조 확인",
+   "do_not_conclude": "실제 어떤 컬럼 변경이 HOT을 막았는지는 메트릭으로 알 수 없음, 스키마 확인 필요 / 재작성·부하와 저장공간 비용"
+  },
+  {
+   "case_id": "PG-TS-034",
+   "engine": "postgresql",
+   "title": "WAL 쓰기·fsync 병목 완화",
+   "actions": [
+    {
+     "action_id": "PG-TS-034-A01",
+     "text": "대량 쓰기 배치·스토리지 용량 조정"
+    }
+   ],
+   "situation": "WAL bytes/writes와 sync 지연·디스크 지연 동반",
+   "cause_path": "일반 PostgreSQL에서 동기 커밋은 설정에 따른 WAL 영속화 완료를 기다린다. 쓰기량·WAL flush 지연이 증가하면 커밋 대기가 늘 수 있지만 synchronous_commit/복제 정책과 Aurora의 분산 로그 스토리지 경로를 따로 확인해야 한다.",
+   "metric_reason": "pg_stat_wal의 wal_bytes는 바이트, wal_write·wal_sync는 횟수인 누적값이다. 시간 차이를 적용해 처리율·횟수율을 계산한다. wal_write_time·wal_sync_time은 track_wal_io_timing 조건부이며 pg_stat_io relation fsync …",
+   "log_evidence": "log_checkpoints 등으로 간접 유추 가능하나 fsync 자체 전문 로그는 기본 없음",
+   "differential_checks": "PG 버전·track_wal_io_timing·통계 reset과 synchronous_commit 설정을 확인한다. WAL 대기와 데이터 파일 I/O, 동기 복제 응답 대기를 감별한다.",
+   "do_not_conclude": "WAL 통계와 대기·I/O 시계열로 병목 후보를 볼 수 있다. 통계 버전/타이밍 설정이 없으면 sync 소요시간의 상세 분해는 제한된다. / WAL 카운터와 pg_stat_io relation I/O의 단위/범위가 다르다. …"
+  },
+  {
+   "case_id": "PG-TS-035",
+   "engine": "postgresql",
+   "title": "SLRU 경합 원인 분리",
+   "actions": [
+    {
+     "action_id": "PG-TS-035-A01",
+     "text": "관련 워크로드/용량 문제 조사"
+    }
+   ],
+   "situation": "SLRU miss/I/O와 대기·부하 증가",
+   "cause_path": "SLRU(Simple LRU)는 commit log 등 보조 상태를 캐시하는 공유 메모리 영역이며, 캐시가 작거나 접근이 몰리면 miss가 늘어 I/O와 잠금 대기가 증가한다.",
+   "metric_reason": "pg_stat_slru의 blks_hit/blks_read/blks_written 등은 SLRU 이름별 누적 카운터다. miss라는 별도 필드로 가정하지 않고 blks_read를 hit와 비교한다. 현재 대기 세션 수는 순간 집계이고 해당 SLRU I/O와 원인이 일치하는지는 추가 확인한다.",
+   "log_evidence": "SLRU 경합 자체는 기본 로그에 노출되지 않음",
+   "differential_checks": "PG 버전/카운터 reset·관련 트랜잭션 기능 확인",
+   "do_not_conclude": "특정 SQL/트랜잭션으로의 귀속은 집계 카운터만으로 불가 / SLRU 카운터만으로 특정 SQL 귀속 불가"
+  },
+  {
+   "case_id": "PG-TS-036",
+   "engine": "postgresql",
+   "title": "스트리밍/Global 복제 지연 대응",
+   "actions": [
+    {
+     "action_id": "PG-TS-036-A01",
+     "text": "writer WAL 생산, 전달, reader replay/조회 경합 중 어느 구간이 느린지"
+    },
+    {
+     "action_id": "PG-TS-036-A02",
+     "text": "원인에 맞춰 쓰기 버스트·reader 조회 부하·리소스를 조정 검토하되"
+    }
+   ],
+   "situation": "전송/재생 지연과 WAL 생산 또는 네트워크 상승",
+   "cause_path": "Aurora PostgreSQL은 writer/reader가 공유 스토리지 계층을 통해 데이터를 동기화하는 구조로, 일반 PG의 WAL receiver 기반 streaming replication과 지연 메커니즘이 다르다. WAL 생산량 증가나 네트워크 포화 모두 지연의 원인이 될 수 있다.",
+   "metric_reason": "일반 PG의 LSN 차이는 pg_wal_lsn_diff로 바이트 환산하며 write/flush/replay lag의 시간 값과 다르다. AuroraReplicaLag·Global 관련 지표는 지표별 공식 단위(밀리초 등)·차원과 클러스터/인스턴스 범위를 확인한다. …",
+   "log_evidence": "reader 측 복제 재연결/오류는 통합 로그에 기록될 수 있음",
+   "differential_checks": "Aurora와 일반 streaming 의미·primary/reader 구분",
+   "do_not_conclude": "LSN byte 지표만으로는 실제 체감 지연(초)을 정확히 환산할 수 없음 / LSN byte 차와 시간 지연 직접 비교 금지"
+  },
+  {
+   "case_id": "PG-TS-037",
+   "engine": "postgresql",
+   "title": "WAL archive/receiver 중단 점검",
+   "actions": [
+    {
+     "action_id": "PG-TS-037-A01",
+     "text": "아카이브 복구/스냅샷 점검 이관"
+    }
+   ],
+   "situation": "archiver 실패·receiver 이상과 WAL/공간 상승",
+   "cause_path": "archiver는 완료된 WAL 세그먼트를 장기 보관소로 복사하며 실패 시 PG는 세그먼트를 보존(삭제 불가)해 공간이 계속 증가한다. receiver는 standby가 WAL을 수신하는 프로세스로 archiver와 역할이 다르다.",
+   "metric_reason": "archiver 실패 수는 누적 counter, 보존 WAL 크기는 gauge.",
+   "log_evidence": "archive command 실패는 통합 로그에 오류로 기록됨",
+   "differential_checks": "archiver 경로·reader 역할·로그 확인",
+   "do_not_conclude": "실패 원인(경로/권한/네트워크)은 로그 상세 확인 없이는 메트릭만으로 불명 / 아카이브 누락 상태에서 WAL 제거 금지"
+  },
+  {
+   "case_id": "PG-TS-038",
+   "engine": "postgresql",
+   "title": "복구 prefetch 효율 저하 조사",
+   "actions": [
+    {
+     "action_id": "PG-TS-038-A01",
+     "text": "스토리지·WAL replay 병목 조사"
+    }
+   ],
+   "situation": "복구/standby에서 replay 지연과 읽기 I/O가 늘어 PG15+ recovery prefetch의 활동·진행 거리 확인이 필요하다.",
+   "cause_path": "복구 prefetch는 WAL을 미리 해석하여 이후 필요한 relation 페이지를 비동기로 읽도록 요청한다. 저장소·작업 유형에 따라 도움이 달라지고 카운터만으로 적중률이나 I/O 병목 원인을 확정할 수 없다.",
+   "metric_reason": "pg_stat_recovery_prefetch는 prefetch/hit/skip_* 누적 카운터와 wal_distance/block_distance/io_depth 상태값을 제공한다. 보편적인 miss 카운터·cache hit ratio로 해석하지 않으며 LSN byte 차이와 초 단위 replay …",
+   "log_evidence": "prefetch 관련 세부는 기본 로그에 노출 안됨",
+   "differential_checks": "PG15+·recovery_prefetch 설정·복구 중 대상 여부와 통계 reset을 확인하고 prefetch/skip 추세를 replay 진행·스토리지 I/O와 비교한다.",
+   "do_not_conclude": "PG15 미만은 view_supported=0, 비복구 대상/기능 OFF는 applicable=0 같은 상태로 구별한다. 수집 SQL이 상태를 반환해도 실제 prefetch 활동이 측정되는 것은 아니다. / 운영 primary의 일반 캐시 효율로 오인 금지"
+  },
+  {
+   "case_id": "PG-TS-039",
+   "engine": "postgresql",
+   "title": "카탈로그 테이블 유지관리 우선순위",
+   "actions": [
+    {
+     "action_id": "PG-TS-039-A01",
+     "text": "관리 가능한 카탈로그 vacuum·DDL 빈도 개선"
+    }
+   ],
+   "situation": "시스템 카탈로그 dead tuple/IO 증가",
+   "cause_path": "pg_catalog 시스템 테이블도 일반 테이블처럼 DDL(CREATE/DROP/ALTER)로 변경되며, schema churn이 잦으면 카탈로그에도 dead tuple이 쌓여 vacuum 대상이 된다.",
+   "metric_reason": "카탈로그 테이블의 n_dead_tup/IO는 일반 테이블과 동일한 counter/gauge 체계를 공유.",
+   "log_evidence": "카탈로그 autovacuum도 일반 테이블과 동일 로그 경로 사용",
+   "differential_checks": "카탈로그 객체·기존 vacuum·schema churn 확인",
+   "do_not_conclude": "DDL 빈도의 근본 원인(배포 패턴 등)은 메트릭에 없음 / 시스템 카탈로그 직접 DDL 금지"
+  },
+  {
+   "case_id": "PG-TS-040",
+   "engine": "postgresql",
+   "title": "시퀀스 병목 진단",
+   "actions": [
+    {
+     "action_id": "PG-TS-040-A01",
+     "text": "시퀀스 사용 패턴·캐시 설정 검토"
+    }
+   ],
+   "situation": "sequence block I/O와 대기·CPU 변화",
+   "cause_path": "시퀀스는 nextval 호출 시 캐시된 범위를 소진하면 시퀀스 페이지에 쓰기가 발생하며, 고빈도 INSERT에서 시퀀스 I/O가 경합의 일부를 차지할 수 있다.",
+   "metric_reason": "PG-099는 시퀀스 블록의 blks_read/blks_hit 누적값이다. nextval 호출 수·쓰기량·락 대기를 직접 측정하지 않는다. PG-003 현재 대기 분포는 DB 세션 값으로 호스트 CPU와 별개다.",
+   "log_evidence": "시퀀스 I/O는 기본 로그에 노출되지 않음",
+   "differential_checks": "특정 시퀀스/앱 INSERT 패턴 별도 조회",
+   "do_not_conclude": "특정 시퀀스를 사용하는 앱/테이블 귀속은 집계만으로 불가 / 이 신호만으로 nextval 경합이나 CACHE 부족을 확정하지 않는다. CACHE 변경은 번호 공백·세션별 예약/순서 의미에 영향을 주므로 앱 요구사항을 확인한다."
+  },
+  {
+   "case_id": "PG-TS-041",
+   "engine": "postgresql",
+   "title": "Aurora 스토리지 vs 클라이언트 네트워크 분리",
+   "actions": [
+    {
+     "action_id": "PG-TS-041-A01",
+     "text": "원인 구간 분리 후 쿼리/용량 조사"
+    }
+   ],
+   "situation": "storage Rx/Tx와 disk I/O·복제 변화 대조",
+   "cause_path": "Aurora storage Rx/Tx는 DB 인스턴스와 클러스터 스토리지 간 처리량이며 client network 처리량과 다른 관측 구간이다. 전송량만으로 복제·사용자 읽기·쓰기에 정확히 귀속할 수는 없다.",
+   "metric_reason": "storage Rx/Tx는 이미 bytes/s 단위인 gauge성 throughput으로, 누적 counter처럼 rate를 재적용하면 단위가 왜곡된다.",
+   "log_evidence": "네트워크 구간 분리는 로그화되지 않음",
+   "differential_checks": "Aurora 제품 여부, PROD exclusive/full 또는 WS native/full, DBInstanceIdentifier·Average·Bytes/Sec ond 및 같은 시간 창을 확인한다.",
+   "do_not_conclude": "Aurora가 아니거나 CloudWatch 경로가 미활성이면 값이 없을 수 있다. 지원 모드는 Production exclusive/full, Workshop native/full로 구별한다. …"
+  },
+  {
+   "case_id": "PG-TS-042",
+   "engine": "postgresql",
+   "title": "DDL 진행률에 따른 작업 중지·재시도 판단",
+   "actions": [
+    {
+     "action_id": "PG-TS-042-A01",
+     "text": "진행 작업 유지/업무 창 변경 결정"
+    }
+   ],
+   "situation": "CREATE INDEX/ANALYZE/CLUSTER 정체와 I/O 압박",
+   "cause_path": "인덱스 생성·ANALYZE·CLUSTER/VACUUM FULL 등 DDL/유지보수는 단계별 잠금과 I/O·통계 작업을 수행한다. 지원 버전의 progress 뷰로 현재 단계와 처리량을 보지만 모든 작업이 총 진척도 0~100%를 제공하지는 않는다.",
+   "metric_reason": "progress 뷰의 현재 단계·처리 블록/튜플은 해당 작업의 상태값이다. 전체 분모가 없거나 단계가 바뀌면 단순 비율/ETA를 계산하지 않는다. 완료 시 행 소멸은 실패가 아니라 정상 종료일 수 있어 로그/작업 상태로 확인한다.",
+   "log_evidence": "장시간 DDL의 시작/종료는 통합 로그에 기록될 수 있으나 단계별 진행률은 로그가 아닌 progress 뷰 전용",
+   "differential_checks": "작업 PID·단계·락·완료 예상·롤백 영향",
+   "do_not_conclude": "진행률 뷰 조회 없이는 로그만으로 현재 단계 파악 불가 / 진행률만으로 취소하면 비용 증가 가능"
+  }
+ ]
+}

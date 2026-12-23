@@ -1,0 +1,112 @@
+# =============================================================================
+# custom-metrics-propagate-cronjob.yaml  (A5 → CENTRAL-SYNC v2)
+# 설치: scripts/central-sync.sh install  (deploy-all.sh 가 자동 호출)
+# 엔진별 중앙 ConfigMap(SSOT) 변경을 감지해 같은 엔진 Exporter 전체에
+# 시차(batch rolling)로 자동 전파하는 CronJob.
+#
+# 배포:
+#   kubectl create configmap custom-metrics-propagate-script \
+#     --from-file=custom-metrics-propagate.sh -n observability \
+#     --dry-run=client -o yaml | kubectl apply -f -
+#   kubectl apply -f custom-metrics-propagate-cronjob.yaml
+#
+# 100대 규모 운영: 중앙 ConfigMap 한 곳만 바꾸면(deploy-custom-metrics.sh update
+# 또는 kubectl apply) 이 CronJob이 나머지 전파를 자동 수행 → 수동 100회 실행 불필요.
+# =============================================================================
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: custom-metrics-propagator
+  namespace: observability
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: custom-metrics-propagator
+  namespace: observability
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["deployments/status"]
+    verbs: ["get"]
+  # CENTRAL-SYNC: rollout undo 는 ReplicaSet(리비전) 조회가 필요
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: custom-metrics-propagator
+  namespace: observability
+subjects:
+  - kind: ServiceAccount
+    name: custom-metrics-propagator
+    namespace: observability
+roleRef:
+  kind: Role
+  name: custom-metrics-propagator
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: custom-metrics-propagate
+  namespace: observability
+  labels:
+    app: custom-metrics-propagate
+    component: tiered-monitoring
+spec:
+  # 10분마다 중앙 ConfigMap 변경 감지 → 전파 (필요 시 조정)
+  schedule: "*/10 * * * *"
+  concurrencyPolicy: Forbid      # 이전 실행이 안 끝났으면 새 실행 스킵
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  startingDeadlineSeconds: 120
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 1800   # 최대 30분 (대규모 배치 전파 여유)
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            app: custom-metrics-propagate
+        spec:
+          serviceAccountName: custom-metrics-propagator
+          restartPolicy: Never
+          containers:
+            - name: propagator
+              image: alpine/k8s:1.35.9   # bash+kubectl 포함. public.ecr.aws/bitnami/kubectl 은 삭제되어 pull 불가(NotFound)
+              command: ["/bin/bash", "/scripts/custom-metrics-propagate.sh"]
+              env:
+                - name: NAMESPACE
+                  value: "observability"
+                - name: ENGINES
+                  value: "mysql postgresql sqlserver oracle redis"
+                - name: ROLLOUT_TIMEOUT
+                  value: "300"
+                - name: BATCH_PERCENT
+                  value: "20"          # 한 번에 20%씩 (100대면 20대씩)
+                - name: BATCH_INTERVAL
+                  value: "60"          # 배치 간 60초 대기
+                # - name: DRY_RUN
+                #   value: "true"      # 테스트 시 활성화
+              volumeMounts:
+                - name: propagate-script
+                  mountPath: /scripts
+              resources:
+                requests: { cpu: "50m", memory: "64Mi" }
+                limits:   { cpu: "200m", memory: "128Mi" }
+          volumes:
+            - name: propagate-script
+              configMap:
+                name: custom-metrics-propagate-script
+                defaultMode: 0755

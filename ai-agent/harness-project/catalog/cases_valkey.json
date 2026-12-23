@@ -1,0 +1,346 @@
+{
+ "source": "DBOPS_메트릭_로그_기반_트러블슈팅_Custom표시_20261025.pptx",
+ "engine": "valkey",
+ "cases": [
+  {
+   "case_id": "VK-TS-001",
+   "engine": "valkey",
+   "title": "maxclients 근접 연결 폭증 완화",
+   "actions": [
+    {
+     "action_id": "VK-TS-001-A01",
+     "text": "앱 풀/timeout/재시도 조정"
+    }
+   ],
+   "situation": "connected/blocked·rejected/new connections 증가",
+   "cause_path": "Redis/Valkey는 단일 이벤트루프가 모든 클라이언트 소켓을 다중화해 처리한다. 연결 수가 maxclients(설정 한도)에 근접하면 신규 accept()가 거부되고, 이미 연결된 클라이언트도 fd 테이블 압박으로 영향을 받을 수 있다. …",
+   "metric_reason": "connected_clients/blocked_clients(VK-001, 개수, INFO clients)가 maxclients(VK-002, 설정값)에 근접하면 rejected_connections(VK-049, 누적 카운터)가 증가한다. …",
+   "log_evidence": "그룹이 설정된 경우에만 조회 가능(ai-agent/tools/l og_analysis_tools.py::get_elasticache_slow…",
+   "differential_checks": "up/섹션 상태 확인→동일 노드 INFO clients의 connected/maxclients·ROLE 대조→rejected_connections 변화율. CLIENT LIST는 명시 opt-in·서버 O(N), 기본 호출 금지.",
+   "do_not_conclude": "로그 전달 미설정/서버리스/비활성 시: INFO/명령통계/CW 지표만으로 판단. SLOWLOG/COMMANDLOG(VK-010,011,013)는 네트워크 왕복 지연을 포함하지 않으므로 '느림'의 원인을 명령 실행 구간으로만 한정해 해석한다. …"
+  },
+  {
+   "case_id": "VK-TS-002",
+   "engine": "valkey",
+   "title": "비정상 클라이언트 버퍼 초과 원인 해결",
+   "actions": [
+    {
+     "action_id": "VK-TS-002-A01",
+     "text": "느린 consumer 수정/개별 제한 설계"
+    }
+   ],
+   "situation": "qbuf/obuf limit disconnect와 메모리 변화",
+   "cause_path": "Redis/Valkey는 각 클라이언트 소켓마다 입력(query buffer)/출력(output buffer) 큐를 유지한다. 느린 consumer(예: 대량 PubSub 구독자)가 응답을 읽어가지 못하면 output buffer가 누적되고, 설정된 obuf limit을 넘으면 서버가 해당 클라이언트 …",
+   "metric_reason": "client_qbuf_limit_disconnections_total/client_obuf_limit_disconnections_total(VK-OWN-NEW-04, LUA 스크립트 파생 카운터, 누적)이 증가하면서 동시에 used_memory(VK-014)가 변화하면, 느린 consumer로 인한 …",
+   "log_evidence": "그룹이 설정된 경우에만 조회 가능(ai-agent/tools/l og_analysis_tools.py::get_elasticache_slow…",
+   "differential_checks": "1) up/exporter 섹션 성공 플래그(VK-OWN-NEW-0 8) 확인 ; 0이 '건강'이 아니라 '수집 불가'일 수 있음. 2) role(primary/replica) 확인 후 동일 노드 기준으로 지표 비교. …",
+   "do_not_conclude": "로그 전달 미설정/서버리스/비활성 시: INFO/명령통계/CW 지표만으로 판단. SLOWLOG/COMMANDLOG(VK-010,011,013)는 네트워크 왕복 지연을 포함하지 않으므로 '느림'의 원인을 명령 실행 구간으로만 한정해 해석한다. …"
+  },
+  {
+   "case_id": "VK-TS-003",
+   "engine": "valkey",
+   "title": "명령 지연 원인별 앱 명령 개선",
+   "actions": [
+    {
+     "action_id": "VK-TS-003-A01",
+     "text": "비싼 명령/큰 범위 작업 분할"
+    }
+   ],
+   "situation": "commandstats 호출/평균 지연과 latency histogram 악화",
+   "cause_path": "Redis/Valkey 명령 실행은 기본적으로 단일 메인 스레드에서 순차 처리된다(I/O 스레딩이 활성화돼도 명령 실행 자체는 직렬). O(N) 복잡도의 명령(예: 큰 컬렉션에 대한 SORT/범위 연산)이 길게 점유하면 그 사이 대기 중인 다른 명령의 지연이 함께 늘어난다.",
+   "metric_reason": "commandstats 호출수/usec_per_call(VK-005,012)·LATENCY HISTOGRAM(VK-006,7.0+)·latency_percentiles_usec(VK-007)은 명령비용 후보로 교차. 별도 E0 LATEST는 event_name별 마지막 길이/경과초 2키만 소비(최대/분위수 아님). 부재4원인≠0. 응답 age_seconds는 scrape 신선도, 이벤트경과와 별개; 앱 명령/원인 확정 불가. HISTOGRAM은 별도 명령, percentiles는 INFO 계열.",
+   "log_evidence": "그룹이 설정된 경우에만 조회 가능(ai-agent/tools/l og_analysis_tools.py::get_elasticache_slow…",
+   "differential_checks": "1) up/exporter 섹션 성공 플래그(VK-OWN-NEW-0 8) 확인 ; 0이 '건강'이 아니라 '수집 불가'일 수 있음. 2) role(primary/replica) 확인 후 동일 노드 기준으로 지표 비교. …",
+   "do_not_conclude": "로그 전달 미설정/서버리스/비활성 시: INFO/명령통계/CW 지표만으로 판단. SLOWLOG/COMMANDLOG(VK-010,011,013)는 네트워크 왕복 지연을 포함하지 않으므로 '느림'의 원인을 명령 실행 구간으로만 한정해 해석한다. …"
+  },
+  {
+   "case_id": "VK-TS-004",
+   "engine": "valkey",
+   "title": "SLOWLOG/COMMANDLOG 기반 핫 명령 분석",
+   "actions": [
+    {
+     "action_id": "VK-TS-004-A01",
+     "text": "앱 호출 경로별 성능 개선 티켓"
+    }
+   ],
+   "situation": "최근 slowlog와 명령/클라이언트 상위 패턴",
+   "cause_path": "SLOWLOG(및 Valkey 9.x+ 후속 COMMANDLOG)는 설정된 임계값(slowlog-log-slower-than)을 넘은 명령의 '서버 측 실행 구간'만 고정 길이 순환 버퍼에 기록한다. …",
+   "metric_reason": "redis_slowlog_length(VK-010, E0 기본)와 slowlog_distinct_cmds/slowlog_top_client_entries(VK-011, standard tier 파생)가 동시에 늘면 특정 명령/클라이언트가 임계값을 반복 초과했다고 볼 수 있다. …",
+   "log_evidence": "그룹이 설정된 경우에만 조회 가능(ai-agent/tools/l og_analysis_tools.py::get_elasticache_slow…",
+   "differential_checks": "1) up/exporter 섹션 성공 플래그(VK-OWN-NEW-0 8) 확인 ; 0이 '건강'이 아니라 '수집 불가'일 수 있음. 2) role(primary/replica) 확인 후 동일 노드 기준으로 지표 비교. …",
+   "do_not_conclude": "로그 전달 미설정/서버리스/비활성 시: INFO/명령통계/CW 지표만으로 판단. SLOWLOG/COMMANDLOG(VK-010,011,013)는 네트워크 왕복 지연을 포함하지 않으므로 '느림'의 원인을 명령 실행 구간으로만 한정해 해석한다. …"
+  },
+  {
+   "case_id": "VK-TS-005",
+   "engine": "valkey",
+   "title": "빅키 접근 비용 줄이기",
+   "actions": [
+    {
+     "action_id": "VK-TS-005-A01",
+     "text": "키 분할·데이터 구조 변경안"
+    }
+   ],
+   "situation": "명시한 키 패턴의 메모리·수와 big key 증가",
+   "cause_path": "Redis/Valkey의 자료구조 연산 비용은 대부분 O(log N) 또는 O(N)이다. 하나의 키에 매우 많은 원소(해시/셋/리스트)가 들어있으면 해당 키에 대한 단일 명령 실행 시간이 늘어나고, 메인 스레드가 그 시간만큼 다른 요청을 처리하지 못해 테일 레이턴시가 커진다.",
+   "metric_reason": "SCAN+MEMORY USAGE로 수집하는 키 패턴별 메모리/개수(VK-019,023,024, E+ opt-in, --check-keys)가 특정 패턴에서 급증하면 빅키 후보다. 빅키 탐지(VK-025)는 명시 패턴 범위 내에서만 동작하며 전체 키스페이스를 대표하지 않는다.",
+   "log_evidence": "그룹이 설정된 경우에만 조회 가능(ai-agent/tools/l og_analysis_tools.py::get_elasticache_slow…",
+   "differential_checks": "1) up/exporter 섹션 성공 플래그(VK-OWN-NEW-0 8) 확인 ; 0이 '건강'이 아니라 '수집 불가'일 수 있음. 2) role(primary/replica) 확인 후 동일 노드 기준으로 지표 비교. …",
+   "do_not_conclude": "로그 전달 미설정/서버리스/비활성 시: INFO/명령통계/CW 지표만으로 판단. SLOWLOG/COMMANDLOG(VK-010,011,013)는 네트워크 왕복 지연을 포함하지 않으므로 '느림'의 원인을 명령 실행 구간으로만 한정해 해석한다. …"
+  },
+  {
+   "case_id": "VK-TS-006",
+   "engine": "valkey",
+   "title": "메모리 축출 대비 데이터 수명 정책",
+   "actions": [
+    {
+     "action_id": "VK-TS-006-A01",
+     "text": "TTL·eviction 정책·용량 변경안"
+    }
+   ],
+   "situation": "used/max 증가·evictions 및 키 증가",
+   "cause_path": "used_memory가 maxmemory에 근접하면 설정된 maxmemory-policy(예: allkeys-lru)에 따라 키를 축출(evict)해 쓰기 공간을 확보한다. 캐시 전용 데이터라면 evictions 증가가 정상 동작이지만, TTL 없는 영속 데이터가 섞여 있으면 evictions는 곧 …",
+   "metric_reason": "used_memory/maxmemory(VK-014, bytes, INFO memory)가 한도에 근접하는 추세와 evicted_keys(VK-021 db_keys 맵 내 파생)·Evictions(CW 지표) 동시 증가를 db_keys(VK-021, DB별 키 수)와 함께 보면 TTL 설정 여부에 …",
+   "log_evidence": "그룹이 설정된 경우에만 조회 가능(ai-agent/tools/l og_analysis_tools.py::get_elasticache_slow…",
+   "differential_checks": "1) up/exporter 섹션 성공 플래그(VK-OWN-NEW-0 8) 확인 ; 0이 '건강'이 아니라 '수집 불가'일 수 있음. 2) role(primary/replica) 확인 후 동일 노드 기준으로 지표 비교. …",
+   "do_not_conclude": "로그 전달 미설정/서버리스/비활성 시: INFO/명령통계/CW 지표만으로 판단. SLOWLOG/COMMANDLOG(VK-010,011,013)는 네트워크 왕복 지연을 포함하지 않으므로 '느림'의 원인을 명령 실행 구간으로만 한정해 해석한다. …"
+  },
+  {
+   "case_id": "VK-TS-007",
+   "engine": "valkey",
+   "title": "할당자 단편화 진단과 증설 판단",
+   "actions": [
+    {
+     "action_id": "VK-TS-007-A01",
+     "text": "크기 확장 또는 defrag 정책 검토"
+    }
+   ],
+   "situation": "RSS/allocator fragmentation과 active defrag 변화",
+   "cause_path": "할당자(jemalloc 등)는 메모리를 고정 크기 클래스 단위로 할당한다. 작은 키의 빈번한 생성/삭제가 반복되면 실제 데이터 크기(used_memory_dataset) 대비 RSS가 커지는 외부 단편화가 발생한다. active defrag는 이를 백그라운드로 재배치해 줄이지만 CPU를 추가로 소비한다.",
+   "metric_reason": "mem_fragmentation_ratio(=RSS/used_memory, VK-015)와 활성 조각모음 진행 상태(VK-020)가 동시에 높으면 재배치가 진행 중이거나 효과가 부족한 상태다. …",
+   "log_evidence": "그룹이 설정된 경우에만 조회 가능(ai-agent/tools/l og_analysis_tools.py::get_elasticache_slow…",
+   "differential_checks": "1) up/exporter 섹션 성공 플래그(VK-OWN-NEW-0 8) 확인 ; 0이 '건강'이 아니라 '수집 불가'일 수 있음. 2) role(primary/replica) 확인 후 동일 노드 기준으로 지표 비교. …",
+   "do_not_conclude": "로그 전달 미설정/서버리스/비활성 시: INFO/명령통계/CW 지표만으로 판단. SLOWLOG/COMMANDLOG(VK-010,011,013)는 네트워크 왕복 지연을 포함하지 않으므로 '느림'의 원인을 명령 실행 구간으로만 한정해 해석한다. …"
+  },
+  {
+   "case_id": "VK-TS-008",
+   "engine": "valkey",
+   "title": "캐시 미스 급증의 앱/TTL 조정",
+   "actions": [
+    {
+     "action_id": "VK-TS-008-A01",
+     "text": "TTL/프리워밍·앱 조회 경로 개선"
+    }
+   ],
+   "situation": "miss율 상승과 만료/키 감소 또는 수요 증가",
+   "cause_path": "Redis/Valkey는 조회 시 키 존재 여부만으로 hit/miss를 판정하며 원본 데이터 재검증 로직이 없다. miss가 늘어나는 원인은 (a) TTL 만료로 캐시가 비워짐, (b) 신규 키 패턴 유입으로 캐시에 없던 데이터 요청 증가, (c) eviction으로 인한 조기 삭제 중 하나이며 셋을 …",
+   "metric_reason": "keyspace_misses/keyspace_hits(VK-052, 누적 카운터, hit율=hits/(hits+misses))의 비율 하락과 expired_keys(VK-022)·db_keys(VK-021) 추세를 함께 보면 만료 주도인지 신규 패턴 유입인지 구분된다.",
+   "log_evidence": "그룹이 설정된 경우에만 조회 가능(ai-agent/tools/l og_analysis_tools.py::get_elasticache_slow…",
+   "differential_checks": "1) up/exporter 섹션 성공 플래그(VK-OWN-NEW-0 8) 확인 ; 0이 '건강'이 아니라 '수집 불가'일 수 있음. 2) role(primary/replica) 확인 후 동일 노드 기준으로 지표 비교. …",
+   "do_not_conclude": "로그 전달 미설정/서버리스/비활성 시: INFO/명령통계/CW 지표만으로 판단. SLOWLOG/COMMANDLOG(VK-010,011,013)는 네트워크 왕복 지연을 포함하지 않으므로 '느림'의 원인을 명령 실행 구간으로만 한정해 해석한다. …"
+  },
+  {
+   "case_id": "VK-TS-009",
+   "engine": "valkey",
+   "title": "만료 사이클 CPU 점유 완화",
+   "actions": [
+    {
+     "action_id": "VK-TS-009-A01",
+     "text": "TTL 분산/쓰기 배치 조정"
+    }
+   ],
+   "situation": "active expire cycle CPU와 expired keys·CPU 증가",
+   "cause_path": "Redis/Valkey는 수동 lazy expire(접근 시 삭제) 외에 백그라운드 active expire cycle이 주기적으로 샘플링해 만료된 키를 선제적으로 삭제한다. TTL이 특정 시간대에 몰려 설정되면(동시 만료) 이 사이클이 짧은 시간에 많은 삭제를 수행하며 CPU를 집중적으로 점유한다.",
+   "metric_reason": "expire_cycle_cpu_ms_total(VK-OWN-NEW-06, LUA 파생 누적 ms)의 증가율과 EngineCPUUtilization(CW) 상승이 같은 시간대에 겹치면 TTL 분포 집중이 원인일 수 있다. …",
+   "log_evidence": "그룹이 설정된 경우에만 조회 가능(ai-agent/tools/l og_analysis_tools.py::get_elasticache_slow…",
+   "differential_checks": "1) up/exporter 섹션 성공 플래그(VK-OWN-NEW-0 8) 확인 ; 0이 '건강'이 아니라 '수집 불가'일 수 있음. 2) role(primary/replica) 확인 후 동일 노드 기준으로 지표 비교. …",
+   "do_not_conclude": "로그 전달 미설정/서버리스/비활성 시: INFO/명령통계/CW 지표만으로 판단. SLOWLOG/COMMANDLOG(VK-010,011,013)는 네트워크 왕복 지연을 포함하지 않으므로 '느림'의 원인을 명령 실행 구간으로만 한정해 해석한다. …"
+  },
+  {
+   "case_id": "VK-TS-010",
+   "engine": "valkey",
+   "title": "RDB 저장 실패·fork 압박 대응",
+   "actions": [
+    {
+     "action_id": "VK-TS-010-A01",
+     "text": "메모리 여유 확보·백업 경로 복구"
+    }
+   ],
+   "situation": "bgsave 실패/지연·fork 시간/메모리 압박",
+   "cause_path": "RDB 스냅샷(BGSAVE)은 fork()로 자식 프로세스를 만들어 메모리 스냅샷을 디스크에 쓴다. 부모 프로세스가 쓰기를 계속하면 copy-on-write(COW)로 페이지가 복제되어 메모리 사용이 일시적으로 늘어난다. …",
+   "metric_reason": "rdb_bgsave_in_progress/rdb_last_bgsave_status(VK-027, INFO persistence) 실패 상태와 fork_cow_bytes/fork_cow_peak_bytes(LUA 파생, VK-016과 연관)의 급증이 동시에 나타나면 COW로 인한 메모리 압박이 저장 … RDB·AOF 동시진행 시 fork 귀속 불가(미확인=단독진행 아님)",
+   "log_evidence": "그룹이 설정된 경우에만 조회 가능(ai-agent/tools/l og_analysis_tools.py::get_elasticache_slow…",
+   "differential_checks": "1) up/exporter 섹션 성공 플래그(VK-OWN-NEW-0 8) 확인 ; 0이 '건강'이 아니라 '수집 불가'일 수 있음. 2) role(primary/replica) 확인 후 동일 노드 기준으로 지표 비교. …",
+   "do_not_conclude": "로그 전달 미설정/서버리스/비활성 시: INFO/명령통계/CW 지표만으로 판단. SLOWLOG/COMMANDLOG(VK-010,011,013)는 네트워크 왕복 지연을 포함하지 않으므로 '느림'의 원인을 명령 실행 구간으로만 한정해 해석한다. …"
+  },
+  {
+   "case_id": "VK-TS-011",
+   "engine": "valkey",
+   "title": "AOF 실패·재작성 지연 대응",
+   "actions": [
+    {
+     "action_id": "VK-TS-011-A01",
+     "text": "AOF 경로/용량/부하 원인 해결"
+    }
+   ],
+   "situation": "AOF 상태 악화와 디스크/내구성 지연",
+   "cause_path": "AOF(Append Only File)는 모든 쓰기 명령을 로그에 순차 기록해 내구성을 보강한다. 파일이 커지면 주기적으로 AOF rewrite(압축 재작성)가 fork 기반으로 수행되며, 디스크 쓰기 지연이나 디스크 공간 부족이 있으면 rewrite가 지연되거나 실패해 내구성 보장이 약화된다.",
+   "metric_reason": "aof_enabled/aof_last_write_status/aof_rewrite_in_progress(VK-028, INFO persistence 섹션) 악화와 fork_save_keys_processed(LUA 파생)·디스크 관련 CW 지표를 함께 보면 rewrite 지연의 디스크/메모리 원인을 …",
+   "log_evidence": "그룹이 설정된 경우에만 조회 가능(ai-agent/tools/l og_analysis_tools.py::get_elasticache_slow…",
+   "differential_checks": "1) up/exporter 섹션 성공 플래그(VK-OWN-NEW-0 8) 확인 ; 0이 '건강'이 아니라 '수집 불가'일 수 있음. 2) role(primary/replica) 확인 후 동일 노드 기준으로 지표 비교. …",
+   "do_not_conclude": "로그 전달 미설정/서버리스/비활성 시: INFO/명령통계/CW 지표만으로 판단. SLOWLOG/COMMANDLOG(VK-010,011,013)는 네트워크 왕복 지연을 포함하지 않으므로 '느림'의 원인을 명령 실행 구간으로만 한정해 해석한다. …"
+  },
+  {
+   "case_id": "VK-TS-012",
+   "engine": "valkey",
+   "title": "복제 링크 단절·전체동기화 완화",
+   "actions": [
+    {
+     "action_id": "VK-TS-012-A01",
+     "text": "복제 네트워크·backlog 크기 설계"
+    }
+   ],
+   "situation": "link down·full sync·offset 차/lag 증가",
+   "cause_path": "replica는 primary와 오프셋을 비교해 backlog(순환 버퍼)에 남아있는 범위 내 증분만 받으면 부분 재동기화(partial resync)로 복구된다. backlog를 벗어나면 전체 데이터를 다시 전송하는 전체동기화(full sync)가 필요해 네트워크와 CPU(fork) 부담이 커진다.",
+   "metric_reason": "Lua의 repl_backlog_pressure_ratio는 최대 replica offset 지연 바이트 / 현재 repl_backlog_histlen이다. margin은 histlen-최대지연바이트이며 구성된 backlog 크기 대비 생산량 비율이 아니다. link/full-sync 상태와 함께 부분 재동기화 여유를 살피되 replica별 상세·replid·네트워크도 추가 확인한다.",
+   "log_evidence": "그룹이 설정된 경우에만 조회 가능(ai-agent/tools/l og_analysis_tools.py::get_elasticache_slow…",
+   "differential_checks": "1) up/exporter 섹션 성공 플래그(VK-OWN-NEW-0 8) 확인 ; 0이 '건강'이 아니라 '수집 불가'일 수 있음. 2) role(primary/replica) 확인 후 동일 노드 기준으로 지표 비교. …",
+   "do_not_conclude": "로그 전달 미설정/서버리스/비활성 시: INFO/명령통계/CW 지표만으로 판단. SLOWLOG/COMMANDLOG(VK-010,011,013)는 네트워크 왕복 지연을 포함하지 않으므로 '느림'의 원인을 명령 실행 구간으로만 한정해 해석한다. …"
+  },
+  {
+   "case_id": "VK-TS-013",
+   "engine": "valkey",
+   "title": "복제본별 편차·동기 품질 개선",
+   "actions": [
+    {
+     "action_id": "VK-TS-013-A01",
+     "text": "문제 replica 복구/크기·네트워크 조정"
+    }
+   ],
+   "situation": "특정 replica offset 이탈과 출력버퍼/전용 트래픽 상승",
+   "cause_path": "복제는 primary가 명령 스트림을 각 replica에 전파하는 구조이므로, 특정 replica만 느리면(네트워크/부하) 그 replica의 ack 오프셋만 뒤처지고 해당 replica의 출력버퍼(해당 replica에 대기 중인 미전송 데이터)가 누적된다.",
+   "metric_reason": "기본 exporter의 replica별 offset과 Custom repl_replicas_buffer_bytes/peak 및 repl_good_replicas 등을 함께 확인한다. Custom 출력버퍼 값은 replica 전체 집계로 특정 replica ID에 귀속되지 않는다. 특정 replica 지연 원인은 해당 replica 상태·offset과 별도 네트워크/부하를 대조한다.",
+   "log_evidence": "그룹이 설정된 경우에만 조회 가능(ai-agent/tools/l og_analysis_tools.py::get_elasticache_slow…",
+   "differential_checks": "1) up/exporter 섹션 성공 플래그(VK-OWN-NEW-0 8) 확인 ; 0이 '건강'이 아니라 '수집 불가'일 수 있음. 2) role(primary/replica) 확인 후 동일 노드 기준으로 지표 비교. …",
+   "do_not_conclude": "로그 전달 미설정/서버리스/비활성 시: INFO/명령통계/CW 지표만으로 판단. SLOWLOG/COMMANDLOG(VK-010,011,013)는 네트워크 왕복 지연을 포함하지 않으므로 '느림'의 원인을 명령 실행 구간으로만 한정해 해석한다. …"
+  },
+  {
+   "case_id": "VK-TS-014",
+   "engine": "valkey",
+   "title": "클러스터 슬롯 장애 대응",
+   "actions": [
+    {
+     "action_id": "VK-TS-014-A01",
+     "text": "문제 shard 복구/운영자 이관"
+    }
+   ],
+   "situation": "slots fail/pfail과 failover 진행",
+   "cause_path": "클러스터의 16384개 해시슬롯은 노드가 나누어 소유한다. PFAIL/FAIL은 노드에 대한 의심/실패 플래그이며 슬롯 자체의 전이 코드가 아니다. 요청 영향과 failover 상태는 슬롯 매핑·현재 상태로 따로 확인한다.",
+   "metric_reason": "cluster_nodes_fail_flagged/pfail_flagged는 조회 노드가 본 플래그 수다. 증가만으로 특정 shard나 물리 장애를 확정하지 않는다. 슬롯-노드 매핑은 별도 확인하며, cluster_slots_ok/fail은 현 PromQL 미등록이다.",
+   "log_evidence": "그룹이 설정된 경우에만 조회 가능(ai-agent/tools/l og_analysis_tools.py::get_elasticache_slow…",
+   "differential_checks": "1) up/exporter 섹션 성공 플래그(VK-OWN-NEW-0 8) 확인 ; 0이 '건강'이 아니라 '수집 불가'일 수 있음. 2) role(primary/replica) 확인 후 동일 노드 기준으로 지표 비교. …",
+   "do_not_conclude": "로그 전달 미설정/서버리스/비활성 시: INFO/명령통계/CW 지표만으로 판단. SLOWLOG/COMMANDLOG(VK-010,011,013)는 네트워크 왕복 지연을 포함하지 않으므로 '느림'의 원인을 명령 실행 구간으로만 한정해 해석한다. …"
+  },
+  {
+   "case_id": "VK-TS-015",
+   "engine": "valkey",
+   "title": "CLIENT PAUSE 잔존 영향 해소",
+   "actions": [
+    {
+     "action_id": "VK-TS-015-A01",
+     "text": "운영자에게 pause 해제/완료 확인 요청"
+    }
+   ],
+   "situation": "일시정지 상태/남은 시간과 요청 지연 동반",
+   "cause_path": "CLIENT PAUSE는 운영 작업(예: failover 준비) 중 클라이언트 요청 처리를 지정 시간 동안 의도적으로 지연시키는 서버 명령이다. 호출 후 타임아웃이나 CLIENT UNPAUSE 전까지는 모든(또는 쓰기) 명령이 큐에 대기해 지연으로 관측된다.",
+   "metric_reason": "clients_paused_code=1(write)·2(all)는 정지 상태를 나타낸다. timeout_ms만으로 정지를 판단하지 않으며 결측은 미확인이다. 같은 구간의 지연은 정지와 동반될 수 있으나 서버 부하 등 다른 원인도 배제하지 않는다.",
+   "log_evidence": "그룹이 설정된 경우에만 조회 가능(ai-agent/tools/l og_analysis_tools.py::get_elasticache_slow…",
+   "differential_checks": "1) up/exporter 섹션 성공 플래그(VK-OWN-NEW-0 8) 확인 ; 0이 '건강'이 아니라 '수집 불가'일 수 있음. 2) role(primary/replica) 확인 후 동일 노드 기준으로 지표 비교. …",
+   "do_not_conclude": "로그 전달 미설정/서버리스/비활성 시: INFO/명령통계/CW 지표만으로 판단. SLOWLOG/COMMANDLOG(VK-010,011,013)는 네트워크 왕복 지연을 포함하지 않으므로 '느림'의 원인을 명령 실행 구간으로만 한정해 해석한다. …"
+  },
+  {
+   "case_id": "VK-TS-016",
+   "engine": "valkey",
+   "title": "CPU 크레딧·네트워크 제한 대응",
+   "actions": [
+    {
+     "action_id": "VK-TS-016-A01",
+     "text": "노드 유형 변경/트래픽 분산"
+    }
+   ],
+   "situation": "credit 감소/네트워크 허용 초과와 latency 상승",
+   "cause_path": "버스트 가능 인스턴스 유형은 기준선 이상의 CPU 사용을 CPU 크레딧으로 충당하며, 크레딧이 소진되면 기준선 성능으로 강제 제한(throttle)된다. 네트워크도 인스턴스 유형별 허용 대역폭을 초과하면 AllowanceExceeded 지표로 패킷이 지연/드롭될 수 있다. VK-041(_HOST)=FreeableMemory/SwapUsage/NetworkPackets만, CPU크레딧 미포함",
+   "metric_reason": "NetworkBandwidthInAllowanceExceeded/OutAllowanceExceeded(CW, VK-040) 증가와 엔진 CPU(VK-038)·명령 지연(VK-048)이 동시에 나타나면 인스턴스 유형의 구조적 한도(크레딧/대역폭)가 원인일 수 있다. …",
+   "log_evidence": "그룹이 설정된 경우에만 조회 가능(ai-agent/tools/l og_analysis_tools.py::get_elasticache_slow…",
+   "differential_checks": "1) up/exporter 섹션 성공 플래그(VK-OWN-NEW-0 8) 확인 ; 0이 '건강'이 아니라 '수집 불가'일 수 있음. 2) role(primary/replica) 확인 후 동일 노드 기준으로 지표 비교. …",
+   "do_not_conclude": "로그 전달 미설정/서버리스/비활성 시: INFO/명령통계/CW 지표만으로 판단. SLOWLOG/COMMANDLOG(VK-010,011,013)는 네트워크 왕복 지연을 포함하지 않으므로 '느림'의 원인을 명령 실행 구간으로만 한정해 해석한다. …"
+  },
+  {
+   "case_id": "VK-TS-017",
+   "engine": "valkey",
+   "title": "Data Tiering I/O 지연 해소",
+   "actions": [
+    {
+     "action_id": "VK-TS-017-A01",
+     "text": "용량·핫 데이터 접근 변경"
+    }
+   ],
+   "situation": "tiering disk I/O와 읽기 지연/데이터셋 확대",
+   "cause_path": "Data Tiering은 메모리에 담기 못한 콜드 데이터를 로컬 SSD로 내려 저장한다. 메모리 계층이 아닌 SSD 접근은 디스크 I/O 지연을 수반하므로, 콜드 데이터 접근 비율이 늘면 평균 응답 지연이 메모리 전용 클러스터보다 커질 수 있다.",
+   "metric_reason": "tiering 관련 디스크 I/O 지연 지표(VK-042, CW opt-in)와 핫 데이터 비중을 보여주는 used_memory_dataset(VK-047) 추세를 함께 보면, 콜드 데이터 접근 증가가 지연 상승과 겹치는지 확인할 수 있다. 일반 메모리 전용 클러스터에는 이 지표 자체가 생성되지 않는다.",
+   "log_evidence": "그룹이 설정된 경우에만 조회 가능(ai-agent/tools/l og_analysis_tools.py::get_elasticache_slow…",
+   "differential_checks": "1) up/exporter 섹션 성공 플래그(VK-OWN-NEW-0 8) 확인 ; 0이 '건강'이 아니라 '수집 불가'일 수 있음. 2) role(primary/replica) 확인 후 동일 노드 기준으로 지표 비교. …",
+   "do_not_conclude": "로그 전달 미설정/서버리스/비활성 시: INFO/명령통계/CW 지표만으로 판단. SLOWLOG/COMMANDLOG(VK-010,011,013)는 네트워크 왕복 지연을 포함하지 않으므로 '느림'의 원인을 명령 실행 구간으로만 한정해 해석한다. …"
+  },
+  {
+   "case_id": "VK-TS-018",
+   "engine": "valkey",
+   "title": "인증 실패·수집기 장애 분리",
+   "actions": [
+    {
+     "action_id": "VK-TS-018-A01",
+     "text": "계정/ACL 점검 또는 collector 복구"
+    }
+   ],
+   "situation": "auth failure 증가 또는 exporter section 실패",
+   "cause_path": "exporter(up=0)는 '엔진이 건강하다'는 뜻이 아니라 '수집 자체가 실패했다'는 뜻이다. 반대로 AuthenticationFailu res 증가는 엔진은 응답하되 ACL/비밀번호 불일치로 명령이 거부된 상태다. 두 현상은 서로 다른 계층(수집 vs 인증)의 실패이므로 혼동하면 오진단이 된다.",
+   "metric_reason": "AuthenticationFailures(VK-043)는 CW/DI에 이미 클러스터 집계 동급 지표로 존재(O)하며, Custom(acl_denied_*_ total)은 이를 대체하는 배타적 신규 데이터가 아니라 노드별 세부 분해를 더하는 보완형이다. exporter up/섹션별 성공 플래그(VK-045, VK-OWN-NEW-08)가 동시에 변하면 어느 계층의 문제인지 구분해야 한다. …",
+   "log_evidence": "그룹이 설정된 경우에만 조회 가능(ai-agent/tools/l og_analysis_tools.py::get_elasticache_slow…",
+   "differential_checks": "1) up/exporter 섹션 성공 플래그(VK-OWN-NEW-0 8) 확인 ; 0이 '건강'이 아니라 '수집 불가'일 수 있음. 2) role(primary/replica) 확인 후 동일 노드 기준으로 지표 비교. …",
+   "do_not_conclude": "로그 전달 미설정/서버리스/비활성 시: INFO/명령통계/CW 지표만으로 판단. SLOWLOG/COMMANDLOG(VK-010,011,013)는 네트워크 왕복 지연을 포함하지 않으므로 '느림'의 원인을 명령 실행 구간으로만 한정해 해석한다. …"
+  },
+  {
+   "case_id": "VK-TS-019",
+   "engine": "valkey",
+   "title": "설정 드리프트 검토",
+   "actions": [
+    {
+     "action_id": "VK-TS-019-A01",
+     "text": "설정 복구 여부를 운영자가 승인"
+    }
+   ],
+   "situation": "allowlist 16개 파라미터의 현재값과 기준 설정 불일치",
+   "cause_path": "CONFIG SET으로 런타임에 변경 가능한 파라미터(예: maxmemory-policy, timeout)는 재시작 없이 즉시 적용되지만 영속 설정 파일과 분리될 수 있다. 운영 중 승인되지 않은 CONFIG SET이 있으면 재시작 시 값이 되돌아가거나, 반대로 현재 동작이 기대값과 달라 장애 원인이 될 수 있다.",
+   "metric_reason": "별도 opt-in 외부 수집기의 CONFIG GET allowlist는 실제 코드상 16개 파라미터다. valkey_diag_config_value/con fig_info의 item 라벨로 현재값을 제공한다. 기준 설정과 다르면 드리프트 후보이며 maxclients 등 해석 기준 변경 여부를 검토한다. Lua 수집이나 자동 CONFIG SET 기능이 아니다.",
+   "log_evidence": "그룹이 설정된 경우에만 조회 가능(ai-agent/tools/l og_analysis_tools.py::get_elasticache_slow…",
+   "differential_checks": "1) up/exporter 섹션 성공 플래그(VK-OWN-NEW-0 8) 확인 ; 0이 '건강'이 아니라 '수집 불가'일 수 있음. 2) role(primary/replica) 확인 후 동일 노드 기준으로 지표 비교. …",
+   "do_not_conclude": "로그 전달 미설정/서버리스/비활성 시: INFO/명령통계/CW 지표만으로 판단. SLOWLOG/COMMANDLOG(VK-010,011,013)는 네트워크 왕복 지연을 포함하지 않으므로 '느림'의 원인을 명령 실행 구간으로만 한정해 해석한다. …"
+  },
+  {
+   "case_id": "VK-TS-020",
+   "engine": "valkey",
+   "title": "PubSub/클라이언트 추적 압박",
+   "actions": [
+    {
+     "action_id": "VK-TS-020-A01",
+     "text": "고비용 구독/추적 방식 개선 제안"
+    }
+   ],
+   "situation": "채널/트래킹 증가와 연결·메모리 압박",
+   "cause_path": "PubSub은 구독자 수만큼 메시지를 복제해 전달하므로 채널/구독자가 많을수록 publish 1건당 서버 작업량이 늘어난다. 클라이언트 사이드 캐싱 트래킹(tracking)도 각 추적 클라이언트에 무효화 메시지를 보내야 하므로 유사하게 연결 수·메모리에 비례한 부담을 만든다.",
+   "metric_reason": "pubsub_clients(VK-044, 구독 클라이언트 '수'만 제공 — Lua는 pubsub_channels/채널 '수' 자체는 산출하지 않는다)와 클라이언트 캐싱 트래킹 클라이언트 수(VK-050)가 늘고 동시에 connected_clients(VK-001)·used_mem ory(VK-014)가 상승하면 구독/추적 구조가 부하에 기여했다고 볼 수 있다. …",
+   "log_evidence": "그룹이 설정된 경우에만 조회 가능(ai-agent/tools/l og_analysis_tools.py::get_elasticache_slow…",
+   "differential_checks": "1) up/exporter 섹션 성공 플래그(VK-OWN-NEW-0 8) 확인 ; 0이 '건강'이 아니라 '수집 불가'일 수 있음. 2) role(primary/replica) 확인 후 동일 노드 기준으로 지표 비교. …",
+   "do_not_conclude": "로그 전달 미설정/서버리스/비활성 시: INFO/명령통계/CW 지표만으로 판단. SLOWLOG/COMMANDLOG(VK-010,011,013)는 네트워크 왕복 지연을 포함하지 않으므로 '느림'의 원인을 명령 실행 구간으로만 한정해 해석한다. …"
+  }
+ ]
+}

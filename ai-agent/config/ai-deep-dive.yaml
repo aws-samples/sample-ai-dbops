@@ -1,0 +1,9 @@
+# Deep dive overrides exclusions and ordinary thresholds/cooldowns.
+# Analysis remains serial per server; incoming batches merge without losing peaks.
+timezone: Asia/Seoul
+servers: []
+# servers:
+#   - server_id: "123456789012/ap-northeast-2/db-prod-1"
+#     periods:
+#       - start: "2026-10-18T10:00:00"
+#         end: "2026-10-18T12:00:00"

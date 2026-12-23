@@ -1,0 +1,182 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Aurora MySQL PromQL Metrics (Production - AMP/Prometheus)
+#
+# ⚠️ [S23] 이 파일은 런타임 로더(prometheus_tools._load_engine_queries)가 읽지 않는다
+#   (로더는 mysql_queries.yaml 만 로드). Grafana/AMP 수동 참조·대시보드 전용이다.
+#   AI Agent가 실제 질의하는 임계·쿼리는 mysql_queries.yaml 가 SSOT.
+# mysqld_exporter가 수집하는 메트릭을 기반으로
+# AI Agent가 진단에 활용할 PromQL 쿼리를 정의합니다.
+# ─────────────────────────────────────────────────────────────────────────────
+
+engine: aurora-mysql
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Connection & Thread Metrics
+# ─────────────────────────────────────────────────────────────────────────────
+connections:
+  threads_connected:
+    query: 'mysql_global_status_threads_connected{instance=~"$instance"}'
+    description: "현재 연결된 스레드 수"
+    unit: count
+    warning_threshold: 150
+    critical_threshold: 300
+
+  threads_running:
+    query: 'mysql_global_status_threads_running{instance=~"$instance"}'
+    description: "실행 중인 스레드 수"
+    unit: count
+    warning_threshold: 30
+    critical_threshold: 60
+
+  connection_errors:
+    query: 'rate(mysql_global_status_connection_errors_total{instance=~"$instance"}[5m])'
+    description: "연결 에러 발생률 (per sec)"
+    unit: per_second
+
+# ─────────────────────────────────────────────────────────────────────────────
+# InnoDB Buffer Pool
+# ─────────────────────────────────────────────────────────────────────────────
+buffer_pool:
+  hit_ratio:
+    query: |
+      (1 - rate(mysql_global_status_innodb_buffer_pool_reads{instance=~"$instance"}[5m])
+       / rate(mysql_global_status_innodb_buffer_pool_read_requests{instance=~"$instance"}[5m])
+      ) * 100
+    description: "InnoDB Buffer Pool Hit Ratio (%)"
+    unit: percent
+    warning_threshold: 95
+    critical_threshold: 90
+
+  pages_dirty:
+    query: 'mysql_global_status_innodb_buffer_pool_pages_dirty{instance=~"$instance"}'
+    description: "Dirty 페이지 수"
+    unit: pages
+
+  pages_free:
+    query: 'mysql_global_status_innodb_buffer_pool_pages_free{instance=~"$instance"}'
+    description: "Free 페이지 수"
+    unit: pages
+
+# ─────────────────────────────────────────────────────────────────────────────
+# InnoDB Row Operations
+# ─────────────────────────────────────────────────────────────────────────────
+row_operations:
+  rows_read_per_sec:
+    query: 'rate(mysql_global_status_innodb_rows_read{instance=~"$instance"}[5m])'
+    description: "초당 InnoDB row 읽기"
+    unit: per_second
+
+  rows_inserted_per_sec:
+    query: 'rate(mysql_global_status_innodb_rows_inserted{instance=~"$instance"}[5m])'
+    description: "초당 InnoDB row 삽입"
+    unit: per_second
+
+  rows_updated_per_sec:
+    query: 'rate(mysql_global_status_innodb_rows_updated{instance=~"$instance"}[5m])'
+    description: "초당 InnoDB row 수정"
+    unit: per_second
+
+  rows_deleted_per_sec:
+    query: 'rate(mysql_global_status_innodb_rows_deleted{instance=~"$instance"}[5m])'
+    description: "초당 InnoDB row 삭제"
+    unit: per_second
+
+# ─────────────────────────────────────────────────────────────────────────────
+# InnoDB Locking
+# ─────────────────────────────────────────────────────────────────────────────
+locking:
+  row_lock_waits_per_sec:
+    query: 'rate(mysql_global_status_innodb_row_lock_waits{instance=~"$instance"}[5m])'
+    description: "초당 row lock wait 발생 횟수"
+    unit: per_second
+    warning_threshold: 5
+    critical_threshold: 20
+
+  row_lock_time_avg:
+    query: 'mysql_global_status_innodb_row_lock_time_avg{instance=~"$instance"}'
+    description: "평균 row lock 대기 시간 (ms)"
+    unit: milliseconds
+    warning_threshold: 100
+    critical_threshold: 1000
+
+  deadlocks_per_sec:
+    query: 'rate(mysql_info_schema_innodb_metrics_lock_lock_deadlocks{instance=~"$instance"}[5m])'
+    description: "초당 deadlock 발생률"
+    unit: per_second
+    critical_threshold: 0.1
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Query Performance
+# ─────────────────────────────────────────────────────────────────────────────
+queries:
+  questions_per_sec:
+    query: 'rate(mysql_global_status_questions{instance=~"$instance"}[5m])'
+    description: "초당 쿼리 수 (Questions)"
+    unit: per_second
+
+  slow_queries_per_sec:
+    query: 'rate(mysql_global_status_slow_queries{instance=~"$instance"}[5m])'
+    description: "초당 slow query 발생률"
+    unit: per_second
+    warning_threshold: 1
+    critical_threshold: 10
+
+  select_full_join_per_sec:
+    query: 'rate(mysql_global_status_select_full_join{instance=~"$instance"}[5m])'
+    description: "초당 Full Join (인덱스 없는 JOIN)"
+    unit: per_second
+    warning_threshold: 1
+
+  select_scan_per_sec:
+    query: 'rate(mysql_global_status_select_scan{instance=~"$instance"}[5m])'
+    description: "초당 Full Table Scan"
+    unit: per_second
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Replication — binlog 복제(외부 리플리카/self-managed) 전용
+#   주의: 아래 seconds_behind_master/_source 는 binlog 복제 지표다. Aurora 리더는 binlog
+#   복제가 아니므로(공유 스토리지) 이 값이 비어 있다. Aurora 리더 지연은 CloudWatch
+#   AuroraReplicaLag(ms) 를 사용하라(rds:/elasticache: recording rule 또는 YACE).
+# ─────────────────────────────────────────────────────────────────────────────
+replication:
+  replica_lag_seconds:
+    query: 'mysql_slave_status_seconds_behind_master{instance=~"$instance"} or mysql_replica_status_seconds_behind_source{instance=~"$instance"}'
+    description: "binlog 복제 lag (초, 외부 리플리카 전용 — Aurora 리더는 CloudWatch AuroraReplicaLag 사용)"
+    unit: seconds
+    warning_threshold: 5
+    critical_threshold: 30
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Temporary Tables & Sort
+# ─────────────────────────────────────────────────────────────────────────────
+temp_and_sort:
+  tmp_disk_tables_per_sec:
+    query: 'rate(mysql_global_status_created_tmp_disk_tables{instance=~"$instance"}[5m])'
+    description: "초당 디스크 임시 테이블 생성"
+    unit: per_second
+    warning_threshold: 5
+
+  sort_merge_passes_per_sec:
+    query: 'rate(mysql_global_status_sort_merge_passes{instance=~"$instance"}[5m])'
+    description: "초당 sort merge pass (sort_buffer_size 부족 가능)"
+    unit: per_second
+    warning_threshold: 1
+
+# ─────────────────────────────────────────────────────────────────────────────
+# InnoDB I/O
+# ─────────────────────────────────────────────────────────────────────────────
+io:
+  data_reads_per_sec:
+    query: 'rate(mysql_global_status_innodb_data_reads{instance=~"$instance"}[5m])'
+    description: "초당 InnoDB data read 횟수"
+    unit: per_second
+
+  data_writes_per_sec:
+    query: 'rate(mysql_global_status_innodb_data_writes{instance=~"$instance"}[5m])'
+    description: "초당 InnoDB data write 횟수"
+    unit: per_second
+
+  log_writes_per_sec:
+    query: 'rate(mysql_global_status_innodb_log_writes{instance=~"$instance"}[5m])'
+    description: "초당 redo log write 횟수"
+    unit: per_second

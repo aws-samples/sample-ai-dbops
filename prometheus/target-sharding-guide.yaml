@@ -1,0 +1,294 @@
+###############################################################################
+# Prometheus Target Sharding Guide — 대규모 환경 (50+ DB 인스턴스)
+# ---------------------------------------------------------------------------
+# 모니터링 대상이 수십~수백 개로 확장될 경우, 단일 Prometheus 인스턴스의
+# 수집 병목을 방지하기 위해 hashmod 기반 타겟 샤딩을 도입합니다.
+#
+# 원리:
+#   - relabel_configs의 hashmod를 사용하여 타겟의 __address__를
+#     N개 샤드에 균등 분배
+#   - 각 Prometheus Pod는 환경변수 POD_SHARD_ID로 자신의 샤드 번호를 인식
+#   - 자신의 샤드에 해당하는 타겟만 스크래핑
+#
+# 배포 구성:
+#   - StatefulSet (또는 Deployment replicas=N)
+#   - 각 Pod에 POD_SHARD_ID: "0", "1", ... "N-1" 설정
+#   - 모든 Pod가 동일한 AMP Remote Write 엔드포인트로 전송
+#
+# 확장 기준:
+#   - 50개 이하 인스턴스: 단일 Prometheus (기본 설정)
+#   - 50~200개 인스턴스: 2~4 샤드 권장
+#   - 200개 이상 인스턴스: 4~8 샤드 + 수집 지연 모니터링
+###############################################################################
+
+---
+###############################################################################
+# ConfigMap: 샤딩이 적용된 Prometheus 스크래핑 설정
+# ---------------------------------------------------------------------------
+# 환경변수 POD_SHARD_ID와 SHARD_TOTAL을 참조하여 hashmod로 분배합니다.
+# Helm values 또는 ConfigMap으로 주입합니다.
+###############################################################################
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-sharded-config
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/component: scrape-config
+    app.kubernetes.io/part-of: dbops-workshop
+data:
+  prometheus-sharding.yml: |
+    # ==========================================================================
+    # Prometheus Scrape Config with hashmod Sharding
+    # ==========================================================================
+    # 이 설정은 각 Prometheus Pod가 자신의 샤드에 해당하는
+    # 타겟만 스크래핑하도록 구성합니다.
+    #
+    # 환경변수:
+    #   POD_SHARD_ID: 현재 Pod의 샤드 번호 (0-based)
+    #   SHARD_TOTAL:  전체 샤드 수
+
+    global:
+      scrape_interval: 30s
+      evaluation_interval: 30s
+
+    # Remote Write: 모든 샤드가 동일한 AMP로 전송
+    remote_write:
+      - url: "${AMP_REMOTE_WRITE_ENDPOINT}"
+        sigv4:
+          region: "${AWS_REGION}"
+        queue_config:
+          max_samples_per_send: 1000
+          max_shards: 200
+          capacity: 2500
+
+    scrape_configs:
+      # -----------------------------------------------------------------------
+      # MySQL Exporter 타겟 (hashmod 샤딩 적용)
+      # -----------------------------------------------------------------------
+      - job_name: "mysql-exporter-sharded"
+        kubernetes_sd_configs:
+          - role: endpoints
+            namespaces:
+              names:
+                - observability
+        relabel_configs:
+          # 1. mysql-exporter 서비스만 필터링
+          - source_labels: [__meta_kubernetes_service_name]
+            regex: "mysql-exporter.*"
+            action: keep
+          # 2. hashmod 기반 샤드 분배
+          - source_labels: [__address__]
+            modulus: ${SHARD_TOTAL}       # 전체 샤드 수 (예: 4)
+            target_label: __tmp_hash
+            action: hashmod
+          # 3. 현재 Pod의 샤드에 해당하는 타겟만 유지
+          - source_labels: [__tmp_hash]
+            regex: "${POD_SHARD_ID}"      # 현재 샤드 번호 (예: 0)
+            action: keep
+          # 4. 인스턴스 라벨 정리
+          - source_labels: [__meta_kubernetes_endpoint_address_target_name]
+            target_label: instance
+          - source_labels: [__meta_kubernetes_service_label_db_instance]
+            target_label: db_instance
+
+      # -----------------------------------------------------------------------
+      # PostgreSQL Exporter 타겟 (hashmod 샤딩 적용)
+      # -----------------------------------------------------------------------
+      - job_name: "postgresql-exporter-sharded"
+        kubernetes_sd_configs:
+          - role: endpoints
+            namespaces:
+              names:
+                - observability
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_service_name]
+            regex: "postgres-exporter.*"
+            action: keep
+          - source_labels: [__address__]
+            modulus: ${SHARD_TOTAL}
+            target_label: __tmp_hash
+            action: hashmod
+          - source_labels: [__tmp_hash]
+            regex: "${POD_SHARD_ID}"
+            action: keep
+          - source_labels: [__meta_kubernetes_endpoint_address_target_name]
+            target_label: instance
+          - source_labels: [__meta_kubernetes_service_label_db_instance]
+            target_label: db_instance
+
+      # -----------------------------------------------------------------------
+      # Redis Exporter 타겟 (hashmod 샤딩 적용)
+      # -----------------------------------------------------------------------
+      - job_name: "redis-exporter-sharded"
+        kubernetes_sd_configs:
+          - role: endpoints
+            namespaces:
+              names:
+                - observability
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_service_name]
+            regex: "redis-exporter.*"
+            action: keep
+          - source_labels: [__address__]
+            modulus: ${SHARD_TOTAL}
+            target_label: __tmp_hash
+            action: hashmod
+          - source_labels: [__tmp_hash]
+            regex: "${POD_SHARD_ID}"
+            action: keep
+          - source_labels: [__meta_kubernetes_endpoint_address_target_name]
+            target_label: instance
+
+      # -----------------------------------------------------------------------
+      # MSSQL Exporter 타겟 (hashmod 샤딩 적용)
+      # -----------------------------------------------------------------------
+      - job_name: "mssql-exporter-sharded"
+        kubernetes_sd_configs:
+          - role: endpoints
+            namespaces:
+              names:
+                - observability
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_service_name]
+            regex: "mssql-exporter.*"
+            action: keep
+          - source_labels: [__address__]
+            modulus: ${SHARD_TOTAL}
+            target_label: __tmp_hash
+            action: hashmod
+          - source_labels: [__tmp_hash]
+            regex: "${POD_SHARD_ID}"
+            action: keep
+          - source_labels: [__meta_kubernetes_endpoint_address_target_name]
+            target_label: instance
+
+---
+###############################################################################
+# StatefulSet: 샤딩된 Prometheus 수집기 (예시: 4 샤드)
+# ---------------------------------------------------------------------------
+# Helm values로 배포할 경우 이 StatefulSet은 참고용입니다.
+# helm upgrade --install prometheus ... --set server.replicaCount=4
+###############################################################################
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: prometheus-sharded
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/component: scraper
+    app.kubernetes.io/part-of: dbops-workshop
+spec:
+  serviceName: prometheus-sharded
+  replicas: 4  # 샤드 수 = replica 수
+  selector:
+    matchLabels:
+      app: prometheus-sharded
+  template:
+    metadata:
+      labels:
+        app: prometheus-sharded
+        app.kubernetes.io/name: prometheus
+        app.kubernetes.io/component: scraper
+    spec:
+      serviceAccountName: adot-collector  # AMP Remote Write IRSA
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v2.53.0
+          args:
+            - "--config.file=/etc/prometheus/prometheus-sharding.yml"
+            - "--storage.tsdb.path=/prometheus"
+            - "--storage.tsdb.retention.time=2h"  # 로컬 보존은 최소화 (AMP에 전송)
+            - "--web.enable-lifecycle"
+          env:
+            # Pod ordinal을 샤드 ID로 사용 (StatefulSet: 0, 1, 2, 3)
+            - name: POD_SHARD_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['apps.kubernetes.io/pod-index']
+            - name: SHARD_TOTAL
+              value: "4"
+            - name: AMP_REMOTE_WRITE_ENDPOINT
+              value: "https://aps-workspaces.${AWS_REGION}.amazonaws.com/workspaces/${AMP_WORKSPACE_ID}/api/v1/remote_write"
+            - name: AWS_REGION
+              value: "${AWS_REGION}"
+          ports:
+            - containerPort: 9090
+              name: http
+              protocol: TCP
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              cpu: "2"
+              memory: 4Gi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+            - name: storage
+              mountPath: /prometheus
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+      volumes:
+        - name: config
+          configMap:
+            name: prometheus-sharded-config
+  volumeClaimTemplates:
+    - metadata:
+        name: storage
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: gp3
+        resources:
+          requests:
+            storage: 50Gi
+
+---
+###############################################################################
+# Service: 샤딩된 Prometheus 헤드리스 서비스
+###############################################################################
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus-sharded
+  namespace: observability
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/component: scraper
+spec:
+  clusterIP: None  # Headless (StatefulSet용)
+  selector:
+    app: prometheus-sharded
+  ports:
+    - port: 9090
+      targetPort: http
+      protocol: TCP
+      name: http
+
+---
+###############################################################################
+# PodDisruptionBudget: 최소 75% 가용성 유지
+###############################################################################
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: prometheus-sharded-pdb
+  namespace: observability
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: prometheus-sharded

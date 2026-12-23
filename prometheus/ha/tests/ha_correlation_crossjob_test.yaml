@@ -1,0 +1,138 @@
+# =============================================================================
+# promtool unit tests — CROSS-JOB correlation joins (base exporter x sidecar)
+# =============================================================================
+# Run: python prometheus/ha/run_promtool_tests.py
+# Offline only: no Docker, no EKS, no AWS, no network.
+#
+# Defect under test (found in review of the real correlation file):
+#   aiops:mssql:missing_index_signal multiplies a SIDECAR metric
+#   (sqlserver_std_wait_stats_wait_time_ms, job="mssql-sqlexporter") by a BASE
+#   exporter metric (mssql_page_life_expectancy, job="mssql").
+#   While every by() carried `job`, default vector matching compared job values
+#   too, they never matched, and the signal was permanently EMPTY.
+#   Repair: the correlation key keeps all identity labels
+#   (account_id, region, namespace, instance, db_instance, db_engine) and drops
+#   only `job`. Both operands are aggregations over the same 6-label key, so
+#   each identity has exactly one series on each side -> 1:1 by construction,
+#   many-to-many impossible (asserted below).
+#
+# Topology: dbS and dbT each scraped by TWO jobs, the sidecar job having TWO
+# replicas, so replica dedup and cross-job matching are exercised together.
+# =============================================================================
+rule_files:
+  - ../../recording-rules-ha-canonical.yaml
+  - ../../recording-rules-correlation.yaml
+
+evaluation_interval: 30s
+
+tests:
+  - interval: 30s
+    name: X1_base_x_sidecar_join_matches_and_is_one_to_one
+    input_series:
+      # --- liveness for every scrape job / replica
+      - series: 'up{job="mssql",instance="dbS",db_instance="dbS",db_engine="rds_sqlserver",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mssql-exporter-aaa"}'
+        values: '1x20'
+      - series: 'up{job="mssql-sqlexporter",instance="dbS",db_instance="dbS",db_engine="rds_sqlserver",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mssql-sqlexporter-y"}'
+        values: '1x20'
+      - series: 'up{job="mssql-sqlexporter",instance="dbS",db_instance="dbS",db_engine="rds_sqlserver",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mssql-sqlexporter-z"}'
+        values: '1x20'
+      - series: 'up{job="mssql",instance="dbT",db_instance="dbT",db_engine="rds_sqlserver",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mssql-exporter-ttt"}'
+        values: '1x20'
+      - series: 'up{job="mssql-sqlexporter",instance="dbT",db_instance="dbT",db_engine="rds_sqlserver",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mssql-sqlexporter-t"}'
+        values: '1x20'
+      # --- SIDECAR job: wait stats counter, two wait types, two replicas
+      - series: 'sqlserver_std_wait_stats_wait_time_ms{job="mssql-sqlexporter",instance="dbS",db_instance="dbS",db_engine="rds_sqlserver",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mssql-sqlexporter-y",wait_type="PAGEIOLATCH_SH"}'
+        values: '0+30000x20'
+      - series: 'sqlserver_std_wait_stats_wait_time_ms{job="mssql-sqlexporter",instance="dbS",db_instance="dbS",db_engine="rds_sqlserver",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mssql-sqlexporter-z",wait_type="PAGEIOLATCH_SH"}'
+        values: '0+30000x20'
+      - series: 'sqlserver_std_wait_stats_wait_time_ms{job="mssql-sqlexporter",instance="dbS",db_instance="dbS",db_engine="rds_sqlserver",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mssql-sqlexporter-y",wait_type="PAGEIOLATCH_EX"}'
+        values: '0+6000x20'
+      - series: 'sqlserver_std_wait_stats_wait_time_ms{job="mssql-sqlexporter",instance="dbS",db_instance="dbS",db_engine="rds_sqlserver",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mssql-sqlexporter-z",wait_type="PAGEIOLATCH_EX"}'
+        values: '0+6000x20'
+      # --- SIDECAR job: buffer cache hit ratio
+      - series: 'sqlserver_rt_buffer_cache_hit_ratio_hit_ratio{job="mssql-sqlexporter",instance="dbS",db_instance="dbS",db_engine="rds_sqlserver",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mssql-sqlexporter-y"}'
+        values: '0.8x20'
+      - series: 'sqlserver_rt_buffer_cache_hit_ratio_hit_ratio{job="mssql-sqlexporter",instance="dbS",db_instance="dbS",db_engine="rds_sqlserver",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mssql-sqlexporter-z"}'
+        values: '0.8x20'
+      # --- BASE exporter job: page life expectancy (different job label!)
+      - series: 'mssql_page_life_expectancy{job="mssql",instance="dbS",db_instance="dbS",db_engine="rds_sqlserver",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mssql-exporter-aaa"}'
+        values: '50x20'
+      # --- dbT: healthy, must stay a separate signal and must not be merged
+      - series: 'sqlserver_std_wait_stats_wait_time_ms{job="mssql-sqlexporter",instance="dbT",db_instance="dbT",db_engine="rds_sqlserver",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mssql-sqlexporter-t",wait_type="PAGEIOLATCH_SH"}'
+        values: '0+300x20'
+      - series: 'sqlserver_rt_buffer_cache_hit_ratio_hit_ratio{job="mssql-sqlexporter",instance="dbT",db_instance="dbT",db_engine="rds_sqlserver",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mssql-sqlexporter-t"}'
+        values: '0.99x20'
+      - series: 'mssql_page_life_expectancy{job="mssql",instance="dbT",db_instance="dbT",db_engine="rds_sqlserver",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mssql-exporter-ttt"}'
+        values: '9000x20'
+    promql_expr_test:
+      # the cross-job signal now RESOLVES: strong signal 2 for dbS, 0 for dbT,
+      # and the result series carries no job label (DB-level, multi-source)
+      - expr: aiops:mssql:missing_index_signal
+        eval_time: 5m
+        exp_samples:
+          - labels: 'aiops:mssql:missing_index_signal{account_id="111122223333",db_engine="rds_sqlserver",db_instance="dbS",instance="dbS",namespace="dbops",region="ap-northeast-2",source="correlation"}'
+            value: 2
+          - labels: 'aiops:mssql:missing_index_signal{account_id="111122223333",db_engine="rds_sqlserver",db_instance="dbT",instance="dbT",namespace="dbops",region="ap-northeast-2",source="correlation"}'
+            value: 0
+      # proof of the old defect: keeping job in both by() clauses yields EMPTY
+      - expr: |
+          sum by (account_id, region, namespace, job, instance, db_instance, db_engine) (dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{wait_type=~"PAGEIOLATCH.*"})
+          * on(account_id, region, namespace, job, instance, db_instance, db_engine)
+          min by (account_id, region, namespace, job, instance, db_instance, db_engine) (dbha:mssql_page_life_expectancy:max)
+        eval_time: 5m
+        exp_samples: []
+      # 1:1 proof — exactly ONE series per identity on each side of the join
+      - expr: count(sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{wait_type=~"PAGEIOLATCH.*"}))
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+      - expr: count(min by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:mssql_page_life_expectancy:max))
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+      # replica dedup still happens BEFORE the dimension sum: two sidecar
+      # replicas report the same counter, so the summed rate is 1200, not 2400
+      - expr: sum by (account_id, region, namespace, instance, db_instance, db_engine) (dbha:sqlserver_std_wait_stats_wait_time_ms:rate5m{wait_type=~"PAGEIOLATCH.*"})
+        eval_time: 5m
+        exp_samples:
+          - labels: '{account_id="111122223333",db_engine="rds_sqlserver",db_instance="dbS",instance="dbS",namespace="dbops",region="ap-northeast-2"}'
+            value: 1200
+          - labels: '{account_id="111122223333",db_engine="rds_sqlserver",db_instance="dbT",instance="dbT",namespace="dbops",region="ap-northeast-2"}'
+            value: 10
+
+  - interval: 30s
+    name: X2_sidecar_job_dead_signal_goes_no_data_not_false_zero
+    input_series:
+      - series: 'up{job="mssql",instance="dbS",db_instance="dbS",db_engine="rds_sqlserver",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mssql-exporter-aaa"}'
+        values: '1x20'
+      # sidecar job dies after 2m
+      - series: 'up{job="mssql-sqlexporter",instance="dbS",db_instance="dbS",db_engine="rds_sqlserver",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mssql-sqlexporter-y"}'
+        values: '1x4 0x16'
+      - series: 'sqlserver_std_wait_stats_wait_time_ms{job="mssql-sqlexporter",instance="dbS",db_instance="dbS",db_engine="rds_sqlserver",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mssql-sqlexporter-y",wait_type="PAGEIOLATCH_SH"}'
+        values: '0+30000x4 _x16'
+      - series: 'sqlserver_rt_buffer_cache_hit_ratio_hit_ratio{job="mssql-sqlexporter",instance="dbS",db_instance="dbS",db_engine="rds_sqlserver",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mssql-sqlexporter-y"}'
+        values: '0.8x4 _x16'
+      - series: 'mssql_page_life_expectancy{job="mssql",instance="dbS",db_instance="dbS",db_engine="rds_sqlserver",namespace="dbops",account_id="111122223333",region="ap-northeast-2",pod="mssql-exporter-aaa"}'
+        values: '50x20'
+    promql_expr_test:
+      # sidecar source gone -> the composite signal is absent (judgement
+      # impossible), never a fabricated 0 "healthy"
+      - expr: aiops:mssql:missing_index_signal
+        eval_time: 6m
+        exp_samples: []
+      # the base-only input is still live, so this is a source gap, not a DB outage
+      - expr: dbha:mssql_page_life_expectancy:max
+        eval_time: 6m
+        exp_samples:
+          - labels: 'dbha:mssql_page_life_expectancy:max{account_id="111122223333",db_engine="rds_sqlserver",db_instance="dbS",instance="dbS",job="mssql",namespace="dbops",region="ap-northeast-2"}'
+            value: 50
+      # and the per-job replica count exposes exactly WHICH job is down
+      - expr: dbha:exporter_live_replicas_by_job
+        eval_time: 6m
+        exp_samples:
+          - labels: 'dbha:exporter_live_replicas_by_job{account_id="111122223333",db_engine="rds_sqlserver",db_instance="dbS",job="mssql-sqlexporter",region="ap-northeast-2"}'
+            value: 0
+          - labels: 'dbha:exporter_live_replicas_by_job{account_id="111122223333",db_engine="rds_sqlserver",db_instance="dbS",job="mssql",region="ap-northeast-2"}'
+            value: 1

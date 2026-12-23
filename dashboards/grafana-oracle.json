@@ -1,0 +1,177 @@
+{
+  "dashboard": {
+    "title": "AI DBOps — Oracle (RDS + ODB) Overview",
+    "tags": [
+      "aiops",
+      "oracle",
+      "rds",
+      "odb"
+    ],
+    "timezone": "browser",
+    "refresh": "30s",
+    "panels": [
+      {
+        "title": "Buffer Cache Hit Ratio (%)",
+        "type": "gauge",
+        "gridPos": {
+          "h": 6,
+          "w": 6,
+          "x": 0,
+          "y": 0
+        },
+        "targets": [
+          {
+            "expr": "(1 - dbha:oracledb_rt_sysstat_counters_physical_reads:rate5m{instance=~'$instance'} / clamp_min(dbha:oracledb_rt_sysstat_counters_consistent_gets:rate5m{instance=~'$instance'} + dbha:oracledb_rt_sysstat_counters_db_block_gets:rate5m{instance=~'$instance'}, 1)) * 100",
+            "legendFormat": "{{instance}}"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "thresholds": {
+              "steps": [
+                {
+                  "color": "red",
+                  "value": 0
+                },
+                {
+                  "color": "yellow",
+                  "value": 85
+                },
+                {
+                  "color": "green",
+                  "value": 95
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "title": "Physical Reads/sec",
+        "type": "timeseries",
+        "gridPos": {
+          "h": 6,
+          "w": 9,
+          "x": 6,
+          "y": 0
+        },
+        "targets": [
+          {
+            "expr": "dbha:oracledb_rt_sysstat_counters_physical_reads:rate5m{instance=~'$instance'}",
+            "legendFormat": "Physical Reads/s"
+          }
+        ]
+      },
+      {
+        "title": "Active / Blocked Sessions",
+        "type": "timeseries",
+        "gridPos": {
+          "h": 6,
+          "w": 9,
+          "x": 15,
+          "y": 0
+        },
+        "targets": [
+          {
+            "expr": "dbha:oracledb_rt_sessions_summary_active_sessions:max{instance=~'$instance'}",
+            "legendFormat": "Active"
+          },
+          {
+            "expr": "dbha:oracledb_rt_blocking_sessions_blocked_count:max{instance=~'$instance'}",
+            "legendFormat": "Blocked"
+          }
+        ]
+      },
+      {
+        "title": "Execute Count / Parse Count (per sec)",
+        "type": "timeseries",
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 6
+        },
+        "targets": [
+          {
+            "expr": "dbha:oracledb_rt_sysstat_counters_execute_count:rate5m{instance=~'$instance'}",
+            "legendFormat": "Execute/s"
+          },
+          {
+            "expr": "dbha:oracledb_rt_sysstat_counters_parse_count_total:rate5m{instance=~'$instance'}",
+            "legendFormat": "Parse/s"
+          },
+          {
+            "expr": "dbha:oracledb_rt_sysstat_counters_parse_count_hard:rate5m{instance=~'$instance'}",
+            "legendFormat": "Hard Parse/s"
+          }
+        ]
+      },
+      {
+        "title": "Enqueue Waits / Redo Log Space Wait",
+        "type": "timeseries",
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 6
+        },
+        "targets": [
+          {
+            "expr": "dbha:oracledb_rt_system_events_by_class_total_waits:rate5m{wait_class=\"Concurrency\",instance=~'$instance'}",
+            "legendFormat": "Enqueue Waits/s"
+          },
+          {
+            "expr": "dbha:oracledb_rt_redo_contention_value:rate5m{stat_name=\"redo log space requests\",instance=~'$instance'}",
+            "legendFormat": "Redo Wait ms/s"
+          }
+        ]
+      },
+      {
+        "title": "Tablespace Usage (%)",
+        "type": "bargauge",
+        "gridPos": {
+          "h": 8,
+          "w": 24,
+          "x": 0,
+          "y": 14
+        },
+        "targets": [
+          {
+            "expr": "dbha:oracledb_deep_tablespace_usage_used_pct:max{instance=~'$instance'}",
+            "legendFormat": "{{tablespace}}"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "thresholds": {
+              "steps": [
+                {
+                  "color": "green",
+                  "value": 0
+                },
+                {
+                  "color": "yellow",
+                  "value": 80
+                },
+                {
+                  "color": "red",
+                  "value": 90
+                }
+              ]
+            }
+          }
+        }
+      }
+    ],
+    "templating": {
+      "list": [
+        {
+          "name": "instance",
+          "type": "query",
+          "query": "label_values(dbha:oracledb_rt_sessions_summary_active_sessions:max, instance)",
+          "refresh": 2
+        }
+      ]
+    }
+  }
+}

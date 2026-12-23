@@ -1,0 +1,45 @@
+# OPS-3: breaking release 방지를 위해 상한(<major) 고정
+# AI DBOps Agent - Python Dependencies
+# Aurora PostgreSQL Workshop
+
+# AWS SDK
+boto3>=1.42.0,<2.0.0        # invoke_agent_runtime API 요구(1.42+)
+botocore>=1.42.0,<2.0.0    # invoke_agent_runtime API 요구(1.42+)
+
+# Strands Agents SDK (Tool 정의)
+strands-agents>=0.1.0,<1.0.0
+strands-agents-tools>=0.1.0,<1.0.0
+
+# PostgreSQL 연결
+psycopg2-binary>=2.9.9,<3.0.0
+# 또는 async: asyncpg>=0.29.0
+
+# 설정 파일
+pyyaml>=6.0.1,<7.0.0
+
+# HA Prometheus helper (직접 import 의존성, 전이 의존성에 기대지 않음)
+requests>=2.31.0,<3.0.0
+numpy>=1.24.0,<3.0.0
+structlog>=23.1.0
+
+# 데이터 처리
+pandas>=2.1.0,<3.0.0
+
+# Type hints / Validation
+pydantic>=2.5.0,<3.0.0
+
+# MCP Server (Tools를 MCP로 노출할 때)
+mcp>=1.0.0,<2.0.0
+
+# 개발/테스트
+pytest>=7.4.0
+pytest-asyncio>=0.21.0
+mypy>=1.8.0
+ruff>=0.2.0
+
+# [PY-C1/C2] SQL 안전성 검증용 PostgreSQL 공식 파서(libpg_query 래퍼). 단일 읽기쿼리 파싱 검증.
+pglast==7.20  # Aurora PG 17.7 대응 실제 검증 버전 고정(libpg_query 기반 파서)
+
+# [FullScan3x B6-M13] MySQL 드라이버 — tools/mysql_*.py 가 모듈 최상단에서 `import pymysql` 하므로
+#   런타임 필수(선언 누락 시 ModuleNotFoundError: pymysql).
+pymysql>=1.1.0,<2.0.0

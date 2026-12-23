@@ -1,0 +1,104 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: |
+  Amazon Managed Service for Prometheus (AMP) 워크스페이스를 생성합니다.
+  Prometheus에서 수집한 메트릭을 안전하게 저장하고 쿼리할 수 있는 관리형 서비스입니다.
+
+Parameters:
+  WorkspaceAlias:
+    Type: String
+    Default: db-monitoring-production
+    Description: AMP 워크스페이스 별칭 (식별용 이름)
+    AllowedPattern: '^[a-zA-Z0-9_-]+$'
+    ConstraintDescription: 영문, 숫자, 하이픈, 언더스코어만 사용 가능
+
+  RetentionDays:
+    Type: Number
+    Default: 150
+    Description: 메트릭 보존 기간 (일). AMP 기본값 150일, 최대 1095일(3년)
+    MinValue: 1
+    MaxValue: 1095
+
+  Environment:
+    Type: String
+    Default: production
+    AllowedValues:
+      - production
+      - staging
+      - development
+    Description: 환경 구분 태그
+
+Resources:
+  # =============================================================================
+  # AMP Workspace
+  # Prometheus 호환 메트릭 저장소. RemoteWrite로 데이터를 수집합니다.
+  # =============================================================================
+  AMPWorkspace:
+    Type: AWS::APS::Workspace
+    Properties:
+      Alias: !Ref WorkspaceAlias
+      # RetentionDays 파라미터를 실제 워크스페이스 보존기간에 연결
+      # (AWS::APS::Workspace는 WorkspaceConfiguration.RetentionPeriodInDays로 보존기간 지원)
+      WorkspaceConfiguration:
+        RetentionPeriodInDays: !Ref RetentionDays
+      Tags:
+        - Key: project
+          Value: db-monitoring
+        - Key: environment
+          Value: !Ref Environment
+        - Key: managed-by
+          Value: cloudformation
+
+  # =============================================================================
+  # AMP Alert Manager Definition (선택 사항)
+  # AMP 내장 Alert Manager에 알림 규칙을 정의할 수 있습니다.
+  # =============================================================================
+  # AMPAlertManagerDefinition:
+  #   Type: AWS::APS::RuleGroupsNamespace
+  #   Properties:
+  #     Workspace: !GetAtt AMPWorkspace.Arn
+  #     Name: db-monitoring-alerts
+  #     Data: |
+  #       groups:
+  #         - name: database-alerts
+  #           rules:
+  #             - alert: DatabaseDown
+  #               expr: up{job=~".*exporter.*"} == 0
+  #               for: 5m
+  #               labels:
+  #                 severity: critical
+  #               annotations:
+  #                 summary: "Database exporter {{ $labels.instance }} is down"
+
+Outputs:
+  WorkspaceId:
+    Description: AMP 워크스페이스 ID
+    Value: !Ref AMPWorkspace
+    Export:
+      Name: !Sub '${AWS::StackName}-WorkspaceId'
+
+  WorkspaceArn:
+    Description: AMP 워크스페이스 ARN
+    Value: !GetAtt AMPWorkspace.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-WorkspaceArn'
+
+  PrometheusEndpoint:
+    Description: |
+      Prometheus 호환 엔드포인트 (RemoteWrite 및 Query에 사용)
+      RemoteWrite URL: {endpoint}api/v1/remote_write
+      Query URL: {endpoint}api/v1/query
+    Value: !GetAtt AMPWorkspace.PrometheusEndpoint
+    Export:
+      Name: !Sub '${AWS::StackName}-PrometheusEndpoint'
+
+  RemoteWriteUrl:
+    Description: Prometheus RemoteWrite 설정에 사용할 URL
+    Value: !Sub '${AMPWorkspace.PrometheusEndpoint}api/v1/remote_write'
+    Export:
+      Name: !Sub '${AWS::StackName}-RemoteWriteUrl'
+
+  QueryUrl:
+    Description: Grafana 데이터소스에 설정할 Query URL
+    Value: !Sub '${AMPWorkspace.PrometheusEndpoint}api/v1/query'
+    Export:
+      Name: !Sub '${AWS::StackName}-QueryUrl'

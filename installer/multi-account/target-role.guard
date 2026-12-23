@@ -1,0 +1,31 @@
+let role = Resources.DBMonitoringTargetRole.Properties
+
+rule target_role_trust_is_scoped {
+    %role.AssumeRolePolicyDocument.Statement[*] {
+        Effect == "Allow"
+        Action == "sts:AssumeRole"
+        Principal.AWS.'Fn::Sub' == "arn:aws:iam::${HubAccountId}:role/${HubRoleName}"
+        Condition.StringEquals.'sts:ExternalId'.'Fn::Sub' == "db-monitoring-${AWS::AccountId}"
+    }
+}
+
+rule target_role_cannot_mutate_databases {
+    %role.Policies[*].PolicyDocument.Statement[*].Action[*] IN [
+        "rds:DescribeDBClusters",
+        "rds:DescribeDBInstances",
+        "rds:ListTagsForResource",
+        "rds:DescribeDBClusterEndpoints",
+        "elasticache:DescribeReplicationGroups",
+        "elasticache:DescribeCacheClusters",
+        "elasticache:ListTagsForResource",
+        "elasticache:DescribeCacheSubnetGroups",
+        "dynamodb:ListTables",
+        "dynamodb:DescribeTable",
+        "dynamodb:ListTagsOfResource",
+        "cloudwatch:GetMetricData",
+        "cloudwatch:ListMetrics",
+        "cloudwatch:GetMetricStatistics",
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:DescribeSecret"
+    ]
+}

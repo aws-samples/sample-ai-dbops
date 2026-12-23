@@ -1,0 +1,146 @@
+# =============================================================================
+# AMP Alerting Rules - Redis / Valkey
+# Amazon Managed Prometheus 알림 규칙
+# =============================================================================
+# 적용: aws amp put-rule-groups-namespace \
+#        --workspace-id ${AMP_WORKSPACE_ID} \
+#        --name redis-alerts \
+#        --data fileb://redis-alerts.yaml
+# =============================================================================
+# SNS 대상:
+#   - warning → monitoring-production-warning
+#   - critical → monitoring-production-critical
+# =============================================================================
+
+groups:
+  - name: redis_alerts
+    rules:
+      # -----------------------------------------------------------------------
+      # 1. 메모리 사용률 80% 초과 / High Memory Usage (>80%)
+      # -----------------------------------------------------------------------
+      - alert: RedisHighMemoryUsage
+        expr: |
+          redis:memory_utilization_percent:max > 80
+        for: 5m
+        labels:
+          severity: warning
+          service: redis
+          team: dba
+        annotations:
+          summary: "Redis 메모리 사용률 80% 초과 (instance: {{ $labels.instance }})"
+          description: |
+            Redis 인스턴스 {{ $labels.instance }}의 메모리 사용률이 {{ $value | printf "%.1f" }}%입니다.
+            maxmemory-policy에 따라 키 퇴출(eviction)이 발생할 수 있습니다.
+            메모리 증설 또는 불필요한 키 정리가 필요합니다.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경
+
+      # -----------------------------------------------------------------------
+      # 2. 메모리 사용률 95% 초과 / Critical Memory Usage (>95%)
+      # -----------------------------------------------------------------------
+      - alert: RedisMemoryCritical
+        expr: |
+          redis:memory_utilization_percent:max > 95
+        for: 2m
+        labels:
+          severity: critical
+          service: redis
+          team: dba
+        annotations:
+          summary: "Redis 메모리 사용률 95% 초과 - 즉시 조치 필요 (instance: {{ $labels.instance }})"
+          description: |
+            Redis 인스턴스 {{ $labels.instance }}의 메모리 사용률이 {{ $value | printf "%.1f" }}%로
+            임계치에 도달했습니다. OOM(Out of Memory) 위험이 있습니다.
+            즉시 메모리 사용 현황 확인 및 긴급 조치가 필요합니다.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경
+
+      # -----------------------------------------------------------------------
+      # 3. 높은 레이턴시 / High Latency (>10ms average)
+      # -----------------------------------------------------------------------
+      - alert: RedisHighLatency
+        expr: |
+          redis:latency_avg_usec:max > 10000
+        for: 3m
+        labels:
+          severity: warning
+          service: redis
+          team: dba
+        annotations:
+          summary: "Redis 평균 레이턴시 10ms 초과 (instance: {{ $labels.instance }})"
+          description: |
+            Redis 인스턴스 {{ $labels.instance }}의 평균 명령어 처리 레이턴시가
+            {{ $value | printf "%.0f" }}µs입니다 (>10ms).
+            Slow Log 확인, 대용량 키 조회, 또는 네트워크 문제를 점검하세요.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경
+
+      # -----------------------------------------------------------------------
+      # 4. Keyspace Miss Ratio 높음 / High Keyspace Miss Ratio (>50%)
+      # -----------------------------------------------------------------------
+      - alert: RedisHighMissRatio
+        expr: |
+          (100 - redis:hit_rate:max) > 50
+        for: 10m
+        labels:
+          severity: warning
+          service: redis
+          team: dba
+        annotations:
+          summary: "Redis Cache Miss 비율 50% 초과 (instance: {{ $labels.instance }})"
+          description: |
+            Redis 인스턴스 {{ $labels.instance }}의 Cache Miss 비율이
+            {{ $value | printf "%.1f" }}%입니다.
+            캐시 전략 재검토, TTL 설정, 또는 캐시 워밍 필요 여부를 확인하세요.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경
+
+      # -----------------------------------------------------------------------
+      # 5. Redis Exporter 다운 / Exporter Down
+      # -----------------------------------------------------------------------
+      - alert: RedisExporterDown
+        expr: |
+          up{job=~".*redis.*"} == 0
+        for: 3m
+        labels:
+          severity: critical
+          service: redis
+          team: platform
+        annotations:
+          summary: "Redis Exporter 다운 (instance: {{ $labels.instance }})"
+          description: |
+            Redis Exporter {{ $labels.instance }}가 3분 이상 메트릭을 수집하지 못하고 있습니다.
+            모니터링 사각지대가 발생할 수 있으므로 즉시 Exporter Pod 상태를 확인하세요.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경
+
+  # [GAP-EXPANSION 2026-10-14] 커스텀 심층 지표 기반 경보 (redis-custom-metrics.lua)
+  - name: redis_custom_deep_alerts
+    rules:
+      - alert: RedisBlockingKeysHigh
+        expr: |
+          # HA: alert-only raw leaf(canonical 없음) → query-time liveness/freshness gate 후 dedup.
+          max by (account_id, region, db_instance) (
+            redis_script_values{key="blocking_keys_total"}
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+            and ((time() - timestamp(redis_script_values{key="blocking_keys_total"})) <= 90)
+          ) > 50
+        for: 3m
+        labels: { severity: warning, service: redis, team: dba }
+        annotations:
+          summary: "Redis 블로킹 키 다수 ({{ $labels.db_instance }})"
+          description: "BLPOP/BRPOP 등 블로킹 중인 키 {{ $value }}개. 컨슈머 처리 지연 확인."
+      - alert: RedisEvictedClientsSpike
+        expr: |
+          # HA: counter 는 replica 별 rate() 를 선계산한 다음 gate → dedup (rate-before-dedup).
+          max by (account_id, region, db_instance) (
+            rate(redis_script_values{key="evicted_clients_total"}[5m])
+            and on(account_id, region, namespace, job, instance, pod) (
+              (up{db_instance!=""} == 1)
+              and ((time() - timestamp(up{db_instance!=""})) <= 90)
+            )
+            and ((time() - timestamp(redis_script_values{key="evicted_clients_total"})) <= 90)
+          ) > 0
+        for: 3m
+        labels: { severity: critical, service: redis, team: dba }
+        annotations:
+          summary: "Redis 클라이언트 축출 발생 ({{ $labels.db_instance }})"
+          description: "maxmemory-clients 한도로 클라이언트 연결이 끊기고 있음. 메모리 압박(키 eviction)과는 별개 신호."

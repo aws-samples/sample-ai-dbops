@@ -1,0 +1,50 @@
+# =============================================================================
+# Prometheus MySQL Exporter Helm Values
+# =============================================================================
+# 차트: prometheus-community/prometheus-mysql-exporter
+# 용도: RDS MySQL/Aurora MySQL 메트릭 수집
+# 배포 방식: HA Active-Active (2 레플리카, AZ 분산)
+# 스크래핑: ADOT Collector가 annotation 기반으로 수집
+# =============================================================================
+
+# -- MySQL 연결 설정
+mysql:
+  # deploy-all.sh의 auto-discovery가 관리하는 호스트 주소
+  host: "PLACEHOLDER"
+  port: 3306
+  user: "exporter"
+  pass: "CHANGEME_SET_VIA_HELM_SET_FLAG"
+  # 빈 문자열 = 모든 데이터베이스 대상
+  db: ""
+
+# -- ServiceMonitor 비활성화 (ADOT가 직접 스크래핑)
+serviceMonitor:
+  enabled: false
+
+# -- EXPORTER-HA-1: prometheus.io/* Pod 어노테이션 제거.
+#   prometheus 차트 기본 job(kubernetes-pods)이 이 어노테이션을 보고 같은 Pod 를 또 수집하면
+#   job=kubernetes-pods / db_instance 없음 인 중복 시계열이 생겨 차트·AI 집계가 어긋난다.
+#   수집은 deploy-all.sh 의 extraScrapeConfigs 전용 job(엔진 job + 사이드카 job)만 담당한다.
+
+# -- 레플리카 수 (HA Active-Active 구성)
+replicaCount: 2
+
+# =============================================================================
+# EXPORTER-HA-1: Pod Anti-Affinity — required(hard), 노드(hostname) 단위
+# =============================================================================
+#   키는 '이 릴리스(= 같은 DB 를 보는 같은 Exporter)' 로만 한정한다. app.kubernetes.io/name
+#   (엔진 전체)으로 잡으면 다른 DB 의 같은 엔진 Exporter 까지 서로 배제해 DB 수 > 노드 수
+#   에서 Pending 이 된다.
+#   soft(preferred) + zone 키였던 기존 설정은 리소스 압박 시 두 replica 가 같은 노드에
+#   몰리는 것을 막지 못해(노드 1대 장애 = 해당 DB 수집 전면 중단) hard + hostname 으로 올렸다.
+#   전제: 워커 노드 >= 2. 단일 노드에서는 2번째 replica 가 Pending 으로 남는다(fail-visible).
+affinity:
+  podAntiAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      - labelSelector:
+          matchExpressions:
+            - key: app.kubernetes.io/instance
+              operator: In
+              values:
+                - mysql-exporter
+        topologyKey: kubernetes.io/hostname

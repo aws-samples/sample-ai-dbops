@@ -1,0 +1,214 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  AI DBOps 에이전트 Executor - 승인 레코드 테이블 + 승인된 조치만 실행하는 Lambda (VPC 내부, dbagent_action).
+  LLM 은 이 Lambda 를 호출할 수 없습니다. Step Functions 의 승인 이후 단계만 호출합니다.
+
+Parameters:
+  EnvName:
+    Type: String
+    Default: dbops-agent
+  InfraPrefix:
+    Type: String
+    Default: integrated-db-monitoring
+  CodeKey:
+    Type: String
+  # 사후 리포트(aiops.action_report/v1)를 콘솔이 읽을 수 있게 S3 로 복사한다. 비우면(기본) 복사하지 않는다.
+  # 버킷은 이미 있는 것을 쓴다(이 스택이 만들지 않는다). 접두사는 '/' 로 끝나야 한다.
+  ReportBucket:
+    Type: String
+    Default: ""
+    AllowedPattern: "^([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])?$"
+  ReportPrefix:
+    Type: String
+    Default: action-reports/
+    AllowedPattern: "^([A-Za-z0-9._=@-]+/)+$"
+  # 항목별 활동 정책(제한 전용). yes 는 build.py 를 ACTIVITY_POLICY_FILE=<activity-policies.json> 으로 돌려
+  # 패키지에 사본(config/activity-policies.json)을 넣은 경우에만 쓴다. 파일이 없으면 실행기가 fail-closed 로 막힌다.
+  ActivityPolicyBundled:
+    Type: String
+    Default: "no"
+    AllowedValues: ["no", "yes"]
+  # 기반 스택(<EnvName>-bootstrap)에서 켠 엔진과 같아야 한다. 조치 계정 시크릿은 PostgreSQL 과 MySQL 에만 있다
+  # (SQL Server 는 읽기 전용 계정만 만든다). 둘 다 끄면 조치 시크릿 권한 문장 자체를 넣지 않는다.
+  EnablePostgreSQL:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+  EnableMySQL:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+  # 같은 엔진의 DB 를 더 조치 대상으로 쓰는 배포 (ACTION_TARGETS 에 같은 엔진의 DB 가 둘 이상): 그 DB 의 계정 시크릿은
+  # 기반 스택의 부트스트랩 Lambda 가 <EnvName>/db/<식별자>/… 로 만든다. true 일 때만 그 이름의 시크릿을 읽게 한다.
+  ExtraAccountSecrets:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+
+Conditions:
+  ActivityPolicy: !Equals [!Ref ActivityPolicyBundled, "yes"]
+  UsePostgreSQL: !Equals [!Ref EnablePostgreSQL, "true"]
+  UseMySQL: !Equals [!Ref EnableMySQL, "true"]
+  UseActionSecrets: !Or [!Equals [!Ref EnablePostgreSQL, "true"], !Equals [!Ref EnableMySQL, "true"]]
+  UseExtraAccountSecrets: !Equals [!Ref ExtraAccountSecrets, "true"]
+  ReportMirror: !Not [!Equals [!Ref ReportBucket, ""]]
+
+Resources:
+  # 승인 테이블의 고객 관리형 키. 키 정책은 계정에 위임만 한다: 테이블을 읽고 쓰는 역할(이 스택의 실행기, workflow 의
+  # 단계·승인 Lambda, 콘솔·운영자 역할)은 각자의 IAM 정책에서 DynamoDB 를 거친 kms 동작만 받는다.
+  # 스택을 지우면 키는 7일 뒤 삭제되도록 예약된다 (테이블도 함께 지워진다)
+  ApprovalTableKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: !Sub "${EnvName} AI DBOps approval records table"
+      EnableKeyRotation: true
+      PendingWindowInDays: 7
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AccountAdministration
+            Effect: Allow
+            Principal: { AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root" }
+            Action: [kms:CancelKeyDeletion, kms:CreateAlias, kms:CreateGrant, kms:Decrypt, kms:DeleteAlias, kms:DescribeKey,
+                     kms:DisableKey, kms:DisableKeyRotation, kms:EnableKey, kms:EnableKeyRotation, kms:Encrypt,
+                     kms:GenerateDataKey, kms:GenerateDataKeyWithoutPlaintext, kms:GetKeyPolicy, kms:GetKeyRotationStatus,
+                     kms:ListGrants, kms:ListKeyPolicies, kms:ListKeyRotations, kms:ListResourceTags, kms:PutKeyPolicy,
+                     kms:ReEncryptFrom, kms:ReEncryptTo, kms:RetireGrant, kms:RevokeGrant, kms:RotateKeyOnDemand,
+                     kms:ScheduleKeyDeletion, kms:TagResource, kms:UntagResource, kms:UpdateAlias, kms:UpdateKeyDescription]
+            Resource: "*"
+      # 스택 작업 역할(deployer-stack.yaml)이 이 태그로 키를 만들고, 이 태그가 있는 키만 지운다
+      Tags:
+        - { Key: "dbops:env", Value: !Ref EnvName }
+
+  # action_guard._consume_approval 이 읽는 승인 레코드 + 조치 잠금 (request_id 키)
+  ApprovalTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${EnvName}-approvals"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: request_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: request_id, KeyType: HASH }
+      TimeToLiveSpecification: { AttributeName: ttl, Enabled: true }
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
+      SSESpecification: { SSEEnabled: true, SSEType: KMS, KMSMasterKeyId: !Ref ApprovalTableKey }
+
+  ExecutorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${EnvName}-executor"
+      RetentionInDays: 90
+
+  ExecutorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+      Policies:
+        - PolicyName: dbops-executor
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - !If
+                - UseActionSecrets
+                - Sid: ActionDbSecrets
+                  Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource:
+                    - !If [UsePostgreSQL, { "Fn::ImportValue": !Sub "${EnvName}-PgActionSecretArn" }, !Ref "AWS::NoValue"]
+                    - !If [UseMySQL, { "Fn::ImportValue": !Sub "${EnvName}-MysqlActionSecretArn" }, !Ref "AWS::NoValue"]
+                - !Ref "AWS::NoValue"
+              # 위 조치 계정 시크릿은 기반 스택의 고객 관리형 키(AgentSecretsKey)로 암호화된다. 키 ID 는 기반 스택이 정하므로
+              #   Secrets Manager 를 거친 복호화를 그 시크릿의 ARN(암호화 컨텍스트 SecretARN)으로만 좁힌다
+              - !If
+                - UseActionSecrets
+                - Sid: DecryptActionDbSecrets
+                  Effect: Allow
+                  Action: kms:Decrypt
+                  Resource: !Sub "arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*"
+                  Condition:
+                    StringEquals:
+                      kms:ViaService: !Sub "secretsmanager.${AWS::Region}.amazonaws.com"
+                      kms:EncryptionContext:SecretARN:
+                        - !If [UsePostgreSQL, { "Fn::ImportValue": !Sub "${EnvName}-PgActionSecretArn" }, !Ref "AWS::NoValue"]
+                        - !If [UseMySQL, { "Fn::ImportValue": !Sub "${EnvName}-MysqlActionSecretArn" }, !Ref "AWS::NoValue"]
+                - !Ref "AWS::NoValue"
+              # 같은 엔진의 DB 를 더 조치 대상으로 쓰는 배포: 그 DB 의 조치 계정 시크릿은 기반 스택의
+              #   부트스트랩 Lambda 가 <EnvName>/db/<식별자>/action 으로 만든다 (Export 가 없으므로 이름으로 허용한다)
+              - !If
+                - UseExtraAccountSecrets
+                - Sid: ExtraActionDbSecrets
+                  Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${EnvName}/db/*/action-??????"
+                - !Ref "AWS::NoValue"
+              - Sid: ApprovalConsumeAndLock
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:UpdateItem, dynamodb:PutItem, dynamodb:DeleteItem]
+                Resource: !GetAtt ApprovalTable.Arn
+              # 승인 테이블의 키 (DynamoDB 를 거친 사용만)
+              - Sid: ApprovalTableKey
+                Effect: Allow
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey]
+                Resource: !GetAtt ApprovalTableKey.Arn
+                Condition:
+                  StringEquals: { kms:ViaService: !Sub "dynamodb.${AWS::Region}.amazonaws.com" }
+              - !If
+                - ReportMirror
+                - Sid: ActionReportMirror
+                  Effect: Allow
+                  Action: s3:PutObject
+                  Resource: !Sub "arn:${AWS::Partition}:s3:::${ReportBucket}/${ReportPrefix}*"
+                - !Ref AWS::NoValue
+
+  ExecutorFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ExecutorLogGroup
+    Properties:
+      FunctionName: !Sub "${EnvName}-executor"
+      Description: AI DBOps executor (approved fixed-template actions only)
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: executor.lambda_handler
+      Role: !GetAtt ExecutorRole.Arn
+      Timeout: 900                 # VACUUM 등 장시간 작업 (dbagent_action statement_timeout 10분)
+      MemorySize: 512
+      ReservedConcurrentExecutions: 2
+      Code:
+        S3Bucket: { "Fn::ImportValue": !Sub "${EnvName}-ArtifactsBucket" }
+        S3Key: !Ref CodeKey
+      VpcConfig:
+        SubnetIds: !Split [",", { "Fn::ImportValue": !Sub "${InfraPrefix}-PrivateSubnets" }]
+        SecurityGroupIds: [{ "Fn::ImportValue": !Sub "${EnvName}-AgentDbClientSgId" }]
+      Environment:
+        Variables:
+          # 실행 경로 허용. 단, 아래 교차검토 설정으로 정책이 AUTO 로 분류해도 승인 레코드 소비를 강제
+          OPERATION_MODE: auto_execute
+          CROSS_REVIEW_ENABLED: "true"
+          CROSS_REVIEW_GRADES: gold,silver,bronze
+          AIOPS_APPROVAL_TABLE: !Ref ApprovalTable
+          AIOPS_ACTION_COOLDOWN_SEC: "300"
+          AIOPS_TARGET_GRADE: silver
+          ACTION_STATEMENT_TIMEOUT_MS: "600000"
+          # Lambda 코드 디렉터리는 읽기 전용이다. 사후 리포트의 기본 위치(코드 옆)는 쓸 수 없으므로 /tmp 로 고정한다.
+          AIOPS_ACTION_REPORT_DIR: /tmp/aiops-action-reports
+          AIOPS_ACTIVITY_POLICY_FILE: !If [ActivityPolicy, /var/task/config/activity-policies.json, !Ref "AWS::NoValue"]
+          AIOPS_ACTION_REPORT_S3: !If [ReportMirror, !Sub "s3://${ReportBucket}/${ReportPrefix}", !Ref "AWS::NoValue"]
+
+Outputs:
+  ExecutorFunctionArn:
+    Value: !GetAtt ExecutorFunction.Arn
+    Export: { Name: !Sub "${EnvName}-ExecutorFunctionArn" }
+  ApprovalTableName:
+    Value: !Ref ApprovalTable
+    Export: { Name: !Sub "${EnvName}-ApprovalTable" }
+  ApprovalTableArn:
+    Value: !GetAtt ApprovalTable.Arn
+    Export: { Name: !Sub "${EnvName}-ApprovalTableArn" }

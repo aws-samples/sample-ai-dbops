@@ -1,0 +1,90 @@
+# =============================================================================
+# MSSQL Exporter Deployment
+# =============================================================================
+# awaragi/prometheus-mssql-exporter 컨테이너를 배포
+# 환경변수로 MSSQL 연결 정보 전달
+#
+# ⚠️ [W-SEC-6] 이 Helm chart는 현재 배포에서 사용되지 않습니다.
+#   (실제 MSSQL exporter는 deploy-all.sh 가 kubectl apply + K8s Secret 방식으로 배포)
+#   보안 모범사례: 아래 PASSWORD 는 plain env(value:) 대신 K8s Secret(secretKeyRef)에서
+#   주입합니다. .Values.mssql.existingSecret 를 지정하면 그 Secret 을 참조합니다.
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "mssql-exporter.fullname" . }}
+  labels:
+    {{- include "mssql-exporter.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "mssql-exporter.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "mssql-exporter.selectorLabels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "mssql-exporter.serviceAccountName" . }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: {{ .Chart.Name }}
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # MSSQL 연결 정보를 환경변수로 전달
+          # ⚠️ awaragi/prometheus-mssql-exporter가 요구하는 환경변수명은
+          #    SERVER / PORT / USERNAME / PASSWORD 임 (MSSQL_HOST/USER는 인식 안 됨 → 접속 실패).
+          env:
+            - name: SERVER
+              value: {{ .Values.mssql.host | quote }}
+            - name: PORT
+              value: {{ .Values.mssql.port | quote }}
+            - name: USERNAME
+              value: {{ .Values.mssql.username | quote }}
+            - name: PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  # existingSecret 미지정 시 차트가 생성하는 기본 Secret 사용
+                  name: {{ .Values.mssql.existingSecret | default (printf "%s-secret" (include "mssql-exporter.fullname" .)) }}
+                  key: {{ .Values.mssql.existingSecretPasswordKey | default "password" }}
+          ports:
+            - name: metrics
+              containerPort: 4000
+              protocol: TCP
+          # 헬스체크: /metrics 엔드포인트 확인
+          # [C-4 FIX] liveness must NOT hit /metrics: awaragi/prometheus-mssql-exporter runs a
+          #   real SQL Server query on every /metrics scrape. On DB failure liveness would fail
+          #   and restart the container (CrashLoopBackOff). Use a TCP socket check for process
+          #   liveness only; DB connectivity stays reflected via readinessProbe (/metrics) below.
+          livenessProbe:
+            tcpSocket:
+              port: metrics
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}

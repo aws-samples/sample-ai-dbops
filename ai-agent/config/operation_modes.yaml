@@ -1,0 +1,138 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# AI DBOps Operation Modes
+#
+# Tier 3 (Action) 수행 시, 사용자/조직의 운영 방침에 따라
+# 두 가지 모드로 분기합니다.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Mode 설정
+# ─────────────────────────────────────────────────────────────────────────────
+# [DEFAULT-SAFE] 기본값 = report_only (진단·권고만, DB 변경 없음)
+#   자동 실행이 필요할 때만 파라미터로 전환:
+#   ① 이 값을 "auto_execute"로 변경  ② Lambda 환경변수 OPERATION_MODE=auto_execute
+#   ③ 호출 payload의 "mode": "auto_execute" (runtime_override: true 일 때)
+active_mode: "report_only"  # "report_only"(기본) 또는 "auto_execute"
+
+modes:
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Mode A: Auto-Execute (자동 실행 모드)
+  #
+  # Agent가 진단 후 조치까지 자동으로 수행합니다.
+  # 완료 후 사후 리포트를 생성합니다.
+  # ─────────────────────────────────────────────────────────────────────────
+  auto_execute:
+    description: "Agent가 진단 + 조치 + 검증까지 자동 수행"
+    tier_3_behavior: "execute"
+    approval_policy: "action_classification"  # config/action_policy.yaml 참조
+    report_type: "post_action_report"
+    report_content:
+      - "문제점 식별 (어떤 문제가 있었는지)"
+      - "판단 근거 (Tier 1 메트릭 — CloudWatch + Prometheus)"
+      - "수행한 조치 (SQL, 시간, 결과)"
+      - "검증 결과 (Before/After 메트릭 비교)"
+      - "추가 권고사항"
+    report_format: "json + human_readable_summary"
+    delivery:
+      - "SNS (이메일/Slack)"
+      - "CloudWatch Logs"
+      - "DynamoDB (이력 저장)"
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Mode B: Report-Only (리포트 전용 모드)
+  #
+  # Agent가 진단만 수행하고 조치는 관리자에게 위임합니다.
+  # 상세 리포트와 검증 방법까지 제공합니다.
+  # ─────────────────────────────────────────────────────────────────────────
+  report_only:
+    description: "Agent가 진단 + 리포트만 생성, 실제 조치는 관리자가 수행"
+    tier_3_behavior: "report"
+    approval_policy: "none"  # 실행하지 않으므로 승인 불필요
+    report_type: "action_recommendation_report"
+    report_content:
+      - "문제점 식별 (어떤 문제가 있다고 파악했는지)"
+      - "판단 근거 (어떤 메트릭들이 어떤 형태였는지)"
+      - "권고 조치 (구체적 SQL / 명령어 — 복사해서 바로 실행 가능)"
+      - "조치 전 검증 스크립트 (DB에서 직접 실행하여 문제 확인)"
+      - "예상 검증 결과 (이러한 값이 나오면 이 문제가 있는 것)"
+      - "조치 후 검증 스크립트 (개선 확인 방법)"
+      - "위험도 및 주의사항"
+      - "롤백 방법 (필요 시)"
+    report_format: "structured_markdown + executable_scripts"
+    delivery:
+      - "SNS (이메일/Slack)"
+      - "CloudWatch Logs"
+      - "DynamoDB (이력 저장)"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Report 예시 (Report-Only 모드)
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# ## 문제 식별
+# employees 테이블에 대한 SELECT 쿼리가 Full Table Scan을 수행하고 있습니다.
+#
+# ## 판단 근거
+# | 메트릭 | 현재값 | 정상 범위 | 출처 |
+# |--------|--------|-----------|------|
+# | DB Load (AAS) | 6.2 | ~1.0 | CloudWatch PI |
+# | Top Wait Event | io/table/sql/handler (92%) | - | CloudWatch PI |
+# | innodb_rows_read/sec | 5,000,000 | ~50,000 | Prometheus |
+# | select_scan/sec | 40 | ~2 | Prometheus |
+# | buffer_pool_hit_ratio | 99.8% | >99% | Prometheus |
+#
+# ## 권고 조치
+# ```sql
+# -- 실행 전 현재 인덱스 확인
+# SHOW INDEX FROM workshop_db.employees;
+#
+# -- 인덱스 생성 (Online DDL — 서비스 무중단)
+# CREATE INDEX idx_employees_email
+#   ON workshop_db.employees(email)
+#   ALGORITHM=INPLACE, LOCK=NONE;
+#
+# -- 인덱스 생성 (last_name prefix 검색용)
+# CREATE INDEX idx_employees_lastname
+#   ON workshop_db.employees(last_name)
+#   ALGORITHM=INPLACE, LOCK=NONE;
+# ```
+#
+# ## 조치 전 검증 (이 스크립트로 문제 확인)
+# ```sql
+# -- 이 쿼리의 rows_examined가 ~1,000,000이면 인덱스 부재 확인
+# EXPLAIN FORMAT=TREE
+# SELECT * FROM workshop_db.employees WHERE email = 'test@example.com';
+#
+# -- "Table scan" 또는 "rows_examined: ~1000000"이 보이면 문제
+# ```
+#
+# ## 예상 결과
+# - EXPLAIN에서 "Table scan on employees" → 인덱스 부재 확정
+# - rows_examined ≈ TABLE_ROWS → Full Table Scan 확정
+#
+# ## 조치 후 검증
+# ```sql
+# -- 동일 쿼리 EXPLAIN — "Index lookup" 확인
+# EXPLAIN FORMAT=TREE
+# SELECT * FROM workshop_db.employees WHERE email = 'test@example.com';
+#
+# -- rows_examined = 1 이면 성공
+# ```
+#
+# ## 위험도: LOW
+# - ALGORITHM=INPLACE, LOCK=NONE → 서비스 무중단
+# - 인덱스 생성 중 약간의 I/O 증가 가능 (대형 테이블 시)
+#
+# ## 롤백
+# ```sql
+# DROP INDEX idx_employees_email ON workshop_db.employees;
+# DROP INDEX idx_employees_lastname ON workshop_db.employees;
+# ```
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Mode 전환 방법
+# ─────────────────────────────────────────────────────────────────────────────
+switching:
+  method: "config"  # "config" (이 파일 수정) 또는 "runtime" (호출 시 파라미터)
+  runtime_override: true  # true면 Harness 호출 시 mode 파라미터로 override 가능
+  # 예: invoke_harness(..., input={"mode": "report_only", ...})

@@ -1,0 +1,64 @@
+# =============================================================================
+# Prometheus Redis / Valkey Exporter Helm Values
+# =============================================================================
+# 차트: prometheus-community/prometheus-redis-exporter
+# 용도: ElastiCache for Valkey / Redis 메트릭 수집
+# 배포 방식: deploy-all.sh 를 통해 배포 (--set 으로 실제 엔드포인트 주입)
+# 스크래핑: Prometheus Server가 annotation 기반으로 수집
+# =============================================================================
+#
+# ⚠️ 반드시 deploy-all.sh 를 통해 배포하세요.
+#    redisAddress 는 PLACEHOLDER 이며, deploy-all.sh 가
+#      --set "redisAddress=rediss://<ENDPOINT>:<PORT>"
+#    로 실제 값을 주입합니다. (ElastiCache in-transit encryption 사용 시 rediss:// — BUG-1)
+#    values.yaml 만으로 helm install 하면 연결에 실패합니다.
+
+# -- Redis 연결 주소 (deploy-all.sh 가 --set 으로 오버라이드)
+#    TLS(전송 암호화) 활성 ElastiCache 는 rediss:// 스킴을 사용합니다.
+redisAddress: "rediss://PLACEHOLDER_VALKEY_ENDPOINT:6379"
+
+# -- TLS 검증 관련 환경변수
+#    ElastiCache 는 AWS 관리 인증서를 사용합니다. 자체 서명/검증 이슈 대응을 위해
+#    워크샵 환경에서는 검증을 skip 합니다. (프로덕션에서는 CA 신뢰 구성 권장)
+env:
+  - name: REDIS_EXPORTER_SKIP_TLS_VERIFICATION
+    value: "true"
+  - name: REDIS_EXPORTER_PING_ON_CONNECT
+    value: "true"
+
+# -- ServiceMonitor 비활성화 (Prometheus Server가 annotation 기반 직접 스크래핑)
+serviceMonitor:
+  enabled: false
+
+# -- EXPORTER-HA-1: prometheus.io/* Pod 어노테이션 제거.
+#   prometheus 차트 기본 job(kubernetes-pods)이 이 어노테이션을 보고 같은 Pod 를 또 수집하면
+#   job=kubernetes-pods / db_instance 없음 인 중복 시계열이 생겨 차트·AI 집계가 어긋난다.
+#   수집은 deploy-all.sh 의 extraScrapeConfigs 전용 job(엔진 job + 사이드카 job)만 담당한다.
+
+# -- 레플리카 수 (HA Active-Active 구성 — mysql/postgres/mssql exporter와 일관화)
+replicaCount: 2
+
+# =============================================================================
+# Pod Anti-Affinity: AZ 분산 배치 (고가용성) — mysql/postgres/mssql exporter와 일관 정책
+#   2개 replica를 서로 다른 AZ(가용 영역)에 분산 배치하여 단일 노드/AZ 장애 시
+#   동시 다운을 방지한다. preferred(soft)라 노드/AZ 수가 부족해도 스케줄 실패하지 않는다.
+# =============================================================================
+# =============================================================================
+# EXPORTER-HA-1: Pod Anti-Affinity — required(hard), 노드(hostname) 단위
+# =============================================================================
+#   키는 '이 릴리스(= 같은 DB 를 보는 같은 Exporter)' 로만 한정한다. app.kubernetes.io/name
+#   (엔진 전체)으로 잡으면 다른 DB 의 같은 엔진 Exporter 까지 서로 배제해 DB 수 > 노드 수
+#   에서 Pending 이 된다.
+#   soft(preferred) + zone 키였던 기존 설정은 리소스 압박 시 두 replica 가 같은 노드에
+#   몰리는 것을 막지 못해(노드 1대 장애 = 해당 DB 수집 전면 중단) hard + hostname 으로 올렸다.
+#   전제: 워커 노드 >= 2. 단일 노드에서는 2번째 replica 가 Pending 으로 남는다(fail-visible).
+affinity:
+  podAntiAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      - labelSelector:
+          matchExpressions:
+            - key: app.kubernetes.io/instance
+              operator: In
+              values:
+                - redis-exporter
+        topologyKey: kubernetes.io/hostname

@@ -1,0 +1,533 @@
+# =============================================================================
+# Oracle Tier B — Standard (분 단위, 1~60분 조절 가능)
+# Oracle 티어 B — 표준 (분 단위, 1~60분 조절 가능)
+# =============================================================================
+# Top SQL, wait stats, lock analysis.
+# Top SQL, 대기 통계, 락 분석.
+#
+# Format: oracledb_exporter custom metrics YAML
+# =============================================================================
+
+# 참고(O-N1): oracledb_exporter 는 metric 정의별 `scrapeinterval` 필드를 지원한다.
+#   (iamseth/oracledb_exporter 및 공식 oracle-db-appdev-monitoring 모두 지원)
+#   미지원 버전이라면 Prometheus scrape_config 의 job 단위 scrape_interval 로 대체한다.
+metrics:
+  # ─────────────────────────────────────────────────────────────────────────
+  # Top SQL by Elapsed Time / 경과 시간 기준 Top SQL
+  # V$SQL — top 20 by elapsed_time
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "std_top_sql_by_time"
+    metricsdesc:
+      executions: "Execution count / 실행 횟수"
+      elapsed_time_seconds: "Total elapsed time (seconds) / 총 경과 시간(초)"
+      cpu_time_seconds: "Total CPU time (seconds) / 총 CPU 시간(초)"
+      buffer_gets: "Total buffer gets / 총 버퍼 가져오기"
+      disk_reads: "Total disk reads / 총 디스크 읽기"
+      rows_processed: "Total rows processed / 총 처리 행 수"
+      avg_elapsed_ms: "Average elapsed time (ms) / 평균 경과 시간(ms)"
+    labels:
+      - sql_id
+      - parsing_schema_name
+    request: |
+      SELECT * FROM (
+        SELECT
+          -- R7-SQL-005: child cursor 합산(GROUP BY sql_id)
+          sql_id,
+          MAX(parsing_schema_name) AS parsing_schema_name,
+          SUM(executions) AS executions,
+          SUM(elapsed_time) / 1000000 AS elapsed_time_seconds,
+          SUM(cpu_time) / 1000000 AS cpu_time_seconds,
+          SUM(buffer_gets) AS buffer_gets,
+          SUM(disk_reads) AS disk_reads,
+          SUM(rows_processed) AS rows_processed,
+          CASE WHEN SUM(executions) > 0
+            THEN ROUND(SUM(elapsed_time) / SUM(executions) / 1000, 2)
+            ELSE 0 END AS avg_elapsed_ms
+        FROM v$sql
+        WHERE parsing_schema_name NOT IN ('SYS', 'SYSTEM', 'RDSADMIN', 'DBSNMP')
+          AND executions > 0
+        GROUP BY sql_id
+        ORDER BY SUM(elapsed_time) DESC
+      ) WHERE ROWNUM <= 20
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Top SQL by Buffer Gets / 버퍼 가져오기 기준 Top SQL
+  # Identifies I/O-intensive queries
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "std_top_sql_by_gets"
+    metricsdesc:
+      executions: "Execution count / 실행 횟수"
+      buffer_gets: "Total buffer gets / 총 버퍼 가져오기"
+      disk_reads: "Total disk reads / 총 디스크 읽기"
+      gets_per_exec: "Average buffer gets per execution / 실행당 평균 버퍼 가져오기"
+    labels:
+      - sql_id
+      - parsing_schema_name
+    request: |
+      SELECT * FROM (
+        SELECT
+          -- R7-SQL-005: child cursor 합산(GROUP BY sql_id)
+          sql_id,
+          MAX(parsing_schema_name) AS parsing_schema_name,
+          SUM(executions) AS executions,
+          SUM(buffer_gets) AS buffer_gets,
+          SUM(disk_reads) AS disk_reads,
+          CASE WHEN SUM(executions) > 0
+            THEN ROUND(SUM(buffer_gets) / SUM(executions), 1)
+            ELSE 0 END AS gets_per_exec
+        FROM v$sql
+        WHERE parsing_schema_name NOT IN ('SYS', 'SYSTEM', 'RDSADMIN', 'DBSNMP')
+          AND buffer_gets > 0
+        GROUP BY sql_id
+        ORDER BY SUM(buffer_gets) DESC
+      ) WHERE ROWNUM <= 20
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Wait Event Details / 대기 이벤트 상세
+  # V$SYSTEM_EVENT — top waits by time
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "std_system_events"
+    metricsdesc:
+      total_waits: "Total waits / 총 대기 횟수"
+      time_waited_seconds: "Total time waited (seconds) / 총 대기 시간(초)"
+      avg_wait_ms: "Average wait time (ms) / 평균 대기 시간(ms)"
+    metricstype:
+      total_waits: "counter"
+      time_waited_seconds: "counter"
+      avg_wait_ms: "gauge"
+    labels:
+      - wait_class
+      - event
+    request: |
+      SELECT * FROM (
+        SELECT
+          wait_class,
+          event,
+          total_waits,
+          time_waited / 100 AS time_waited_seconds,
+          ROUND(average_wait * 10, 2) AS avg_wait_ms
+        FROM v$system_event
+        WHERE wait_class != 'Idle'
+          AND total_waits > 0
+        ORDER BY time_waited DESC
+      ) WHERE ROWNUM <= 30
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Lock Analysis / 락 분석
+  # V$LOCK — current lock distribution
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "std_lock_distribution"
+    metricsdesc:
+      lock_count: "Number of locks / 락 수"
+      blocked_count: "Number of blocked lock requests / 차단된 락 요청 수"
+    labels:
+      - lock_type
+    request: |
+      SELECT
+        type AS lock_type,
+        COUNT(*) AS lock_count,
+        SUM(CASE WHEN request > 0 THEN 1 ELSE 0 END) AS blocked_count
+      FROM v$lock
+      WHERE type NOT IN ('AE', 'PS')
+      GROUP BY type
+      ORDER BY lock_count DESC
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # SGA Component Sizes / SGA 구성요소 크기
+  # V$SGA_DYNAMIC_COMPONENTS — memory distribution
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "std_sga_components"
+    metricsdesc:
+      current_size_bytes: "Current component size (bytes) / 현재 구성요소 크기(바이트)"
+      min_size_bytes: "Minimum size (bytes) / 최소 크기(바이트)"
+      max_size_bytes: "Maximum size (bytes) / 최대 크기(바이트)"
+      oper_count: "Resize operation count / 크기 조정 작업 수"
+    labels:
+      - component
+    request: |
+      SELECT
+        component,
+        current_size AS current_size_bytes,
+        min_size AS min_size_bytes,
+        max_size AS max_size_bytes,
+        oper_count
+      FROM v$sga_dynamic_components
+      WHERE current_size > 0
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Redo Log Switch Frequency / Redo Log 스위치 빈도
+  # V$LOG_HISTORY — recent log switches
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "std_redo_log_switches"
+    metricsdesc:
+      switches_last_hour: "Log switches in the last hour / 최근 1시간 로그 스위치 횟수"
+      switches_last_10min: "Log switches in the last 10 minutes / 최근 10분 로그 스위치 횟수"
+    request: |
+      SELECT
+        SUM(CASE WHEN first_time > SYSDATE - 1/24 THEN 1 ELSE 0 END) AS switches_last_hour,
+        SUM(CASE WHEN first_time > SYSDATE - 10/1440 THEN 1 ELSE 0 END) AS switches_last_10min
+      FROM v$log_history
+      WHERE first_time > SYSDATE - 1
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # PGA Memory / PGA 메모리
+  # V$PGASTAT — aggregate PGA statistics
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "std_pga_stats"
+    metricsdesc:
+      pga_target_bytes: "PGA target size (bytes) / PGA 목표 크기(바이트)"
+      pga_allocated_bytes: "PGA allocated (bytes) / PGA 할당 크기(바이트)"
+      pga_used_bytes: "PGA used (bytes) / PGA 사용 크기(바이트)"
+      pga_freeable_bytes: "PGA freeable (bytes) / PGA 해제 가능(바이트)"
+    request: |
+      SELECT
+        MAX(CASE WHEN name = 'aggregate PGA auto target' THEN value END) AS pga_target_bytes,
+        MAX(CASE WHEN name = 'total PGA allocated' THEN value END) AS pga_allocated_bytes,
+        MAX(CASE WHEN name = 'total PGA inuse' THEN value END) AS pga_used_bytes,
+        MAX(CASE WHEN name = 'total freeable PGA memory' THEN value END) AS pga_freeable_bytes
+      FROM v$pgastat
+      WHERE name IN (
+        'aggregate PGA auto target', 'total PGA allocated',
+        'total PGA inuse', 'total freeable PGA memory'
+      )
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # 추가 관측 항목 (2026-09-27) — standard tier
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  # Block Cleanout 지표 (Commit 후 지연 정리)
+  - context: "std_block_cleanout"
+    metricsdesc:
+      value: "Block cleanout counter / 블록 클린아웃 카운터"
+    labels:
+      - stat_name
+    request: |
+      SELECT name AS stat_name, value
+      FROM v$sysstat
+      WHERE name IN (
+        'commit cleanouts',
+        'commit cleanouts successfully completed',
+        'cleanouts only - consistent read gets',
+        'immediate (CR) block cleanout applications',
+        'deferred (CURRENT) block cleanout applications'
+      )
+    # scrapeinterval: "60s"  # ⚠️ oracledb_exporter 미지원 필드(무시됨). 주기는 Prometheus scrape_interval로 제어
+
+  # Buffer Cache free buffer / LRU 경합
+  - context: "std_buffer_cache_pressure"
+    metricsdesc:
+      value: "Buffer cache pressure counter / 버퍼 캐시 압박 카운터"
+    labels:
+      - stat_name
+    request: |
+      SELECT name AS stat_name, value
+      FROM v$sysstat
+      WHERE name IN (
+        'free buffer requested',
+        'free buffer inspected',
+        'dirty buffers inspected',
+        'physical reads',
+        'db block changes'
+      )
+    # scrapeinterval: "60s"  # ⚠️ oracledb_exporter 미지원 필드(무시됨). 주기는 Prometheus scrape_interval로 제어
+
+  # Shared Pool 재적재 / Library Cache reload (ORA-04031 전조)
+  - context: "std_shared_pool_reload"
+    # [OR-021] gets/gethits/pins/pinhits raw 카운터 추가(library cache lookup 효율). hit ratio 는
+    #   수집기에서 정의하지 않고 AI/recording rule 에서 gethits/gets, pinhits/pins 로 계산한다(pins/gets 아님).
+    #   필터 완화: 기존 'reloads>0 OR invalidations>0' 은 reload 0 이지만 gets 가 활발한 정상 namespace 를
+    #   누락하므로 gets>0 도 포함(모든 활성 namespace 관측).
+    metricsdesc:
+      reloads: "Library cache reloads / 라이브러리 캐시 재적재"
+      invalidations: "Library cache invalidations / 무효화"
+      gets: "Library cache lookups (gets) / 라이브러리 캐시 조회 수"
+      gethits: "Library cache lookup hits (gethits) / 조회 적중 수"
+      pins: "Library cache pins (executions) / 핀(실행) 수"
+      pinhits: "Library cache pin hits (pinhits) / 핀 적중 수"
+    # [OR-021] v$librarycache gets/gethits/pins/pinhits 는 DB 누적 카운터 → COUNTER 로 노출(미선언 시 exporter 기본 GAUGE 라 의미 불일치).
+    metricstype:
+      gets: counter
+      gethits: counter
+      pins: counter
+      pinhits: counter
+    labels:
+      - namespace
+    request: |
+      SELECT namespace, reloads, invalidations, gets, gethits, pins, pinhits
+      FROM v$librarycache
+      WHERE gets > 0 OR reloads > 0 OR invalidations > 0
+    # scrapeinterval: "60s"  # ⚠️ oracledb_exporter 미지원 필드(무시됨). 주기는 Prometheus scrape_interval로 제어
+
+  # ── GAP-EXPANSION (OR-1 공백형): undo retention 여유/ORA-01555 전조 ──
+  #   공식 포맷(official/standard.yaml)의 sup_undo_risk 를 community(iamseth) 포맷으로 포팅.
+  #   기존 deep_undo_usage(DBA_UNDO_EXTENTS)는 공간(bytes)만 보고, retention 여유(초)는 다룬 적 없다.
+  - context: "sup_undo_risk"
+    metricsdesc:
+      tuned_retention_seconds: "Tuned undo retention (seconds) / 조정된 UNDO 보유 시간(초)"
+      max_query_seconds: "Longest query length in the bucket (seconds) / 버킷 내 최장 쿼리 길이(초)"
+      retention_margin_seconds: "tuned_retention - max_query (seconds, negative = ORA-01555 risk) / 보유시간 여유(초, 음수면 위험)"
+      snapshot_too_old_errors: "ORA-01555 occurrences in the bucket / 버킷 내 ORA-01555 발생 건수"
+      no_space_errors: "Undo out-of-space occurrences in the bucket / 버킷 내 UNDO 공간부족 발생 건수"
+      undo_blocks_used: "Undo blocks consumed in the bucket / 버킷 내 소비된 UNDO 블록 수"
+    request: |
+      SELECT * FROM (
+        SELECT
+          tuned_undoretention AS tuned_retention_seconds,
+          maxquerylen AS max_query_seconds,
+          (tuned_undoretention - maxquerylen) AS retention_margin_seconds,
+          ssolderrcnt AS snapshot_too_old_errors,
+          nospaceerrcnt AS no_space_errors,
+          undoblks AS undo_blocks_used
+        FROM v$undostat
+        ORDER BY begin_time DESC
+      ) WHERE ROWNUM = 1
+    # scrapeinterval: "60s"  # ⚠️ oracledb_exporter 미지원 필드(무시됨). 주기는 Prometheus scrape_interval로 제어
+
+  # ── GAP-EXPANSION (OR-2 공백형): redo 로그 그룹 상태(체크포인트/아카이브 적체) ──
+  #   std_redo_log_switches(V$LOG_HISTORY, 스위치 횟수)·rt_redo_contention(V$SYSSTAT)과 달리
+  #   그룹 단위 상태(ACTIVE 수, 아카이브 미완료 수)는 어디에도 없다.
+  - context: "sup_redo_group_state"
+    metricsdesc:
+      groups_total: "Online redo log groups / 온라인 redo 로그 그룹 수"
+      groups_active: "Groups in ACTIVE state (checkpoint incomplete) / ACTIVE 상태 그룹 수"
+      groups_current: "Groups in CURRENT state / CURRENT 상태 그룹 수"
+      groups_unarchived: "Groups not yet archived / 아카이브되지 않은 그룹 수"
+      max_group_bytes: "Largest redo group size (bytes) / 최대 redo 그룹 크기(바이트)"
+    request: |
+      SELECT
+        COUNT(*) AS groups_total,
+        SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END) AS groups_active,
+        SUM(CASE WHEN status = 'CURRENT' THEN 1 ELSE 0 END) AS groups_current,
+        SUM(CASE WHEN archived = 'NO' THEN 1 ELSE 0 END) AS groups_unarchived,
+        MAX(bytes) AS max_group_bytes
+      FROM v$log
+    # scrapeinterval: "60s"  # ⚠️ oracledb_exporter 미지원 필드(무시됨). 주기는 Prometheus scrape_interval로 제어
+
+  # ── GAP-EXPANSION (OR-3 공백형): latch 경쟁(고신호 6개 고정 allowlist) ──
+  #   CW·베이스 익스포터 기본·기존 커스텀 전부 latch 통계를 수집하지 않는다.
+  #   12c 이후 일부 latch 는 mutex 로 대체되어 행이 없을 수 있다(ignorezeroresult 로 흡수 — community 포맷은 context 단위 ignorezeroresult 미지원이라 0행이면 해당 context 메트릭이 그 주기에 생략됨).
+  - context: "sup_latch_contention"
+    metricsdesc:
+      gets: "Willing-to-wait gets / 대기 허용 획득 횟수"
+      misses: "Willing-to-wait misses / 대기 허용 실패 횟수"
+      sleeps: "Sleeps while waiting for the latch / latch 대기 중 sleep 횟수"
+      immediate_gets: "No-wait gets / 즉시 획득 횟수"
+      immediate_misses: "No-wait misses / 즉시 획득 실패 횟수"
+    metricstype:
+      gets: "counter"
+      misses: "counter"
+      sleeps: "counter"
+      immediate_gets: "counter"
+      immediate_misses: "counter"
+    labels:
+      - latch_name
+    request: |
+      SELECT
+        name AS latch_name,
+        gets,
+        misses,
+        sleeps,
+        immediate_gets,
+        immediate_misses
+      FROM v$latch
+      WHERE name IN (
+        'cache buffers chains',
+        'cache buffers lru chain',
+        'shared pool',
+        'library cache',
+        'redo allocation',
+        'row cache objects'
+      )
+    # scrapeinterval: "60s"  # ⚠️ oracledb_exporter 미지원 필드(무시됨). 주기는 Prometheus scrape_interval로 제어
+
+  # ── GAP-EXPANSION (OR-5 공백형): 병렬 쿼리 다운그레이드 감지 ──
+  #   베이스 익스포터 기본 context="activity" 는 V$SYSSTAT 중 4개 이름만 수집, 병렬 통계 없음.
+  - context: "sup_parallel_downgrade"
+    metricsdesc:
+      value: "Parallel execution statistic value / 병렬 실행 통계 값"
+    metricstype:
+      value: "counter"
+    labels:
+      - stat_name
+    request: |
+      SELECT name AS stat_name, value
+      FROM v$sysstat
+      WHERE name IN (
+        'Parallel operations not downgraded',
+        'Parallel operations downgraded to serial',
+        'Parallel operations downgraded 75 to 99 pct',
+        'Parallel operations downgraded 50 to 75 pct',
+        'Parallel operations downgraded 25 to 50 pct',
+        'Parallel operations downgraded 1 to 25 pct',
+        'queries parallelized',
+        'DML statements parallelized',
+        'DDL statements parallelized'
+      )
+    # scrapeinterval: "60s"  # ⚠️ oracledb_exporter 미지원 필드(무시됨). 주기는 Prometheus scrape_interval로 제어
+
+  # ── GAP-EXPANSION (§4 우선순위 보강): V$SQL_PLAN_STATISTICS_ALL 기반 단계별 플랜 캡처 ──
+  #   deep_sql_plan_changes(v$sql)는 집계만 제공해 단계별 operation/cost/cardinality/depth 가 없다.
+  #   라이선스: V$SQL_PLAN_STATISTICS_ALL 은 동적 성능 뷰로 Diagnostics/Tuning Pack 전제가 아니다.
+  #   라벨 유일성: 이 뷰의 행 식별자는 (sql_id, child_number, id) 이다.
+  #        operation/options/object_name 만 라벨로 쓰면 한 커서 안에서 동일 라벨 조합이 여러 번 나와
+  #        중복 시계열이 생긴다. 그래서 child_number/step_id/plan_hash 를 라벨로 고정 노출한다.
+  #   반환량: elapsed_time 상위 5개 커서로 제한 → 상한 ≈ 5 × 플랜 단계 수 × 지표 3개.
+  #   NULL 처리: 문자 컬럼은 'UNKNOWN'/'NONE', 숫자 컬럼은 0 으로 명시 변환한다.
+  #   한계: cost/cardinality 는 옵티마이저 추정값이며 실제 처리 행수가 아니다.
+  #        수집 내용은 숫자 지표뿐이며 SQL 원문·플랜 XML 은 수집하지 않는다(읽기 전용 조회).
+  - context: "sup_sql_plan_steps"
+    metricsdesc:
+      cost: "Optimizer cost estimate for the plan step / 플랜 단계 옵티마이저 비용 추정치"
+      cardinality: "Estimated row cardinality for the plan step / 플랜 단계 추정 카디널리티"
+      depth: "Plan tree depth of the step / 플랜 트리 내 단계 깊이"
+    labels:
+      - sql_id
+      - child_number
+      - step_id
+      - plan_hash
+      - operation
+      - options
+      - object_name
+    request: |
+      SELECT
+        p.sql_id,
+        TO_CHAR(p.child_number) AS child_number,
+        TO_CHAR(p.id) AS step_id,
+        TO_CHAR(NVL(p.plan_hash_value, 0)) AS plan_hash,
+        NVL(p.operation, 'UNKNOWN') AS operation,
+        NVL(p.options, 'NONE') AS options,
+        NVL(p.object_name, 'NONE') AS object_name,
+        NVL(p.cost, 0) AS cost,
+        NVL(p.cardinality, 0) AS cardinality,
+        NVL(p.depth, 0) AS depth
+      FROM v$sql_plan_statistics_all p
+      WHERE (p.sql_id, p.child_number) IN (
+        SELECT sql_id, child_number FROM (
+          SELECT s.sql_id, s.child_number
+          FROM v$sql s
+          WHERE s.executions > 0
+            AND s.parsing_schema_name NOT IN ('SYS', 'SYSTEM', 'RDSADMIN', 'DBSNMP')
+          ORDER BY s.elapsed_time DESC
+        ) WHERE ROWNUM <= 5
+      )
+    # scrapeinterval: "60s"  # ⚠️ oracledb_exporter 미지원 필드(무시됨). 주기는 Prometheus scrape_interval로 제어
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # OR-045: 활성 트랜잭션 수 (저부하 기본편입, 2026-10-15 own-oracle-audit)
+  # 진단 가치: 장시간 열린 트랜잭션(Undo 보유 연장→ORA-01555 위험, 락 보유 연장) 조기 식별.
+  # 부하 원천: V$TRANSACTION 메모리 상 활성 트랜잭션 슬롯만 스캔 — 보통 수십~수백 행, 매우 저부하.
+  # 버전: Oracle 11g+ 전 버전 지원(V$TRANSACTION 기본 뷰). 권한: SELECT_CATALOG_ROLE 또는 동급.
+  # 한계: 트랜잭션 1건의 SQL 식별자는 노출하지 않음(집계만), 세션 매핑 없음.
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "gapc_active_transactions"
+    metricsdesc:
+      active_count: "Active transactions / 활성 트랜잭션 수"
+      max_used_ublk: "Max undo blocks used by a single transaction / 단일 트랜잭션 최대 사용 Undo 블록 수"
+      long_running_count: "Transactions open longer than 300s / 300초 넘게 열린 트랜잭션 수"
+    request: |
+      SELECT
+        COUNT(*) AS active_count,
+        COALESCE(MAX(used_ublk), 0) AS max_used_ublk,
+        COALESCE(SUM(CASE WHEN (SYSDATE - start_date) * 86400 > 300 THEN 1 ELSE 0 END), 0) AS long_running_count
+      FROM v$transaction
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # OR-066/OR-067/OR-069: V$SYSSTAT 확장 카운터 (저부하 예상으로 기본편입, 2026-10-15 own-oracle-audit,
+  # 2026-10-16 리드 QA 반영: counter/gauge 타입 분리)
+  # 진단 가치: 애플리케이션 레이어 연결/호출 패턴 추세(스파이크·누적 로그온) 파악.
+  # 부하 원천: V$SYSSTAT 고정 소수 행(인스턴스 전체 카운터) 조회 — 저부하로 예상되나 실제 운영
+  #           환경에서의 측정값은 아니다("무오버헤드" 단정 금지, 2026-10-16 QA 지적 반영).
+  # 버전: Oracle 11g+ 전 버전 지원(V$SYSSTAT 기본 뷰). 권한: SELECT_CATALOG_ROLE 또는 동급.
+  # 중복 확인: realtime.yaml의 rt_sysstat_counters와 stat_name 값 비중복 확인됨(테스트로 고정).
+  # 타입 분리 이유: V$SYSSTAT의 'logons current'는 접속 종료 시 감소하는 GAUGE(현재 접속 수)이고,
+  #              나머지(user calls/logons cumulative/SQL*Net bytes·roundtrips)는 누적만 증가하는
+  #              COUNTER다. 하나의 context에서 둘을 같은 'counter' 타입으로 노출하면 Prometheus
+  #              rate()/increase() 해석이 깨진다 — gauge 1개를 별도 context로 분리했다(2026-10-16).
+  # 한계: counter 쪽은 Prometheus counter 리셋(인스턴스 재시작) 처리를 PromQL rate()에 위임.
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "gapc_sysstat_extended"
+    metricsdesc:
+      value: "V$SYSSTAT cumulative counter value (user calls/logons cumulative/SQL*Net) / V$SYSSTAT 누적 카운터 값(사용자 호출/누적 로그온/SQL*Net)"
+    metricstype:
+      value: "counter"
+    labels:
+      - stat_name
+    request: |
+      SELECT name AS stat_name, COALESCE(value, 0) AS value
+      FROM v$sysstat
+      WHERE name IN (
+        'user calls',
+        'logons cumulative',
+        'bytes sent via SQL*Net to client',
+        'bytes received via SQL*Net from client',
+        'SQL*Net roundtrips to/from client',
+        'enqueue deadlocks'
+      )
+
+  - context: "gapc_sysstat_current_gauge"
+    metricsdesc:
+      value: "V$SYSSTAT current (non-cumulative) gauge value (logons current) / V$SYSSTAT 현재(비누적) 게이지 값(현재 로그온 수)"
+    metricstype:
+      value: "gauge"
+    labels:
+      - stat_name
+    request: |
+      SELECT name AS stat_name, COALESCE(value, 0) AS value
+      FROM v$sysstat
+      WHERE name IN (
+        'logons current'
+      )
+
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # OR-047: Rollback(Undo) 세그먼트 통계 — V$ROLLSTAT
+  # 진단 가치: 세그먼트별 gets/waits/extends/shrinks 추적 -- undo contention/확장 이상 조기 탐지.
+  # 부하 원천: V$ROLLSTAT는 인스턴스의 rollback/undo 세그먼트 수에 비례하는 행수(보통 수개~수십개,
+  #           undo tablespace의 세그먼트 수로 bound) -- 구조적으로 저비용 예상(실측 전).
+  # 2026-10-15 신규 구현(own-oracle coverage-gaps 1차 real_gap 처리). 기존 deep_undo_usage
+  # (DBA_UNDO_EXTENTS 기반 bytes)와 달리 세그먼트별 gets/waits/extends/shrinks 카운터를 제공 -- 중복 아님.
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "gapc_rollback_segment_stats"
+    metricsdesc:
+      gets: "Rollback segment header gets (cumulative) / 롤백 세그먼트 헤더 gets(누적)"
+      waits: "Rollback segment header waits (cumulative) / 롤백 세그먼트 헤더 waits(누적)"
+      extends: "Rollback segment extends (cumulative) / 롤백 세그먼트 extends(누적)"
+      shrinks: "Rollback segment shrinks (cumulative) / 롤백 세그먼트 shrinks(누적)"
+    metricstype:
+      gets: "counter"
+      waits: "counter"
+      extends: "counter"
+      shrinks: "counter"
+    labels:
+      - segment_name
+    request: |
+      SELECT
+        rn.name AS segment_name,
+        COALESCE(rs.gets, 0) AS gets,
+        COALESCE(rs.waits, 0) AS waits,
+        COALESCE(rs.extends, 0) AS extends,
+        COALESCE(rs.shrinks, 0) AS shrinks
+      FROM v$rollstat rs
+      JOIN v$rollname rn ON rs.usn = rn.usn
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # [OR-028] 세션별 커서 소진율 — 전역 'opened cursors cumulative'(누적)만으로는
+  #   어떤 세션이 커서를 누수/한도 소진 중인지 알 수 없다. v$open_cursor 로 세션별 현재
+  #   열린 커서 수를 집계하고(상위 N, 카디널리티 제한), open_cursors 파라미터 한도를 함께
+  #   노출한다. 소진율(cursor_count/limit)은 수집기에서 정의하지 않고 AI/recording rule 에서
+  #   계산한다. 권한: SELECT_CATALOG_ROLE 또는 v$open_cursor/v$parameter SELECT.
+  # ─────────────────────────────────────────────────────────────────────────
+  - context: "gapc_session_cursor_usage"
+    metricsdesc:
+      cursor_count: "Open cursors held by the session (current) / 세션이 현재 보유한 열린 커서 수"
+      open_cursors_limit: "open_cursors parameter value (per-session hard limit) / open_cursors 파라미터 한도"
+    labels:
+      - sid
+    request: |
+      SELECT oc.sid AS sid,
+             COUNT(*) AS cursor_count,
+             (SELECT TO_NUMBER(value) FROM v$parameter WHERE name = 'open_cursors') AS open_cursors_limit
+      FROM v$open_cursor oc
+      GROUP BY oc.sid
+      ORDER BY cursor_count DESC
+      FETCH FIRST 10 ROWS ONLY

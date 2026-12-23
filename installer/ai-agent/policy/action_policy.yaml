@@ -1,0 +1,174 @@
+# ─────────────────────────────────────────────────────────────────────
+# Action Policy — 엔진별 액션 분류
+# ─────────────────────────────────────────────────────────────────────
+#
+# auto:     에이전트가 자동 실행 가능 (Human 승인 불필요)
+# approval: 실행 전 Human 승인 필요 (HITL)
+# blocked:  실행 불가 (파괴적 액션)
+#
+# 각 액션의 위험도:
+#   - auto: Low risk, 운영 영향 최소
+#   - approval: Medium~High risk, 잠금/부하 가능
+#   - blocked: Critical, 데이터 손실 위험
+# ─────────────────────────────────────────────────────────────────────
+
+postgresql:
+  auto:
+    - ANALYZE
+    - VACUUM_ANALYZE
+    - CREATE_INDEX_CONCURRENTLY
+    - EXPLAIN
+  approval:
+    - CREATE_INDEX        # R3: 비동시 생성은 테이블 쓰기 잠금 → 승인
+    - VACUUM_FULL
+    - REINDEX
+    - KILL_SESSION
+    - REINDEX_CONCURRENTLY
+  blocked:
+    - DROP_TABLE
+    - TRUNCATE
+    - DROP_INDEX
+    - DROP_DATABASE
+    - ALTER_TABLE_DROP_COLUMN
+
+mysql:
+  auto:
+    - ANALYZE_TABLE
+    - ALTER_ADD_INDEX_INPLACE
+    - EXPLAIN
+  approval:
+    - OPTIMIZE_TABLE
+    - ALTER_TABLE_COPY
+    - KILL_SESSION
+    - ALTER_ADD_INDEX_COPY
+  blocked:
+    - DROP_TABLE
+    - TRUNCATE
+    - DROP_INDEX
+    - DROP_DATABASE
+    - ALTER_TABLE_DROP_COLUMN
+
+sqlserver:
+  auto:
+    - UPDATE_STATISTICS
+    - CREATE_INDEX_ONLINE
+    - EXPLAIN
+  approval:
+    - ALTER_INDEX_REBUILD_OFFLINE
+    - ALTER_INDEX_REBUILD_ONLINE
+    - KILL_SESSION
+    - SHRINK_DATABASE
+  blocked:
+    - DROP_TABLE
+    - TRUNCATE
+    - DROP_INDEX
+    - DROP_DATABASE
+    - ALTER_TABLE_DROP_COLUMN
+
+redis:
+  auto:
+    - MEMORY_PURGE
+    - SLOWLOG_RESET
+  approval:
+    # [FullScan3x B6-M12] CONFIG_SET 전체를 auto 로 두면 maxmemory-policy 외에 appendonly/save 등
+    #   내구성·동작을 바꾸는 파라미터까지 무승인 자동 실행된다. 승인 필요로 이동(파라미터 한정 액션명
+    #   분리는 전용 조치 도구가 생길 때 도입). 프롬프트·metric-action-catalog 의 '좁은 허용'과도 일치.
+    - CONFIG_SET
+    - FLUSHDB
+    - CLIENT_KILL
+    - KILL_SESSION
+  blocked:
+    - FLUSHALL
+    - SHUTDOWN
+    - DEBUG
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Oracle (RDS Oracle) — harness의 oracle_system_prompt.md 및 진단 tool과 대응
+# ─────────────────────────────────────────────────────────────────────────────
+oracle:
+  # 액션명은 다른 엔진(ANALYZE_TABLE/UPDATE_STATISTICS)과 동일한 논리명 규칙 사용.
+  # 실제 Oracle API/구문은 주석으로 병기.
+  auto:
+    - ANALYZE_TABLE           # 실제: DBMS_STATS.GATHER_TABLE_STATS
+    - ANALYZE_INDEX           # 실제: DBMS_STATS.GATHER_INDEX_STATS
+    - EXPLAIN_PLAN            # 실제: EXPLAIN PLAN FOR ...
+  approval:
+    - REBUILD_INDEX           # 실제: ALTER INDEX ... REBUILD [ONLINE]
+    - COALESCE_INDEX          # 실제: ALTER INDEX ... COALESCE
+    - KILL_SESSION            # 실제: ALTER SYSTEM KILL SESSION
+    - SHRINK_SPACE            # 실제: ALTER TABLE ... SHRINK SPACE
+    - FLUSH_SHARED_POOL       # 실제: ALTER SYSTEM FLUSH SHARED_POOL
+  blocked:
+    - DROP_TABLE
+    - TRUNCATE
+    - DROP_INDEX
+    - DROP_TABLESPACE
+    - ALTER_TABLE_DROP_COLUMN
+
+# ─────────────────────────────────────────────────────────────────────
+# 추가 조건부 정책 (선택적)
+# ─────────────────────────────────────────────────────────────────────
+
+# ─────────────────────────────────────────────────────────────────────
+# Grade Policy (A4) — 서버 중요도별 자동/수동 차등
+# ─────────────────────────────────────────────────────────────────────
+# 서버의 중요도(등급)에 따라 동일 액션이라도 자동 실행 여부를 다르게 적용한다.
+# 등급은 custom-metrics/monitoring-config.yaml 과 동일한 소스(태그 monitoring:grade
+# 또는 이름 패턴 prod-*/stg-*/dev-*)로 결정되며, Harness 호출 시 grade 파라미터로 전달된다.
+#
+# 동작 규칙:
+#   - mode=auto_only_downgrade (기본): 등급이 높을수록 auto 액션을 approval로 격상.
+#       gold   : 모든 write 액션을 approval로 (auto 액션도 승인 필요) → "민감 서버는 사람이 확인"
+#       silver : action_policy 기본 분류 그대로
+#       bronze : approval 액션 일부를 auto로 완화(선택) → "저위험 서버는 자동 조치 확대"
+#   - blocked 액션은 등급과 무관하게 항상 blocked (안전).
+#
+# operation_modes.yaml 의 auto_execute/report_only 와 결합:
+#   gold → report_only 권장(가이드만), bronze → auto_execute 권장(자동+사후리포트).
+grade_policy:
+  enabled: true
+  default_grade: silver          # grade 미전달 시 기본
+  grades:
+    gold:
+      description: "미션 크리티컬 — 자동 조치 최소화, 대부분 사람 승인"
+      # auto 로 분류된 액션도 approval 로 격상 (EXPLAIN 등 순수 조회는 예외로 유지)
+      upgrade_auto_to_approval: true
+      auto_allowed_exceptions:   # 격상에서 제외(계속 auto 허용)할 저위험 조회성 액션
+        - EXPLAIN
+        - EXPLAIN_PLAN
+      recommended_operation_mode: report_only
+    silver:
+      description: "표준 — action_policy 기본 분류 그대로 적용"
+      upgrade_auto_to_approval: false
+      recommended_operation_mode: auto_execute
+    bronze:
+      description: "저위험/비운영 — 자동 조치 확대 허용"
+      upgrade_auto_to_approval: false
+      # approval 액션 중 아래 목록은 auto 로 완화 (엔진 공통 저위험 유지보수성 액션)
+      downgrade_approval_to_auto:
+        - OPTIMIZE_TABLE
+        - REINDEX
+        - REINDEX_CONCURRENTLY
+        - ALTER_ADD_INDEX_COPY
+        - ALTER_INDEX_REBUILD_ONLINE
+        - COALESCE_INDEX
+      recommended_operation_mode: auto_execute
+
+conditions:
+  # 업무 시간(KST 09:00~18:00) 중에는 approval 필요 → auto 해제
+  business_hours:
+    timezone: "Asia/Seoul"
+    start_hour: 9
+    end_hour: 18
+    upgrade_to_approval:
+      - CREATE_INDEX_CONCURRENTLY
+      - ALTER_ADD_INDEX_INPLACE
+      - CREATE_INDEX_ONLINE
+
+  # 테이블 크기 임계값 초과 시 approval 필요
+  large_table:
+    threshold_gb: 50
+    upgrade_to_approval:
+      - VACUUM_ANALYZE
+      - ANALYZE_TABLE
+      - UPDATE_STATISTICS

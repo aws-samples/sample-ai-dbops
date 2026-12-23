@@ -1,0 +1,90 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# DB Operations Agent - Threshold Configuration
+#
+# 알람 임계값 정의.
+# Agent가 "문제"를 판단하는 기준이 됩니다.
+# 환경에 맞게 조정하세요 (인스턴스 크기, 워크로드 특성에 따라).
+# ⚠️ [B8 재검토 지적5] 현재 이 파일은 런타임 코드가 로드하지 않는다(미참조).
+#   AI Agent 가 실제 사용하는 임계값의 SSOT 는 promql/{engine}_queries.yaml 의 각 쿼리
+#   threshold/warning_threshold/critical_threshold 필드다. 이 파일은 설계 참고용으로만 유지하며
+#   실제 판정 기준으로 신뢰하지 말 것(값이 로더와 다를 수 있음).
+# ─────────────────────────────────────────────────────────────────────────────
+
+# CPU 관련 임계값
+cpu:
+  warning_pct: 70           # 경고 수준
+  critical_pct: 90          # 위험 수준 (즉시 조사 시작)
+  sustained_minutes: 5      # 연속 초과 시간 (일시적 스파이크 무시)
+
+# DB Load (Average Active Sessions)
+db_load:
+  # vCPU 수 대비 비율로 판단
+  # 예: 4 vCPU 인스턴스 → warning=4, critical=8
+  warning_ratio: 1.0        # AAS / vCPU >= 1.0 → 경고
+  critical_ratio: 2.0       # AAS / vCPU >= 2.0 → 위험
+  vcpu_count: 4             # 인스턴스 vCPU 수 (조정 필요)
+
+# Wait Events 관련
+wait_events:
+  # 특정 wait event가 전체 load의 N% 이상이면 조사
+  dominant_pct: 50          # 단일 wait event가 50% 이상 차지
+  lock_wait_seconds: 30     # Lock 대기 30초 이상 → 즉시 조사
+  io_wait_pct: 60           # IO wait가 60% 이상 → 디스크/bloat 조사
+
+# 연결 수
+connections:
+  warning_pct: 70           # max_connections의 70%
+  critical_pct: 90          # max_connections의 90%
+  idle_in_transaction_sec: 300  # idle in transaction 5분 이상 → 경고
+
+# Bloat (Dead Tuples)
+bloat:
+  table_dead_pct: 20        # 테이블 dead tuple 비율 20% 이상
+  index_bloat_pct: 30       # 인덱스 bloat 30% 이상
+  min_table_size_mb: 100    # 100MB 미만 테이블은 무시
+
+# Autovacuum
+autovacuum:
+  last_vacuum_hours: 24     # 24시간 이상 vacuum 안 된 대형 테이블
+  dead_tuple_threshold: 10000  # 최소 dead tuple 수
+  wraparound_warning_age: 500000000   # XID age 5억 → 경고
+  wraparound_critical_age: 1000000000  # XID age 10억 → 위험
+
+# Replication
+replication:
+  lag_warning_seconds: 10   # 복제 지연 10초 → 경고
+  lag_critical_seconds: 60  # 복제 지연 60초 → 위험
+  wal_lag_mb: 256           # WAL 지연 256MB 이상
+
+# Query 성능
+query_performance:
+  slow_query_ms: 5000       # 5초 이상 = slow query
+  very_slow_query_ms: 30000 # 30초 이상 = very slow (조사 대상)
+  max_rows_per_query: 1000000  # 100만 행 이상 반환 → 경고
+  seq_scan_threshold_rows: 100000  # Sequential scan 대상 행 10만 이상 → 인덱스 부족 의심
+
+# Latency
+latency:
+  read_warning_ms: 10       # 읽기 지연 10ms 이상
+  read_critical_ms: 50      # 읽기 지연 50ms 이상
+  write_warning_ms: 20      # 쓰기 지연 20ms 이상
+  write_critical_ms: 100    # 쓰기 지연 100ms 이상
+
+# Storage
+storage:
+  free_space_warning_pct: 20   # 여유 공간 20% 미만
+  free_space_critical_pct: 10  # 여유 공간 10% 미만
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Before/After 검증 기준
+# ─────────────────────────────────────────────────────────────────────────────
+verification:
+  # 개선율 판정 기준
+  resolved_improvement_pct: 50    # 50% 이상 개선 → RESOLVED
+  improved_improvement_pct: 20    # 20% 이상 개선 → IMPROVED
+  degraded_threshold_pct: -10     # -10% 이하 → DEGRADED
+
+  # 재측정 대기 시간
+  default_wait_seconds: 60
+  index_creation_wait_seconds: 120  # 인덱스 생성 후 더 길게 대기
+  vacuum_wait_seconds: 90

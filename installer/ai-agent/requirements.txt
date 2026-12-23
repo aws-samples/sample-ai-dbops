@@ -1,0 +1,38 @@
+# AI DBOps Production - Python Dependencies
+# ============================================
+
+# AWS SDK
+boto3>=1.42.0        # invoke_agent_runtime API 요구(1.42+)
+botocore>=1.42.0    # invoke_agent_runtime API 요구(1.42+)
+
+# Database Drivers (Multi-Engine)
+psycopg2-binary>=2.9.9        # PostgreSQL
+pymysql>=1.1.0                # MySQL
+pyodbc>=5.1.0                 # SQL Server
+redis>=5.0.0                  # Redis
+
+# AWS SigV4 for Prometheus/AMP
+requests>=2.31.0
+botocore                      # SigV4 signing (included with boto3)
+requests-aws4auth>=1.2.3      # SigV4 for HTTP requests
+
+# Data Processing
+numpy>=1.24.0                 # 시계열 압축 (LTTB)
+pyyaml>=6.0.1                 # YAML 설정 파일
+
+# Observability
+structlog>=23.1.0             # 구조화 로깅
+opentelemetry-api>=1.20.0     # 트레이싱 (선택)
+
+# Type Checking (개발용)
+# mypy>=1.5.0
+# types-PyYAML>=6.0.12
+# types-redis>=4.6.0
+
+# [PY-C1/C2] SQL 안전성 검증용 PostgreSQL 공식 파서(libpg_query 래퍼). 단일 읽기쿼리 파싱 검증.
+pglast==7.20  # Aurora PG 17.7 대응 실제 검증 버전 고정(libpg_query 기반 파서)
+
+# [FullScan3x B6-M13] Strands Agents SDK — tools/*.py 가 모듈 최상단에서 `from strands import tool` 하므로
+#   런타임 필수(선언 누락 시 ModuleNotFoundError: strands). WS requirements 관례(<major 상한)와 동일 표기.
+strands-agents>=0.1.0,<1.0.0
+strands-agents-tools>=0.1.0,<1.0.0

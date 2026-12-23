@@ -1,0 +1,503 @@
+- job_name: mysql
+  kubernetes_sd_configs:
+  - role: endpoints
+    namespaces:
+      names:
+      - observability
+  relabel_configs:
+  - source_labels:
+    - __meta_kubernetes_namespace
+    - __meta_kubernetes_service_label_managed_by
+    - __meta_kubernetes_service_label_exporter_type
+    - __meta_kubernetes_endpoint_port_name
+    - __meta_kubernetes_service_label_db_instance
+    action: keep
+    regex: '[^;]+;(auto-discovery|deploy-sh);mysql;metrics;[^;]+'
+  - source_labels:
+    - __meta_kubernetes_endpoint_ready
+    action: keep
+    regex: 'true'
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    regex: (.+)
+    target_label: db_instance
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    regex: (.+)
+    target_label: instance
+  - target_label: db_engine
+    replacement: aurora_mysql
+  - source_labels:
+    - __meta_kubernetes_pod_name
+    target_label: pod
+  - source_labels:
+    - __meta_kubernetes_namespace
+    target_label: namespace
+  - source_labels:
+    - __meta_kubernetes_service_label_account_id
+    regex: (.+)
+    target_label: account_id
+  - source_labels:
+    - __meta_kubernetes_service_label_region
+    regex: (.+)
+    target_label: region
+  - source_labels:
+    - __meta_kubernetes_service_label_cache_cluster
+    regex: (.+)
+    target_label: cache_cluster
+  - source_labels:
+    - __meta_kubernetes_service_label_cache_shard
+    regex: (.+)
+    target_label: cache_shard
+  - target_label: cluster
+    replacement: fixture-cluster
+  scrape_interval: 30s
+  scrape_timeout: 25s
+- job_name: mysql-sqlexporter
+  scrape_interval: 30s
+  scrape_timeout: 25s
+  kubernetes_sd_configs:
+  - role: endpoints
+    namespaces:
+      names:
+      - observability
+  relabel_configs:
+  - source_labels:
+    - __meta_kubernetes_service_label_component
+    regex: sql-exporter-sidecar
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_service_label_exporter_type
+    regex: mysql
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_service_label_managed_by
+    regex: deploy-sh
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_endpoint_port_name
+    regex: sqlexp
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_endpoint_ready
+    regex: 'true'
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    regex: (.+)
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    target_label: db_instance
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    target_label: instance
+  - target_label: db_engine
+    replacement: aurora_mysql
+  - source_labels:
+    - __meta_kubernetes_pod_name
+    target_label: pod
+  - source_labels:
+    - __meta_kubernetes_namespace
+    target_label: namespace
+  - source_labels:
+    - __meta_kubernetes_service_label_account_id
+    regex: (.+)
+    target_label: account_id
+  - source_labels:
+    - __meta_kubernetes_service_label_region
+    regex: (.+)
+    target_label: region
+  - target_label: cluster
+    replacement: fixture-cluster
+- job_name: mysql-sqlexporter-autodiscovery
+  scrape_interval: 30s
+  scrape_timeout: 25s
+  kubernetes_sd_configs:
+  - role: endpoints
+    namespaces:
+      names:
+      - observability
+  relabel_configs:
+  - source_labels:
+    - __meta_kubernetes_service_label_component
+    regex: sql-exporter-sidecar
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_service_label_exporter_type
+    regex: mysql
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_service_label_managed_by
+    regex: auto-discovery
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_endpoint_port_name
+    regex: sqlexp
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_endpoint_ready
+    regex: 'true'
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    regex: (.+)
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    target_label: db_instance
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    target_label: instance
+  - target_label: db_engine
+    replacement: aurora_mysql
+  - source_labels:
+    - __meta_kubernetes_pod_name
+    target_label: pod
+  - source_labels:
+    - __meta_kubernetes_namespace
+    target_label: namespace
+  - source_labels:
+    - __meta_kubernetes_service_label_account_id
+    regex: (.+)
+    target_label: account_id
+  - source_labels:
+    - __meta_kubernetes_service_label_region
+    regex: (.+)
+    target_label: region
+  - target_label: cluster
+    replacement: fixture-cluster
+- job_name: postgresql
+  kubernetes_sd_configs:
+  - role: endpoints
+    namespaces:
+      names:
+      - observability
+  relabel_configs:
+  - source_labels:
+    - __meta_kubernetes_namespace
+    - __meta_kubernetes_service_label_managed_by
+    - __meta_kubernetes_service_label_exporter_type
+    - __meta_kubernetes_endpoint_port_name
+    - __meta_kubernetes_service_label_db_instance
+    action: keep
+    regex: '[^;]+;(auto-discovery|deploy-sh);postgresql;metrics;[^;]+'
+  - source_labels:
+    - __meta_kubernetes_endpoint_ready
+    action: keep
+    regex: 'true'
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    regex: (.+)
+    target_label: db_instance
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    regex: (.+)
+    target_label: instance
+  - target_label: db_engine
+    replacement: aurora_postgresql
+  - source_labels:
+    - __meta_kubernetes_pod_name
+    target_label: pod
+  - source_labels:
+    - __meta_kubernetes_namespace
+    target_label: namespace
+  - source_labels:
+    - __meta_kubernetes_service_label_account_id
+    regex: (.+)
+    target_label: account_id
+  - source_labels:
+    - __meta_kubernetes_service_label_region
+    regex: (.+)
+    target_label: region
+  - source_labels:
+    - __meta_kubernetes_service_label_cache_cluster
+    regex: (.+)
+    target_label: cache_cluster
+  - source_labels:
+    - __meta_kubernetes_service_label_cache_shard
+    regex: (.+)
+    target_label: cache_shard
+  - target_label: cluster
+    replacement: fixture-cluster
+  scrape_interval: 30s
+  scrape_timeout: 25s
+- job_name: mssql
+  kubernetes_sd_configs:
+  - role: endpoints
+    namespaces:
+      names:
+      - observability
+  relabel_configs:
+  - source_labels:
+    - __meta_kubernetes_namespace
+    - __meta_kubernetes_service_label_managed_by
+    - __meta_kubernetes_service_label_exporter_type
+    - __meta_kubernetes_endpoint_port_name
+    - __meta_kubernetes_service_label_db_instance
+    action: keep
+    regex: '[^;]+;(auto-discovery|deploy-sh);sqlserver;metrics;[^;]+'
+  - source_labels:
+    - __meta_kubernetes_endpoint_ready
+    action: keep
+    regex: 'true'
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    regex: (.+)
+    target_label: db_instance
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    regex: (.+)
+    target_label: instance
+  - target_label: db_engine
+    replacement: rds_sqlserver
+  - source_labels:
+    - __meta_kubernetes_pod_name
+    target_label: pod
+  - source_labels:
+    - __meta_kubernetes_namespace
+    target_label: namespace
+  - source_labels:
+    - __meta_kubernetes_service_label_account_id
+    regex: (.+)
+    target_label: account_id
+  - source_labels:
+    - __meta_kubernetes_service_label_region
+    regex: (.+)
+    target_label: region
+  - source_labels:
+    - __meta_kubernetes_service_label_cache_cluster
+    regex: (.+)
+    target_label: cache_cluster
+  - source_labels:
+    - __meta_kubernetes_service_label_cache_shard
+    regex: (.+)
+    target_label: cache_shard
+  - target_label: cluster
+    replacement: fixture-cluster
+  scrape_interval: 30s
+  scrape_timeout: 25s
+- job_name: mssql-sqlexporter
+  scrape_interval: 30s
+  scrape_timeout: 25s
+  kubernetes_sd_configs:
+  - role: endpoints
+    namespaces:
+      names:
+      - observability
+  relabel_configs:
+  - source_labels:
+    - __meta_kubernetes_service_label_component
+    regex: sql-exporter-sidecar
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_service_label_exporter_type
+    regex: sqlserver
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_service_label_managed_by
+    regex: deploy-sh
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_endpoint_port_name
+    regex: sqlexp
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_endpoint_ready
+    regex: 'true'
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    regex: (.+)
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    target_label: db_instance
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    target_label: instance
+  - target_label: db_engine
+    replacement: rds_sqlserver
+  - source_labels:
+    - __meta_kubernetes_pod_name
+    target_label: pod
+  - source_labels:
+    - __meta_kubernetes_namespace
+    target_label: namespace
+  - source_labels:
+    - __meta_kubernetes_service_label_account_id
+    regex: (.+)
+    target_label: account_id
+  - source_labels:
+    - __meta_kubernetes_service_label_region
+    regex: (.+)
+    target_label: region
+  - target_label: cluster
+    replacement: fixture-cluster
+- job_name: mssql-sqlexporter-autodiscovery
+  scrape_interval: 30s
+  scrape_timeout: 25s
+  kubernetes_sd_configs:
+  - role: endpoints
+    namespaces:
+      names:
+      - observability
+  relabel_configs:
+  - source_labels:
+    - __meta_kubernetes_service_label_component
+    regex: sql-exporter-sidecar
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_service_label_exporter_type
+    regex: sqlserver
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_service_label_managed_by
+    regex: auto-discovery
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_endpoint_port_name
+    regex: sqlexp
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_endpoint_ready
+    regex: 'true'
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    regex: (.+)
+    action: keep
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    target_label: db_instance
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    target_label: instance
+  - target_label: db_engine
+    replacement: rds_sqlserver
+  - source_labels:
+    - __meta_kubernetes_pod_name
+    target_label: pod
+  - source_labels:
+    - __meta_kubernetes_namespace
+    target_label: namespace
+  - source_labels:
+    - __meta_kubernetes_service_label_account_id
+    regex: (.+)
+    target_label: account_id
+  - source_labels:
+    - __meta_kubernetes_service_label_region
+    regex: (.+)
+    target_label: region
+  - target_label: cluster
+    replacement: fixture-cluster
+- job_name: redis
+  kubernetes_sd_configs:
+  - role: endpoints
+    namespaces:
+      names:
+      - observability
+  relabel_configs:
+  - source_labels:
+    - __meta_kubernetes_namespace
+    - __meta_kubernetes_service_label_managed_by
+    - __meta_kubernetes_service_label_exporter_type
+    - __meta_kubernetes_endpoint_port_name
+    - __meta_kubernetes_service_label_db_instance
+    action: keep
+    regex: '[^;]+;(auto-discovery|deploy-sh);redis;metrics;[^;]+'
+  - source_labels:
+    - __meta_kubernetes_endpoint_ready
+    action: keep
+    regex: 'true'
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    regex: (.+)
+    target_label: db_instance
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    regex: (.+)
+    target_label: instance
+  - target_label: db_engine
+    replacement: elasticache_redis
+  - source_labels:
+    - __meta_kubernetes_pod_name
+    target_label: pod
+  - source_labels:
+    - __meta_kubernetes_namespace
+    target_label: namespace
+  - source_labels:
+    - __meta_kubernetes_service_label_account_id
+    regex: (.+)
+    target_label: account_id
+  - source_labels:
+    - __meta_kubernetes_service_label_region
+    regex: (.+)
+    target_label: region
+  - source_labels:
+    - __meta_kubernetes_service_label_cache_cluster
+    regex: (.+)
+    target_label: cache_cluster
+  - source_labels:
+    - __meta_kubernetes_service_label_cache_shard
+    regex: (.+)
+    target_label: cache_shard
+  - target_label: cluster
+    replacement: fixture-cluster
+  scrape_interval: 30s
+  scrape_timeout: 25s
+- job_name: oracle
+  scrape_timeout: 25s
+  kubernetes_sd_configs:
+  - role: endpoints
+    namespaces:
+      names:
+      - observability
+  relabel_configs:
+  - source_labels:
+    - __meta_kubernetes_namespace
+    - __meta_kubernetes_service_label_managed_by
+    - __meta_kubernetes_service_label_exporter_type
+    - __meta_kubernetes_endpoint_port_name
+    - __meta_kubernetes_service_label_db_instance
+    action: keep
+    regex: '[^;]+;(auto-discovery|deploy-sh);oracle;metrics;[^;]+'
+  - source_labels:
+    - __meta_kubernetes_endpoint_ready
+    action: keep
+    regex: 'true'
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    regex: (.+)
+    target_label: db_instance
+  - source_labels:
+    - __meta_kubernetes_service_label_db_instance
+    regex: (.+)
+    target_label: instance
+  - target_label: db_engine
+    replacement: rds_oracle
+  - source_labels:
+    - __meta_kubernetes_pod_name
+    target_label: pod
+  - source_labels:
+    - __meta_kubernetes_namespace
+    target_label: namespace
+  - source_labels:
+    - __meta_kubernetes_service_label_account_id
+    regex: (.+)
+    target_label: account_id
+  - source_labels:
+    - __meta_kubernetes_service_label_region
+    regex: (.+)
+    target_label: region
+  - source_labels:
+    - __meta_kubernetes_service_label_cache_cluster
+    regex: (.+)
+    target_label: cache_cluster
+  - source_labels:
+    - __meta_kubernetes_service_label_cache_shard
+    regex: (.+)
+    target_label: cache_shard
+  - target_label: cluster
+    replacement: fixture-cluster
+  scrape_interval: 30s

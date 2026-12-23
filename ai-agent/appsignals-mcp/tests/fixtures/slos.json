@@ -1,0 +1,26 @@
+{
+  "order-api": {
+    "SloSummaries": [
+      {"Name": "order-api-availability", "Arn": "__ARN_PREFIX__:slo/order-api-availability",
+       "KeyAttributes": {"Type": "Service", "Name": "order-api", "Environment": "eks:shop-cluster/shop"},
+       "OperationName": "POST /orders", "CreatedTime": "2026-11-10T00:00:00Z"},
+      {"Name": "order-api-latency", "Arn": "__ARN_PREFIX__:slo/order-api-latency",
+       "KeyAttributes": {"Type": "Service", "Name": "order-api", "Environment": "eks:shop-cluster/shop"},
+       "OperationName": "POST /orders", "CreatedTime": "2026-11-10T00:00:00Z"}
+    ]
+  },
+  "payment-service": {
+    "SloSummaries": [
+      {"Name": "payment-service-availability", "Arn": "__ARN_PREFIX__:slo/payment-service-availability",
+       "KeyAttributes": {"Type": "Service", "Name": "payment-service", "Environment": "eks:shop-cluster/shop"},
+       "OperationName": "POST /payments", "CreatedTime": "2026-11-10T00:00:00Z"}
+    ]
+  },
+  "billing-api": {
+    "SloSummaries": [
+      {"Name": "billing-api-availability", "Arn": "__ARN_PREFIX__:slo/billing-api-availability",
+       "KeyAttributes": {"Type": "Service", "Name": "billing-api", "Environment": "eks:other-cluster/default"},
+       "OperationName": "GET /invoices", "CreatedTime": "2026-11-01T00:00:00Z"}
+    ]
+  }
+}

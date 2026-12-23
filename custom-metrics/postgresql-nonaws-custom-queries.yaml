@@ -1,0 +1,448 @@
+# =============================================================================
+# NOTE (2026-09-03): For self-managed PostgreSQL on EC2, you can now use CloudWatch Database Insights
+# instead of these custom queries. Install the CloudWatch Agent to get DB Load (AAS), Top SQL, Wait Events,
+# and Host Metrics natively. See: https://aws.amazon.com/blogs/database/monitor-self-managed-databases-with-amazon-cloudwatch-database-insights/
+# Other engines (MySQL, SQL Server, Oracle) are not yet supported — these custom queries remain necessary.
+# 참고 (2026-09-03): EC2 자체 관리형 PostgreSQL은 CloudWatch Agent 설치 시 Database Insights를 통해
+# DB Load(AAS), Top SQL, Wait Events, Host Metrics를 네이티브로 수집할 수 있습니다.
+# 이 경우 아래 커스텀 쿼리 대신 Database Insights 사용을 권장합니다.
+# 다른 엔진(MySQL, SQL Server, Oracle)은 아직 미지원 — 커스텀 쿼리가 여전히 필요합니다.
+
+# PostgreSQL 커스텀 쿼리 — Non-AWS 환경 전용 (EC2/온프레미스)
+# =============================================================================
+# CloudWatch Database Insights가 없는 환경에서 PI가 제공하는 핵심 메트릭을
+# Exporter 커스텀 쿼리로 보완하기 위한 설정.
+#
+# AWS 환경 (Aurora PostgreSQL / RDS PostgreSQL)에서는 Database Insights가
+# 아래 메트릭을 이미 제공하므로, 이 파일은 불필요합니다.
+#
+# 대상 환경:
+#   - EC2 자체 설치 PostgreSQL
+#   - 온프레미스 PostgreSQL
+#   - 타 클라우드 (GCP Cloud SQL, Azure Database for PostgreSQL 등)
+#
+# 사용법:
+#   postgres_exporter --extend.query-path=/etc/postgres-exporter/nonaws-queries.yaml
+#
+# 사전 요구사항:
+#   - shared_preload_libraries = 'pg_stat_statements' (postgresql.conf)
+#   - track_io_timing = on (postgresql.conf)
+#   - track_wal_io_timing = on (PG15+, postgresql.conf)
+#   - CREATE EXTENSION pg_stat_statements;
+#   - GRANT pg_monitor TO exporter_user;
+# =============================================================================
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# [GAP 1] DB Load (AAS) — Average Active Sessions
+# ═══════════════════════════════════════════════════════════════════════════════
+# CloudWatch PI: db.load.avg (AAS), Wait Event별 분해
+# Exporter: pg_stat_activity_count{state="active"} (순간값, Wait Event 없음)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# [HR] 활성 세션 수 by Wait Event Type + Wait Event
+# PI의 AAS + Wait Event 분해를 10초 스냅샷으로 근사
+# ─────────────────────────────────────────────────────────────────────────────
+pg_active_sessions_by_wait:
+  query: |
+    SELECT
+      COALESCE(wait_event_type, 'CPU') AS wait_event_type,
+      COALESCE(wait_event, 'CPU') AS wait_event,
+      COUNT(*) AS session_count
+    FROM pg_stat_activity
+    WHERE backend_type = 'client backend'
+      AND state = 'active'
+    GROUP BY wait_event_type, wait_event
+  master: true
+  metrics:
+    - wait_event_type:
+        usage: "LABEL"
+        description: "Wait Event 타입 (CPU, IO, Lock, LWLock, IPC, Activity, Client, Timeout, BufferPin)"
+    - wait_event:
+        usage: "LABEL"
+        description: "개별 Wait Event (DataFileRead, WALWrite, transactionid, buffer_content 등)"
+    - session_count:
+        usage: "GAUGE"
+        description: "해당 Wait Event의 활성 세션 수 (AAS 근사치)"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# [HR] 총 활성 세션 수 + Idle in Transaction 세션 수
+# ─────────────────────────────────────────────────────────────────────────────
+pg_sessions_summary:
+  query: |
+    SELECT
+      COUNT(*) FILTER (WHERE state = 'active') AS active_sessions,
+      COUNT(*) FILTER (WHERE state = 'idle in transaction') AS idle_in_transaction,
+      COUNT(*) FILTER (WHERE state = 'idle in transaction (aborted)') AS idle_in_transaction_aborted,
+      COUNT(*) FILTER (WHERE state = 'idle') AS idle_sessions,
+      COUNT(*) AS total_sessions,
+      COALESCE(MAX(EXTRACT(EPOCH FROM (now() - xact_start))) FILTER (WHERE state != 'idle'), 0) AS max_xact_duration_seconds,
+      COALESCE(MAX(EXTRACT(EPOCH FROM (now() - query_start))) FILTER (WHERE state = 'active'), 0) AS max_query_duration_seconds
+    FROM pg_stat_activity
+    WHERE backend_type = 'client backend'
+  master: true
+  metrics:
+    - active_sessions:
+        usage: "GAUGE"
+        description: "현재 활성(쿼리 실행 중) 세션 수"
+    - idle_in_transaction:
+        usage: "GAUGE"
+        description: "Idle in Transaction 상태 세션 수 (Lock 유발 위험)"
+    - idle_in_transaction_aborted:
+        usage: "GAUGE"
+        description: "Idle in Transaction (Aborted) 세션 수"
+    - idle_sessions:
+        usage: "GAUGE"
+        description: "유휴 세션 수"
+    - total_sessions:
+        usage: "GAUGE"
+        description: "전체 클라이언트 세션 수"
+    - max_xact_duration_seconds:
+        usage: "GAUGE"
+        description: "가장 오래된 트랜잭션 지속 시간 (초)"
+    - max_query_duration_seconds:
+        usage: "GAUGE"
+        description: "가장 오래 실행 중인 쿼리 지속 시간 (초)"
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# [GAP 2] Wait Event 시계열 추적
+# ═══════════════════════════════════════════════════════════════════════════════
+# PG는 MySQL과 달리 Wait Event의 "누적 시간"을 제공하지 않음
+# → 순간 스냅샷만 가능 (pg_stat_activity.wait_event)
+# → 10초 간격 수집으로 시계열 구성
+# ═══════════════════════════════════════════════════════════════════════════════
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# [HR] Wait Event Type별 세션 수 히스토그램
+# PI의 "Top Waits" 차트 대응
+# ─────────────────────────────────────────────────────────────────────────────
+pg_wait_event_type_summary:
+  query: |
+    SELECT
+      COALESCE(wait_event_type, 'CPU') AS wait_event_type,
+      COUNT(*) AS session_count
+    FROM pg_stat_activity
+    WHERE backend_type = 'client backend'
+      AND (state = 'active' OR wait_event IS NOT NULL)
+      AND state != 'idle'
+    GROUP BY wait_event_type
+  master: true
+  metrics:
+    - wait_event_type:
+        usage: "LABEL"
+        description: "Wait Event 타입"
+    - session_count:
+        usage: "GAUGE"
+        description: "해당 타입의 세션 수"
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# [GAP 3] Top SQL 식별 강화
+# ═══════════════════════════════════════════════════════════════════════════════
+# Exporter: --collector.stat_statements 활성화하면 기본 통계 수집 가능
+# 하지만 SQL 텍스트와 IO timing은 수집하지 않음
+# ═══════════════════════════════════════════════════════════════════════════════
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# [MR] Top SQL by 총 실행 시간 (pg_stat_statements 확장)
+# Exporter 기본보다 더 많은 컬럼 수집
+# ─────────────────────────────────────────────────────────────────────────────
+pg_top_sql_by_time:
+  query: |
+    SELECT
+      -- R7-SQL-004: pg_stat_statements 는 (userid,dbid,queryid,toplevel) 단위.
+      --   queryid+db 로 집계해 사용자별 중복 행이 같은 라벨로 충돌하는 것을 방지. stddev 는 집계 불가라 제거.
+      s.queryid::text AS queryid,
+      d.datname AS database,
+      SUM(s.calls) AS calls,
+      SUM(s.total_exec_time) / 1000 AS total_time_seconds,
+      CASE WHEN SUM(s.calls) > 0 THEN (SUM(s.total_exec_time)/SUM(s.calls)) / 1000 ELSE 0 END AS avg_time_seconds,
+      SUM(s.rows) AS rows,
+      SUM(s.shared_blks_hit) AS shared_blks_hit,
+      SUM(s.shared_blks_read) AS shared_blks_read,
+      SUM(s.shared_blks_written) AS shared_blks_written,
+      SUM(s.temp_blks_read) AS temp_blks_read,
+      SUM(s.temp_blks_written) AS temp_blks_written,
+      -- R8-COMPAT-01 (2026-10-15): pg_stat_statements 의 blk time 컬럼명은 버전별로 다르다.
+      --   1.11(PG17+): shared_blk_*_time / local_blk_*_time, 1.8~1.10(PG13~16): blk_*_time.
+      --   하드 컬럼 참조는 컬럼이 없는 버전에서 파싱 실패 → 이 행의 모든 지표가 사라진다.
+      --   to_jsonb(s) 로 접근해 없는 컬럼을 0 처리한다(standard.yaml pg_std_top_sql_by_time 과 동일).
+      SUM(COALESCE((to_jsonb(s)->>'shared_blk_read_time')::numeric, 0)
+          + COALESCE((to_jsonb(s)->>'local_blk_read_time')::numeric, 0)
+          + COALESCE((to_jsonb(s)->>'blk_read_time')::numeric, 0)) / 1000 AS blk_read_seconds,
+      SUM(COALESCE((to_jsonb(s)->>'shared_blk_write_time')::numeric, 0)
+          + COALESCE((to_jsonb(s)->>'local_blk_write_time')::numeric, 0)
+          + COALESCE((to_jsonb(s)->>'blk_write_time')::numeric, 0)) / 1000 AS blk_write_seconds,
+      -- PG-013: 쿼리별 plan time(track_planning=on 일 때만 > 0). 동일하게 to_jsonb 경유.
+      SUM(COALESCE((to_jsonb(s)->>'plans')::bigint, 0)) AS plans,
+      SUM(COALESCE((to_jsonb(s)->>'total_plan_time')::numeric, 0)) / 1000 AS total_plan_seconds,
+      CASE WHEN SUM(COALESCE((to_jsonb(s)->>'plans')::bigint, 0)) > 0
+           THEN (SUM(COALESCE((to_jsonb(s)->>'total_plan_time')::numeric, 0))
+                 / SUM(COALESCE((to_jsonb(s)->>'plans')::bigint, 0))) / 1000
+           ELSE 0 END AS avg_plan_seconds,
+      SUM(s.wal_bytes) AS wal_bytes  -- PG13+
+    FROM pg_stat_statements s
+    JOIN pg_database d ON s.dbid = d.oid
+    WHERE s.calls > 0
+    GROUP BY s.queryid, d.datname
+    ORDER BY SUM(s.total_exec_time) DESC
+    LIMIT 20
+  master: true
+  metrics:
+    - queryid:
+        usage: "LABEL"
+        description: "정규화된 쿼리 ID (pg_stat_statements.queryid)"
+    - database:
+        usage: "LABEL"
+        description: "데이터베이스 이름"
+    - calls:
+        usage: "COUNTER"
+        description: "실행 횟수"
+    - total_time_seconds:
+        usage: "COUNTER"
+        description: "총 실행 시간 (초)"
+    - avg_time_seconds:
+        usage: "GAUGE"
+        description: "평균 실행 시간 (초)"
+    - rows:
+        usage: "COUNTER"
+        description: "반환한 총 행 수"
+    - shared_blks_hit:
+        usage: "COUNTER"
+        description: "공유 버퍼 히트 블록 수"
+    - shared_blks_read:
+        usage: "COUNTER"
+        description: "디스크에서 읽은 블록 수"
+    - shared_blks_written:
+        usage: "COUNTER"
+        description: "쓴 블록 수"
+    - temp_blks_read:
+        usage: "COUNTER"
+        description: "임시 블록 읽기 수"
+    - temp_blks_written:
+        usage: "COUNTER"
+        description: "임시 블록 쓰기 수"
+    - blk_read_seconds:
+        usage: "COUNTER"
+        description: "블록 읽기 소요 시간 (초) — track_io_timing=on 필요"
+    - blk_write_seconds:
+        usage: "COUNTER"
+        description: "블록 쓰기 소요 시간 (초)"
+    - plans:
+        usage: "COUNTER"
+        description: "계획 수립 횟수 (track_planning=off 면 0)"
+    - total_plan_seconds:
+        usage: "COUNTER"
+        description: "총 계획 시간(초, track_planning=on)"
+    - avg_plan_seconds:
+        usage: "GAUGE"
+        description: "평균 계획 시간(초)"
+    - wal_bytes:
+        usage: "COUNTER"
+        description: "WAL 생성 바이트 (PG13+)"
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# [GAP 4] PI Native Counter 중 Exporter 미수집 항목
+# ═══════════════════════════════════════════════════════════════════════════════
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# [HR] IO Timing (PI: db.IO.blk_read_time, blk_write_time)
+# track_io_timing=on 필요
+# ─────────────────────────────────────────────────────────────────────────────
+pg_io_timing:
+  query: |
+    SELECT
+      datname AS database,
+      blk_read_time / 1000 AS blk_read_seconds,
+      blk_write_time / 1000 AS blk_write_seconds,
+      temp_files AS temp_files,
+      temp_bytes AS temp_bytes
+    FROM pg_stat_database
+    WHERE datname NOT LIKE 'template%'
+      AND datname != 'postgres'
+  master: true
+  metrics:
+    - database:
+        usage: "LABEL"
+        description: "데이터베이스 이름"
+    - blk_read_seconds:
+        usage: "COUNTER"
+        description: "블록 읽기 소요 시간 (초)"
+    - blk_write_seconds:
+        usage: "COUNTER"
+        description: "블록 쓰기 소요 시간 (초)"
+    - temp_files:
+        usage: "COUNTER"
+        description: "임시 파일 생성 수 (PI: db.Temp.temp_files)"
+    - temp_bytes:
+        usage: "COUNTER"
+        description: "임시 파일 총 바이트 (PI: db.Temp.temp_bytes)"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# [HR] WAL 통계 (PI: db.WAL.wal_records, wal_fpi, wal_bytes)
+# PostgreSQL 14+ 전용
+# ─────────────────────────────────────────────────────────────────────────────
+pg_wal_stats:
+  # R8-COMPAT-04 (2026-10-15): pg_stat_wal 은 PG14+ 뷰이며 PG18 에서 wal_write / wal_sync /
+  #   wal_write_time / wal_sync_time 가 제거됐다. 대상 버전 정보 없이도 안전하도록 뷰는
+  #   to_regclass+query_to_xml, 컬럼은 to_jsonb 로 간접 접근한다(미지원 = -1, PG13 이하 = 0행).
+  query: |
+    WITH src AS (
+      -- Aurora: pg_stat_get_wal() 미지원 오류가 exporter 전체 /metrics 를 500 으로 만든다 → 미지원 처리
+      SELECT CASE WHEN to_regclass('pg_catalog.pg_stat_wal') IS NOT NULL
+                   AND to_regprocedure('aurora_version()') IS NULL
+                  THEN query_to_xml(
+                    'SELECT wal_records AS recs, wal_fpi AS fpi, wal_bytes AS bytes,'
+                    || ' wal_buffers_full AS bfull,'
+                    || ' COALESCE((to_jsonb(w)->>''wal_write'')::bigint, -1) AS wwrite,'
+                    || ' COALESCE((to_jsonb(w)->>''wal_sync'')::bigint, -1) AS wsync,'
+                    || ' COALESCE((to_jsonb(w)->>''wal_write_time'')::numeric, -1) AS wwtime,'
+                    || ' COALESCE((to_jsonb(w)->>''wal_sync_time'')::numeric, -1) AS wstime'
+                    || ' FROM pg_stat_wal w', false, false, '')
+             END AS x
+    ), rws AS (
+      SELECT unnest(xpath('/table/row', x)) AS rw FROM src WHERE x IS NOT NULL
+    )
+    SELECT
+      COALESCE((xpath('/row/recs/text()', rw))[1]::text::bigint, 0) AS wal_records,
+      COALESCE((xpath('/row/fpi/text()', rw))[1]::text::bigint, 0) AS wal_fpi,
+      COALESCE((xpath('/row/bytes/text()', rw))[1]::text::numeric, 0) AS wal_bytes,
+      COALESCE((xpath('/row/bfull/text()', rw))[1]::text::bigint, 0) AS wal_buffers_full,
+      COALESCE((xpath('/row/wwrite/text()', rw))[1]::text::bigint, -1) AS wal_write,
+      COALESCE((xpath('/row/wsync/text()', rw))[1]::text::bigint, -1) AS wal_sync,
+      COALESCE(round((xpath('/row/wwtime/text()', rw))[1]::text::numeric / 1000, 3), -1) AS wal_write_seconds,
+      COALESCE(round((xpath('/row/wstime/text()', rw))[1]::text::numeric / 1000, 3), -1) AS wal_sync_seconds
+    FROM rws
+  master: true
+  metrics:
+    - wal_records:
+        usage: "COUNTER"
+        description: "WAL 레코드 수"
+    - wal_fpi:
+        usage: "COUNTER"
+        description: "Full Page Image 수"
+    - wal_bytes:
+        usage: "COUNTER"
+        description: "WAL 생성 바이트"
+    - wal_buffers_full:
+        usage: "COUNTER"
+        description: "WAL 버퍼 풀 카운트 (WAL 버퍼 부족 시 증가)"
+    - wal_write:
+        usage: "COUNTER"
+        description: "WAL 쓰기 횟수"
+    - wal_sync:
+        usage: "COUNTER"
+        description: "WAL sync 횟수"
+    - wal_write_seconds:
+        usage: "COUNTER"
+        description: "WAL 쓰기 소요 시간 (초) — track_wal_io_timing=on 필요"
+    - wal_sync_seconds:
+        usage: "COUNTER"
+        description: "WAL sync 소요 시간 (초)"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# [HR] Conflict 통계 (PI: db.Conflict.*)
+# Standby에서만 유의미
+# ─────────────────────────────────────────────────────────────────────────────
+pg_conflicts_detail:
+  query: |
+    SELECT
+      datname AS database,
+      confl_tablespace,
+      confl_lock,
+      confl_snapshot,
+      confl_bufferpin,
+      confl_deadlock,
+      -- [REL-022] confl_active_logicalslot 는 PG16+ 에만 존재(PG13~15 없음).
+      -- 직접 참조하면 PG13~15 에서 쿼리 전체 실패 → to_jsonb 로 추출(미존재 시 NULL).
+      -- COUNTER 는 NULL 이면 postgres_exporter 가 메트릭을 생성하지 않으므로(-1 대신 시계열 미생성)
+      -- rate() 해석 문제가 없다.
+      (to_jsonb(c)->>'confl_active_logicalslot')::bigint AS confl_active_logicalslot
+    FROM pg_stat_database_conflicts c
+    WHERE datname NOT LIKE 'template%'
+  master: false
+  metrics:
+    - database:
+        usage: "LABEL"
+        description: "데이터베이스"
+    - confl_tablespace:
+        usage: "COUNTER"
+        description: "테이블스페이스 충돌 수"
+    - confl_lock:
+        usage: "COUNTER"
+        description: "Lock 충돌 수"
+    - confl_snapshot:
+        usage: "COUNTER"
+        description: "스냅샷 충돌 수"
+    - confl_bufferpin:
+        usage: "COUNTER"
+        description: "버퍼핀 충돌 수"
+    - confl_deadlock:
+        usage: "COUNTER"
+        description: "데드락 충돌 수"
+    - confl_active_logicalslot:
+        usage: "COUNTER"
+        description: "논리 슬롯 충돌 수 (PG16+, 미지원 버전은 미수집)"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# [HR] Blocking 세션 체인 (PI의 Lock 분석 대응)
+# ─────────────────────────────────────────────────────────────────────────────
+pg_blocking_sessions:
+  query: |
+    WITH blocked AS (
+      SELECT pid, query_start, pg_blocking_pids(pid) AS blockers
+      FROM pg_stat_activity
+      WHERE state = 'active' AND cardinality(pg_blocking_pids(pid)) > 0
+    )
+    SELECT
+      COUNT(*) AS blocked_sessions,
+      COALESCE((SELECT COUNT(DISTINCT b) FROM blocked, unnest(blockers) AS b), 0) AS blocking_sources,
+      COALESCE(MAX(EXTRACT(EPOCH FROM (now() - query_start))), 0) AS max_blocked_duration_seconds
+    FROM blocked
+  master: true
+  metrics:
+    - blocked_sessions:
+        usage: "GAUGE"
+        description: "현재 차단된 세션 수"
+    - blocking_sources:
+        usage: "GAUGE"
+        description: "차단을 유발하는 고유 세션 수"
+    - max_blocked_duration_seconds:
+        usage: "GAUGE"
+        description: "가장 오래 차단된 세션의 대기 시간 (초)"
+
+---
+# ─────────────────────────────────────────────────────────────────────────────
+# Replication Lag (초) — recording rule db:pg_replication_lag_seconds / PGReplicationLag alert 소스
+# postgres_exporter 기본 미제공(pg_replication_lag)을 커스텀 쿼리로 노출한다.
+#   - standby: now() - pg_last_xact_replay_timestamp() (초). 재생 이력 없으면 0.
+#   - primary(비스탠바이): pg_is_in_recovery()=false → 0.
+# 주의: RDS/Aurora 관리형은 CloudWatch ReplicaLag가 더 정확할 수 있음(참고).
+# ─────────────────────────────────────────────────────────────────────────────
+pg_replication:
+  query: |
+    SELECT
+      CASE
+        WHEN pg_is_in_recovery()
+        THEN COALESCE(EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp())), 0)
+        ELSE 0
+      END AS lag
+  master: false  # R7-SQL-018: standby 에서 실행돼야 복제 지연 측정 가능(primary 는 CASE 로 0 반환)
+  metrics:
+    - lag:
+        usage: "GAUGE"
+        description: "Replication replay lag in seconds (0 on primary / no replay)"
+
+# pg_stat_database 카운터(commits / rollbacks / blks_* / deadlocks / cache hit ratio)와
+# 체크포인터 통계는 이 파일에 정의하지 않는다.
+#  - scripts/build-pg-queries.py 가 이 legacy 파일과 postgresql/{realtime,standard,deep}.yaml 을
+#    함께 합치므로, self-managed 배포에도 realtime.yaml 의 pg_rt_database_counters 와
+#    pg_rt_checkpointer_stats(PG17 분기 포함)가 그대로 적용된다.
+#  - 같은 뷰를 다른 키로 두 번 정의하면 중복 조회와 지표 이원화가 생긴다.

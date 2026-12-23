@@ -1,0 +1,143 @@
+# =============================================================================
+# DB Auto-Discovery RBAC
+# DB 자동 탐색 RBAC (역할 기반 접근 제어) 매니페스트
+# -----------------------------------------------------------------------------
+# CronJob이 K8s 리소스를 생성/관리할 수 있도록 권한을 부여합니다.
+# IRSA를 통해 AWS API 접근 권한도 연동됩니다.
+#
+# 포함 리소스:
+#   - ServiceAccount (IRSA 연동)
+#   - Role (db-monitoring 네임스페이스 한정 리소스 관리 권한 — 최소 권한 원칙)
+#   - RoleBinding
+# =============================================================================
+
+---
+# =============================================================================
+# ServiceAccount
+# IRSA (IAM Roles for Service Accounts)를 통해 AWS 권한과 연동
+# =============================================================================
+apiVersion: v1
+kind: ServiceAccount
+# [NEW-L1] 이 SA는 CronJob이 kubectl apply(exporter 배포)로 K8s API를 호출하므로
+#   ServiceAccount 토큰 자동 마운트가 필요합니다(automountServiceAccountToken 비활성화 금지).
+metadata:
+  name: db-discovery-sa
+  # CronJob(discovery-cronjob.yaml)이 db-monitoring에서 실행되므로 SA도 동일 네임스페이스에 있어야 함
+  namespace: db-monitoring
+  labels:
+    app: db-discovery
+    component: auto-discovery
+  annotations:
+    # IRSA - IAM Role ARN 연동
+    # 이 Role에는 다음 권한이 필요합니다:
+    #   - rds:DescribeDBClusters, rds:DescribeDBInstances, rds:ListTagsForResource
+    #   - elasticache:DescribeReplicationGroups, elasticache:DescribeCacheClusters
+    #   - elasticache:ListTagsForResource
+    #   - dynamodb:ListTables, dynamodb:DescribeTable, dynamodb:ListTagsOfResource
+    #   - secretsmanager:GetSecretValue
+    #   - sts:AssumeRole (크로스 계정용)
+    eks.amazonaws.com/role-arn: "arn:aws:iam::${AWS_ACCOUNT_ID}:role/db-discovery-role"
+
+---
+# =============================================================================
+# Role (네임스페이스 한정)
+# Auto-Discovery CronJob에 필요한 K8s 리소스 관리 권한
+# db-monitoring 네임스페이스 내에서만 Deployment, Service, Secret을 관리 (최소 권한 원칙).
+# CronJob이 단일 네임스페이스에서만 동작하므로 ClusterRole 대신 Role을 사용한다.
+# =============================================================================
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: db-discovery-role
+  namespace: db-monitoring
+  labels:
+    app: db-discovery
+    component: auto-discovery
+rules:
+  # Deployment 관리 권한 (Exporter 배포/삭제)
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  # Service 관리 권한 (Exporter 서비스 생성/삭제)
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  # Secret 관리 권한 (DB 접속 자격증명 Secret 생성/삭제)
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  # ConfigMap 관리 권한 (설정 참조 + SQL Server 사이드카 접속 ConfigMap 생성/삭제, R2)
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  # ServiceAccount 관리 권한 (Exporter용 ServiceAccount 생성)
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  # Pod 조회 권한 (상태 확인용)
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+
+  # PodDisruptionBudget 관리 권한 (A1 HA: exporter 템플릿이 policy/v1 PDB 를 생성)
+  # [자동발견 선행조건5] mysql/postgresql/redis/sqlserver 템플릿이 PodDisruptionBudget 을 포함하므로,
+  #   이 권한이 없으면 CronJob 의 kubectl apply 가 403 으로 거부되어 템플릿 전체 적용이 실패한다.
+  #   HA 해제 및 기본 수집기와 중복된 자동 수집기 정리에 delete가 필요하다.
+  #   discovery.sh는 managed-by=auto-discovery 라벨의 소유 리소스만 정리한다.
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+  # Job 조회 권한 (자기 자신의 상태 확인)
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["get", "list", "watch"]
+
+---
+# =============================================================================
+# RoleBinding (네임스페이스 한정)
+# ServiceAccount에 Role 바인딩 (db-monitoring 네임스페이스)
+# =============================================================================
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: db-discovery-binding
+  namespace: db-monitoring
+  labels:
+    app: db-discovery
+    component: auto-discovery
+subjects:
+  - kind: ServiceAccount
+    name: db-discovery-sa
+    namespace: db-monitoring
+roleRef:
+  kind: Role
+  name: db-discovery-role
+  apiGroup: rbac.authorization.k8s.io
+
+---
+# =============================================================================
+# 참고: 위 Role/RoleBinding이 db-monitoring 네임스페이스로 이미 한정되어 있음.
+# 클러스터 전역 권한이 필요한 경우에만 ClusterRole/ClusterRoleBinding으로 확장.
+# =============================================================================
+# apiVersion: rbac.authorization.k8s.io/v1
+# kind: RoleBinding
+# metadata:
+#   name: db-discovery-binding
+#   namespace: db-monitoring
+#   labels:
+#     app: db-discovery
+#     component: auto-discovery
+# subjects:
+#   - kind: ServiceAccount
+#     name: db-discovery-sa
+#     namespace: db-monitoring
+# roleRef:
+#   kind: ClusterRole
+#   name: db-discovery-role
+#   apiGroup: rbac.authorization.k8s.io

@@ -1,0 +1,75 @@
+# =============================================================================
+# SQL Server OPT-IN (기본 비활성) — Always On 가용성 그룹 지연 상세
+# =============================================================================
+# 기본 off 인 이유 (추측 금지, 확인된 사실만):
+#  1) 이 저장소의 deploy.sh / deploy-all.sh / scripts/central-sync.sh 는
+#     custom-metrics/sqlserver/{realtime,standard,deep}.yaml 3개만 ConfigMap 으로 렌더한다.
+#     이 파일은 그 목록에 없으므로 배포되지 않는다 = opt-in.
+#  2) RDS for SQL Server Multi-AZ 는 내부적으로 Always On AG 를 쓰지만,
+#     sys.dm_hadr_* DMV 에 대한 모니터링 계정 접근 가능성(권한·엔진 에디션 의존)을
+#     이번 작업에서 실제로 확인하지 못했다. 미확인 전제를 기본 수집에 넣지 않는다.
+#  3) AG 가 없는 단일 인스턴스에서는 공집합이며, 공집합을 "지연 0"으로 오판하면 안 된다.
+#
+# 켜는 방법(운영자 판단):
+#   (a) 전제 확인:  SELECT COUNT(*) FROM sys.dm_hadr_database_replica_states;  — 권한 오류 없이 실행되는지
+#   (b) deploy.sh(프로덕션) / deploy-all.sh(워크숍)의 _render_cm sqlserver <tier> 목록에
+#       이 파일을 네 번째 tier 로 추가하고, sql_exporter 메인 config 의 collectors 목록에
+#       sqlserver_optional_alwayson 을 추가한다.
+#   (c) 기존 3계층과 동일하게 read-only 집계만 노출되는지 diff 로 재확인한다.
+#
+# 안전 제약: read-only 집계 전용. 복제본/DB 식별자는 라벨로 내보내지 않는다(저카디널리티).
+#            상세 증거(복제본별 last_commit_time 등)는 ai-agent/tools 온디맨드 레이어 담당.
+# 라벨 없음 = 인스턴스 1행. OPTION (MAXDOP 1).
+# =============================================================================
+
+collector_name: sqlserver_optional_alwayson
+min_interval: 60s
+queries:
+- query_name: sqlserver_opt_ag_replica_lag
+  query: |
+    SELECT
+      COUNT(*) AS replica_database_count,
+      COALESCE(MAX(drs.log_send_queue_size), 0) AS max_log_send_queue_kb,
+      COALESCE(MAX(drs.redo_queue_size), 0) AS max_redo_queue_kb,
+      COALESCE(SUM(CASE WHEN drs.synchronization_health <> 2 THEN 1 ELSE 0 END), 0) AS unhealthy_sync_count,
+      COALESCE(SUM(CASE WHEN drs.is_suspended = 1 THEN 1 ELSE 0 END), 0) AS suspended_count,
+      COALESCE(MAX(DATEDIFF(SECOND, drs.last_commit_time, GETUTCDATE())), 0) AS max_last_commit_age_seconds
+    FROM sys.dm_hadr_database_replica_states drs
+    OPTION (MAXDOP 1)
+metrics:
+- metric_name: sqlserver_opt_ag_replica_lag_replica_database_count
+  type: gauge
+  help: Databases tracked in AG replica states / AG 복제 상태로 추적되는 DB 수 [replica_database_count]
+  values:
+  - replica_database_count
+  query_ref: sqlserver_opt_ag_replica_lag
+- metric_name: sqlserver_opt_ag_replica_lag_max_log_send_queue_kb
+  type: gauge
+  help: Max log send queue across replicas (KB) / 복제본 최대 로그 전송 큐(KB) [max_log_send_queue_kb]
+  values:
+  - max_log_send_queue_kb
+  query_ref: sqlserver_opt_ag_replica_lag
+- metric_name: sqlserver_opt_ag_replica_lag_max_redo_queue_kb
+  type: gauge
+  help: Max redo queue across replicas (KB) / 복제본 최대 redo 큐(KB) [max_redo_queue_kb]
+  values:
+  - max_redo_queue_kb
+  query_ref: sqlserver_opt_ag_replica_lag
+- metric_name: sqlserver_opt_ag_replica_lag_unhealthy_sync_count
+  type: gauge
+  help: Replica databases whose synchronization_health is not HEALTHY / 동기화 상태가 HEALTHY 아닌 복제 DB 수 [unhealthy_sync_count]
+  values:
+  - unhealthy_sync_count
+  query_ref: sqlserver_opt_ag_replica_lag
+- metric_name: sqlserver_opt_ag_replica_lag_suspended_count
+  type: gauge
+  help: Suspended replica databases / 일시중단된 복제 DB 수 [suspended_count]
+  values:
+  - suspended_count
+  query_ref: sqlserver_opt_ag_replica_lag
+- metric_name: sqlserver_opt_ag_replica_lag_max_last_commit_age_seconds
+  type: gauge
+  help: Age of the oldest last_commit_time across replicas (seconds) / 복제본 last_commit_time 최대 경과(초) [max_last_commit_age_seconds]
+  values:
+  - max_last_commit_age_seconds
+  query_ref: sqlserver_opt_ag_replica_lag

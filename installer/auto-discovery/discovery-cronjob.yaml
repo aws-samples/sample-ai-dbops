@@ -1,0 +1,174 @@
+# =============================================================================
+# DB Auto-Discovery CronJob
+# DB 자동 탐색 CronJob 매니페스트
+# -----------------------------------------------------------------------------
+# 매 시간마다 AWS API를 스캔하여 새로운 DB 인스턴스를 발견하고
+# 자동으로 Exporter를 배포하는 배치 작업입니다.
+#
+# 지원 엔진:
+#   - Aurora MySQL / Aurora PostgreSQL
+#   - RDS MySQL / RDS PostgreSQL / RDS SQL Server
+#   - ElastiCache Redis/Valkey
+#   - DynamoDB
+#
+# 수동 실행:
+#   kubectl create job --from=cronjob/db-discovery manual-discovery -n db-monitoring
+#   (namespace는 deploy.sh의 NAMESPACE=db-monitoring 와 일치)
+# =============================================================================
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: db-discovery
+  namespace: db-monitoring
+  labels:
+    app: db-discovery
+    component: auto-discovery
+    managed-by: auto-discovery
+spec:
+  # 매 시간 정각에 실행 (1시간 배치 주기)
+  schedule: "0 * * * *"
+  # 동시 실행 방지 - 이전 작업 완료 전 새 작업 시작 금지
+  concurrencyPolicy: Forbid
+  # 성공한 작업 히스토리 보관 개수
+  successfulJobsHistoryLimit: 3
+  # 실패한 작업 히스토리 보관 개수
+  failedJobsHistoryLimit: 5
+  # 스케줄 놓친 경우 최대 허용 시간 (초)
+  startingDeadlineSeconds: 300
+  jobTemplate:
+    spec:
+      # 실패 시 최대 재시도 횟수
+      backoffLimit: 2
+      # 작업 최대 실행 시간 (30분)
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app: db-discovery
+            component: auto-discovery
+          annotations:
+            # 이 Pod는 Prometheus 스크래핑 대상이 아님
+            prometheus.io/scrape: "false"
+        spec:
+          # IRSA를 통한 AWS 권한 부여
+          serviceAccountName: db-discovery-sa
+          # 보안 컨텍스트 - 최소 권한 원칙
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            fsGroup: 1000
+          # [전용 이미지 통일] discovery.sh 는 aws CLI + kubectl + jq 를 모두 쓴다. 전용 이미지
+          #   (discovery-tools, mirror-images-to-ecr.sh 가 빌드/푸시)에 kubectl/jq 가 포함되므로
+          #   별도 fetch-kubectl initContainer / 공유 emptyDir 없이 이미지 내 도구를 그대로 사용한다.
+          containers:
+            - name: discovery
+              # 전용 이미지(discovery-tools): aws/kubectl/jq/envsubst/python3-yaml/sha1sum 포함.
+              image: public.ecr.aws/aws-cli/aws-cli:2.15.0
+              imagePullPolicy: IfNotPresent
+              # [DEP-020-fix] 이 CronJob 은 runAsUser:1000(비루트)이라 yum/microdnf 런타임 설치가 권한 거부된다.
+              #   따라서 런타임 설치 폴백은 '거짓 안전'이므로 제거했다. discovery.sh 는 jq/envsubst/python3-yaml 을
+              #   요구하므로, 이 이미지(aws-cli:2.15.0)에 그 도구가 없으면 discovery.sh 의 I15 선검사가 즉시 exit 1 한다.
+              #   ✅ 필수 조치: jq + gettext(envsubst) + python3-pyyaml + kubectl 을 포함한 전용 이미지를
+              #      scripts/mirror-images-to-ecr.sh 가 빌드/푸시하는 ${ECR}/db-monitoring/discovery-tools:2.15.0 로 이 image: 를 교체할 것(UID 1000 유지).
+              command:
+                - /bin/bash
+                - /scripts/discovery.sh
+              env:
+                # 전용 이미지에 kubectl 이 /usr/local/bin 에 포함됨(공유 볼륨 불필요).
+                - name: PATH
+                  value: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+                # 네임스페이스 설정
+                - name: NAMESPACE
+                  # deploy.sh의 NAMESPACE=db-monitoring 및 Prometheus 스캔 대상과 일치해야 함
+                  value: "db-monitoring"
+                # 자동 정리 활성화 여부
+                - name: AUTO_CLEANUP
+                  valueFrom:
+                    configMapKeyRef:
+                      name: db-discovery-config
+                      key: auto_cleanup
+                # 기본 레플리카 수
+                - name: DEFAULT_REPLICAS
+                  valueFrom:
+                    configMapKeyRef:
+                      name: db-discovery-config
+                      key: default_replicas
+                # R3: 자동탐색 기본 등급
+                - name: DEFAULT_GRADE
+                  valueFrom:
+                    configMapKeyRef:
+                      name: db-discovery-config
+                      key: default_grade
+                      optional: true
+                # 엔진별 수집 on/off (비어있음=전체 활성, 하위호환)
+                - name: ENABLED_ENGINES
+                  valueFrom:
+                    configMapKeyRef:
+                      name: db-discovery-config
+                      key: enabled_engines
+                      optional: true
+                # Secrets Manager 시크릿 이름 패턴
+                - name: SECRET_NAME_PATTERN
+                  valueFrom:
+                    configMapKeyRef:
+                      name: db-discovery-config
+                      key: secret_name_pattern
+                # §3-1 확장수집(E+) 옵션 — 기본 OFF, config 에서 켠 값만 전달(optional)
+                - name: MYSQL_ENABLE_EVENTS_STATEMENTS
+                  valueFrom:
+                    configMapKeyRef:
+                      name: db-discovery-config
+                      key: mysql_enable_events_statements
+                      optional: true
+                - name: MYSQL_ENABLE_TABLE_LOCKS
+                  valueFrom:
+                    configMapKeyRef:
+                      name: db-discovery-config
+                      key: mysql_enable_table_locks
+                      optional: true
+                - name: PG_ENABLE_WAL_RECEIVER
+                  valueFrom:
+                    configMapKeyRef:
+                      name: db-discovery-config
+                      key: pg_enable_wal_receiver
+                      optional: true
+              volumeMounts:
+                # 디스커버리 스크립트 마운트
+                - name: discovery-script
+                  mountPath: /scripts
+                  readOnly: true
+                # 계정/리전 설정 마운트
+                - name: discovery-config
+                  mountPath: /config
+                  readOnly: true
+                # Exporter 템플릿 마운트
+                - name: templates
+                  mountPath: /templates
+                  readOnly: true
+              resources:
+                requests:
+                  cpu: 200m
+                  memory: 256Mi
+                limits:
+                  cpu: 1000m
+                  memory: 512Mi
+          volumes:
+            # 디스커버리 스크립트 (ConfigMap)
+            - name: discovery-script
+              configMap:
+                name: db-discovery-script
+                defaultMode: 0755
+            # 계정/리전 설정 (ConfigMap)
+            - name: discovery-config
+              configMap:
+                name: db-discovery-config
+            # Exporter 템플릿 (ConfigMap)
+            - name: templates
+              configMap:
+                name: db-discovery-templates
+          # 실패한 Pod와 로그를 보존하고 Job이 새 Pod로 재시도합니다.
+          restartPolicy: Never
+          # DNS 정책 - 클러스터 내부 우선
+          dnsPolicy: ClusterFirst
+          # 종료 대기 시간
+          terminationGracePeriodSeconds: 30

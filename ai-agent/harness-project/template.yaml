@@ -1,0 +1,354 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  AI DBOps 에이전트 - AgentCore Harness (Claude Sonnet 5 + 읽기 전용 진단 Gateway).
+  역할(Investigator, 이후 Planner)별 system prompt 는 Step Functions 호출마다 override 합니다.
+  기본 system prompt 는 Investigator 이며 deploy.sh 가 prompts/investigator.md 를 렌더링해 넣습니다.
+  세션은 VPC 모드로 기반 인프라의 프라이빗 서브넷에서 돌고, 관리형 이미지는 이 리전의 사설 ECR 에서 받습니다.
+
+Parameters:
+  EnvName:
+    Type: String
+    Default: dbops-agent
+  HarnessName:
+    Type: String
+    Default: dbops_agent
+    AllowedPattern: "^[a-zA-Z][a-zA-Z0-9_]{0,39}$"
+  ModelId:
+    Type: String
+    Default: global.anthropic.claude-sonnet-5
+  InferenceProfileModelName:
+    Type: String
+    Default: anthropic.claude-sonnet-5
+    Description: 교차 리전 추론 프로파일이 라우팅하는 기반 모델 이름 (IAM 리소스 범위용)
+  HookCodeKey:
+    Type: String
+    Description: lifecycle hook Lambda 패키지 S3 키 (deploy.sh 가 업로드)
+  InvestigateToolBudget:
+    Type: Number
+    Default: 20
+    Description: Investigator 세션당 도구 호출 상한 (FR-INV-08)
+  # ── VPC 모드 네트워크 ──
+  # Harness 세션은 기반 인프라의 프라이빗 서브넷(Export <InfraPrefix>-PrivateSubnets)에서 돈다. 관리형 앱 이미지는
+  # 이 리전의 사설 ECR(harness-<region>)에서 받는다. 아래 값은 deploy.sh 가 VPC 를 읽어 정한다 (사람이 넣는 값이 아니다).
+  InfraPrefix:
+    Type: String
+    Default: integrated-db-monitoring
+    Description: networking 스택 이름 접두사 (Export <InfraPrefix>-VpcId, -PrivateSubnets)
+  VpcCidr:
+    Type: String
+    Default: 10.0.0.0/16
+    AllowedPattern: "^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$"
+    Description: 인터페이스 엔드포인트가 HTTPS 를 받는 범위 (VPC 의 CIDR. deploy.sh 가 VPC 에서 읽는다)
+  EndpointSubnetIds:
+    Type: CommaDelimitedList
+    Default: ""
+    Description: 인터페이스 엔드포인트를 둘 서브넷 (가용 영역마다 하나. 비우면 인터페이스 엔드포인트를 만들지 않는다)
+  CreateEcrApiEndpoint:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: com.amazonaws.<region>.ecr.api 인터페이스 엔드포인트 (VPC 에 프라이빗 DNS 를 켠 것이 이미 있으면 false)
+  CreateEcrDkrEndpoint:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: com.amazonaws.<region>.ecr.dkr 인터페이스 엔드포인트 (VPC 에 프라이빗 DNS 를 켠 것이 이미 있으면 false)
+  CreateBedrockRuntimeEndpoint:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: com.amazonaws.<region>.bedrock-runtime 인터페이스 엔드포인트 (VPC 에 프라이빗 DNS 를 켠 것이 이미 있으면 false)
+  S3EndpointRouteTableIds:
+    Type: CommaDelimitedList
+    Default: ""
+    Description: S3 게이트웨이 엔드포인트를 붙일 라우팅 테이블 (이미 S3 게이트웨이 엔드포인트가 붙은 테이블은 빼고. 비우면 만들지 않는다)
+
+Conditions:
+  HasEndpointSubnets: !Not [!Equals [!Join ["", !Ref EndpointSubnetIds], ""]]
+  MakeEcrApiEndpoint: !And [!Equals [!Ref CreateEcrApiEndpoint, "true"], !Condition HasEndpointSubnets]
+  MakeEcrDkrEndpoint: !And [!Equals [!Ref CreateEcrDkrEndpoint, "true"], !Condition HasEndpointSubnets]
+  MakeBedrockRuntimeEndpoint: !And [!Equals [!Ref CreateBedrockRuntimeEndpoint, "true"], !Condition HasEndpointSubnets]
+  MakeInterfaceEndpoints: !Or [!Condition MakeEcrApiEndpoint, !Condition MakeEcrDkrEndpoint, !Condition MakeBedrockRuntimeEndpoint]
+  MakeS3Endpoint: !Not [!Equals [!Join ["", !Ref S3EndpointRouteTableIds], ""]]
+
+Resources:
+  # ───────────────────────────── 실행 역할 (최소 권한) ─────────────────────────────
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: bedrock-agentcore.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+              ArnLike: { "aws:SourceArn": !Sub "arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:*" }
+      Policies:
+        - PolicyName: harness-execution
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # 지정 모델(추론 프로파일)만 호출
+              - Sid: BedrockModelInvocation
+                Effect: Allow
+                Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${ModelId}"
+                  - !Sub "arn:${AWS::Partition}:bedrock:*::foundation-model/${InferenceProfileModelName}*"
+                  - !Sub "arn:${AWS::Partition}:bedrock:::foundation-model/${InferenceProfileModelName}*"
+              # VPC 모드의 Harness 관리형 이미지 pull: 이 리전의 사설 ECR 저장소 harness-<region> (AWS 서비스 계정 소유라
+              # 계정 자리는 와일드카드). 공개 네트워크 모드의 ECR Public 권한(ecr-public:GetAuthorizationToken,
+              # sts:GetServiceBearerToken)은 쓰지 않는다
+              - Sid: EcrManagedImagePull
+                Effect: Allow
+                Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, ecr:BatchCheckLayerAvailability]
+                Resource: !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:*:repository/harness-*"
+              # 리소스 단위로 좁힐 수 없는 동작이다
+              - Sid: EcrManagedImageToken
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+              - Sid: XRayTracing
+                Effect: Allow
+                Action: [xray:PutTraceSegments, xray:PutTelemetryRecords, xray:GetSamplingRules, xray:GetSamplingTargets]
+                Resource: "*"
+              - Sid: RuntimeLogs
+                Effect: Allow
+                Action: [logs:CreateLogGroup, logs:DescribeLogStreams, logs:CreateLogStream, logs:PutLogEvents]
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/bedrock-agentcore/runtimes/*"
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/bedrock-agentcore/runtimes/*:log-stream:*"
+              - Sid: LogsDescribeGroups
+                Effect: Allow
+                Action: [logs:DescribeLogGroups]
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:*"
+              - Sid: MetricsPublish
+                Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: "*"
+                Condition:
+                  StringEquals: { "cloudwatch:namespace": bedrock-agentcore }
+              - Sid: WorkloadIdentity
+                Effect: Allow
+                Action: [bedrock-agentcore:GetWorkloadAccessToken, bedrock-agentcore:GetWorkloadAccessTokenForJWT]
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:workload-identity-directory/default"
+                  - !Sub "arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:workload-identity-directory/default/workload-identity/harness_${HarnessName}-*"
+              - Sid: InvokeLifecycleHook
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt HookFunction.Arn
+              # 진단 Gateway (SigV4). 조치 도구는 Gateway 에 없음
+              - Sid: DbopsGateway
+                Effect: Allow
+                Action: bedrock-agentcore:InvokeGateway
+                Resource: { "Fn::ImportValue": !Sub "${EnvName}-GatewayArn" }
+
+  # ───────────────────────────── Lifecycle hook (도구 예산 + 진행 기록) ─────────────────────────────
+  HookLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${EnvName}-harness-hook"
+      RetentionInDays: 30
+
+  HookRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+      Policies:
+        - PolicyName: journal-progress
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # Journal 테이블은 workflow 스택이 만든다. 순환 의존을 피하려고 이름 규칙으로 지정
+              - Effect: Allow
+                # GetItem: META.window 읽기 (조사 시간창 강제)
+                Action: [dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:GetItem]
+                Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${EnvName}-journal"
+              # Journal 테이블의 고객 관리형 키 (workflow 스택이 만든다). 같은 이유로 키 ID 대신 그 테이블 이름
+              #   (DynamoDB 암호화 컨텍스트)으로 좁히고, DynamoDB 를 거친 사용만 허용한다
+              - Effect: Allow
+                Action: [kms:Decrypt, kms:Encrypt, kms:GenerateDataKey]
+                Resource: !Sub "arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*"
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub "dynamodb.${AWS::Region}.amazonaws.com"
+                    kms:EncryptionContext:aws:dynamodb:tableName: !Sub "${EnvName}-journal"
+              # 도구 결과 원본 저장 (콘솔의 결과 요약·원본 보기). 이 경로에만 쓴다
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub
+                  - "arn:${AWS::Partition}:s3:::${Bucket}/journal/*/tool/*"
+                  - Bucket: { "Fn::ImportValue": !Sub "${EnvName}-ArtifactsBucket" }
+
+  HookFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: HookLogGroup
+    Properties:
+      FunctionName: !Sub "${EnvName}-harness-hook"
+      Description: Harness lifecycle hook (tool budget, progress journal)
+      Runtime: python3.12
+      Architectures: [arm64]
+      Handler: hook.lambda_handler
+      Role: !GetAtt HookRole.Arn
+      Timeout: 10
+      MemorySize: 256
+      Code:
+        S3Bucket: { "Fn::ImportValue": !Sub "${EnvName}-ArtifactsBucket" }
+        S3Key: !Ref HookCodeKey
+      Environment:
+        Variables:
+          JOURNAL_TABLE: !Sub "${EnvName}-journal"
+          JOURNAL_BUCKET: { "Fn::ImportValue": !Sub "${EnvName}-ArtifactsBucket" }
+          INVESTIGATE_TOOL_BUDGET: !Ref InvestigateToolBudget
+          ASK_TOOL_BUDGET: "10"     # 콘솔 후속 질문 세션 1회당 도구 호출 상한
+          HYPOTHESIZE_TOOL_BUDGET: "6"   # 가설 생성 (넓은 조회만)
+          VERIFY_TOOL_BUDGET: "6"        # 가설 하나당 검증 (지지 + 반증)
+
+  # ───────────────────────────── VPC 모드 네트워크 ─────────────────────────────
+  # Harness 세션의 네트워크 인터페이스 보안 그룹. 들어오는 연결은 없다. 나가는 연결은 HTTPS 뿐이다: 아래 VPC 엔드포인트
+  # (ECR · Bedrock Runtime) 와, 엔드포인트가 없는 AWS API(AgentCore Gateway · Workload Identity, Lambda hook, X-Ray,
+  # CloudWatch Logs · 지표)는 프라이빗 서브넷의 NAT 를 거친다 (콘솔의 사전 확인이 NAT 경로를 요구한다). 대상 IP 가
+  # 정해지지 않은 AWS 공개 엔드포인트라 0.0.0.0/0 이다. DB 포트는 열지 않는다 (Harness 는 DB 에 직접 붙지 않는다)
+  HarnessSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: AI DBOps agent harness sessions (no inbound, HTTPS outbound only)
+      VpcId: { "Fn::ImportValue": !Sub "${InfraPrefix}-VpcId" }
+      SecurityGroupEgress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: AWS APIs over HTTPS (VPC endpoints and NAT) }
+      Tags:
+        - { Key: Name, Value: !Sub "${EnvName}-harness" }
+
+  # 인터페이스 엔드포인트의 보안 그룹. 프라이빗 DNS 를 켜면 VPC 안의 모든 클라이언트가 이 엔드포인트로 오므로
+  # (Harness 만이 아니다) VPC CIDR 의 HTTPS 를 받는다. 엔드포인트는 연결을 시작하지 않는다: 나가는 규칙은 막아 둔다
+  EndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: MakeInterfaceEndpoints
+    Properties:
+      GroupDescription: AI DBOps agent harness VPC endpoints (HTTPS from the VPC)
+      VpcId: { "Fn::ImportValue": !Sub "${InfraPrefix}-VpcId" }
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: !Ref VpcCidr, Description: HTTPS from clients in the VPC }
+      SecurityGroupEgress:
+        - { IpProtocol: icmp, FromPort: 252, ToPort: 86, CidrIp: 255.255.255.255/32, Description: Disallow all traffic }
+      Tags:
+        - { Key: Name, Value: !Sub "${EnvName}-harness-endpoints" }
+
+  # 세션이 시작될 때 관리형 이미지를 받는 경로 (AgentCore 문서의 VPC 모드 필수 엔드포인트). VPC 에 같은 서비스의
+  # 프라이빗 DNS 엔드포인트가 이미 있으면 deploy.sh 가 Create…Endpoint=false 로 넘겨 그것을 쓴다 (같은 서비스의
+  # 프라이빗 DNS 엔드포인트는 VPC 에 하나만 둘 수 있다)
+  EcrApiEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: MakeEcrApiEndpoint
+    Properties:
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ecr.api"
+      VpcEndpointType: Interface
+      VpcId: { "Fn::ImportValue": !Sub "${InfraPrefix}-VpcId" }
+      SubnetIds: !Ref EndpointSubnetIds
+      SecurityGroupIds: [!GetAtt EndpointSecurityGroup.GroupId]
+      PrivateDnsEnabled: true
+
+  EcrDkrEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: MakeEcrDkrEndpoint
+    Properties:
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ecr.dkr"
+      VpcEndpointType: Interface
+      VpcId: { "Fn::ImportValue": !Sub "${InfraPrefix}-VpcId" }
+      SubnetIds: !Ref EndpointSubnetIds
+      SecurityGroupIds: [!GetAtt EndpointSecurityGroup.GroupId]
+      PrivateDnsEnabled: true
+
+  # 모델 호출 (Harness 가 Bedrock 으로 추론한다)
+  BedrockRuntimeEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: MakeBedrockRuntimeEndpoint
+    Properties:
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.bedrock-runtime"
+      VpcEndpointType: Interface
+      VpcId: { "Fn::ImportValue": !Sub "${InfraPrefix}-VpcId" }
+      SubnetIds: !Ref EndpointSubnetIds
+      SecurityGroupIds: [!GetAtt EndpointSecurityGroup.GroupId]
+      PrivateDnsEnabled: true
+
+  # 이미지 레이어(S3). 라우팅 테이블에 붙으므로 그 서브넷의 모든 S3 요청(같은 리전)이 이 엔드포인트로 간다: 그래서
+  # 엔드포인트 정책은 기본값(모든 S3 허용)이고, 접근 통제는 지금처럼 IAM 과 버킷 정책이 한다
+  S3GatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: MakeS3Endpoint
+    Properties:
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.s3"
+      VpcEndpointType: Gateway
+      VpcId: { "Fn::ImportValue": !Sub "${InfraPrefix}-VpcId" }
+      RouteTableIds: !Ref S3EndpointRouteTableIds
+
+  # ───────────────────────────── Harness ─────────────────────────────
+  # 관리형 메모리는 쓰지 않는다: 조사는 매번 현재 증거로만 판단하고(FR-PLAN-06), 사건 간 기억은 Journal 이 담당
+  Harness:
+    Type: AWS::BedrockAgentCore::Harness
+    Properties:
+      HarnessName: !Ref HarnessName
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      Model:
+        BedrockModelConfig:
+          ModelId: !Ref ModelId
+          MaxTokens: 32000      # 응답 1회 출력 상한 (가설 트리 JSON). 16000 에서 MySQL 조사 결과가 잘림
+      SystemPrompt:
+        - Text: "__SYSTEM_PROMPT__"
+      Tools:
+        - Type: agentcore_gateway
+          Name: dbops
+          Config:
+            AgentCoreGateway:
+              GatewayArn: { "Fn::ImportValue": !Sub "${EnvName}-GatewayArn" }
+      # Gateway 도구만 허용 (내장 shell / file_operations 비활성)
+      AllowedTools:
+        - "@dbops"
+      # 도구 호출 전 예산 확인(deny 시 그 호출만 건너뜀), 호출 후·종료 후 Journal 기록.
+      # 기록 실패가 조사를 막지 않도록 failureMode=allow (조회 도구만 있으므로 예산은 비용 통제 목적)
+      Hooks:
+        - BeforeToolCall:
+            Name: tool_budget
+            Target: { Lambda: { Arn: !GetAtt HookFunction.Arn, TimeoutSeconds: 5, FailureMode: allow } }
+        - AfterToolCall:
+            Name: progress_journal
+            Target: { Lambda: { Arn: !GetAtt HookFunction.Arn, TimeoutSeconds: 5, FailureMode: allow } }
+        - AfterInvocation:
+            Name: usage_journal
+            Target: { Lambda: { Arn: !GetAtt HookFunction.Arn, TimeoutSeconds: 5, FailureMode: allow } }
+      # VPC 모드: 세션은 기반 인프라의 프라이빗 서브넷에서 위 보안 그룹으로 돈다 (Lambda 들과 같은 서브넷)
+      Environment:
+        AgentCoreRuntimeEnvironment:
+          NetworkConfiguration:
+            NetworkMode: VPC
+            NetworkModeConfig:
+              SecurityGroups: [!GetAtt HarnessSecurityGroup.GroupId]
+              Subnets: !Split [",", { "Fn::ImportValue": !Sub "${InfraPrefix}-PrivateSubnets" }]
+      # 명시적으로 끄지 않으면 관리형 메모리가 자동 생성된다
+      Memory:
+        Disabled: {}
+      MaxIterations: 30
+      TimeoutSeconds: 840     # Step Functions invokeHarness Task 상한(900초)보다 짧게
+      MaxTokens: 200000
+      Tags:
+        - { Key: Project, Value: ai-dbops-workshop }
+        - { Key: Component, Value: dbops-agent }
+
+Outputs:
+  HarnessArn:
+    Value: !GetAtt Harness.Arn
+    Export: { Name: !Sub "${EnvName}-HarnessArn" }
+  HarnessId:
+    Value: !GetAtt Harness.HarnessId
+  ExecutionRoleArn:
+    Value: !GetAtt ExecutionRole.Arn

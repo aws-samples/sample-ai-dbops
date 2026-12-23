@@ -1,0 +1,21 @@
+# [PY-C1/C2 / Layer] Lambda 런타임 전용 의존성 (개발/테스트 도구 제외).
+# deploy.sh 가 2단계로 설치한다:
+#   (1) 네이티브(바이너리) 패키지는 --platform manylinux2014_x86_64 --only-binary=:all: 로 x86_64 wheel 설치
+#       → Lambda(x86_64 Amazon Linux)에서 import 가능해야 하는 pglast/psycopg2/pyodbc/numpy/pydantic 등
+#   (2) 순수 Python 패키지는 플랫폼 지정 없이 일반 설치
+# ※ pglast 는 Aurora 서버 extension 이 아니라, Agent(Lambda) 가 EXPLAIN 전 SQL 을 '메모리에서 파싱'하는
+#    라이브러리다. DB 에 CREATE EXTENSION 하지 않는다. Aurora 엔진 종류와 무관.
+boto3>=1.42.0,<2.0.0
+botocore>=1.42.0,<2.0.0
+strands-agents>=0.1.0,<1.0.0
+strands-agents-tools>=0.1.0,<1.0.0
+psycopg2-binary>=2.9.9,<3.0.0
+pyyaml>=6.0.1,<7.0.0
+pandas>=2.1.0,<3.0.0
+pydantic>=2.5.0,<3.0.0
+mcp>=1.0.0,<2.0.0
+pglast==7.20  # Aurora PG 17.7 대응 실제 검증 버전 고정(libpg_query 기반 파서)
+
+# [FullScan3x B6-M13] MySQL 드라이버 — tools/mysql_*.py 가 모듈 최상단에서 `import pymysql` 하므로
+#   런타임 필수(선언 누락 시 ModuleNotFoundError: pymysql).
+pymysql>=1.1.0,<2.0.0

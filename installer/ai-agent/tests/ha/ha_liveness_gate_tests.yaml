@@ -1,0 +1,237 @@
+# HA-01 생존 게이트 — 실제 PromQL 엔진(promtool)으로 검증한다.
+#
+# 아래 식은 테스트용으로 다시 쓴 것이 아니라 `prometheus_tools.to_canonical()` /
+# `build_observed_at_query()` 가 query-time fallback 으로 **실제 생성한 문자열**이고,
+# 술어는 `prometheus/recording-rules-ha-canonical.yaml` 과 동일하다(패리티):
+#   up == 1  AND  up 샘플 나이 <= 90  AND  원시 샘플 나이 <= 90  AND  NaN/Inf 제외
+#
+# 핵심 명제: 죽은 익스포터의 마지막 샘플은 Prometheus lookback(5m) 동안 계속 조회되므로,
+# 게이트 없이 max 를 하면 **죽은 레플리카의 높은 옛 값이 살아있는 레플리카의 낮은 현재
+# 값을 가린다**. "ungated" 반례가 그 오동작을 실제로 재현한다.
+rule_files:
+  - ha_canonical_rules.yaml
+
+evaluation_interval: 30s
+
+tests:
+  - interval: 30s
+    name: dead replica stuck high must not dominate the fresh low survivor (gauge)
+    input_series:
+      - series: 'mysql_threads{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db1",pod="a"}'
+        values: '500 500 500 500 500'
+      - series: 'up{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db1",pod="a",db_instance="db1"}'
+        values: '1 1 1 1 1'
+      - series: 'mysql_threads{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db1",pod="b"}'
+        values: '10+0x20'
+      - series: 'up{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db1",pod="b",db_instance="db1"}'
+        values: '1+0x20'
+    promql_expr_test:
+      # 두 레플리카가 모두 신선한 구간 — 둘 다 살아 있으므로 최대값이 맞다.
+      - expr: 'max without(pod, node, container, endpoint, pod_template_hash) (mysql_threads{instance="db1"} and on(account_id, region, namespace, job, instance, pod) ((up{db_instance!=""} == 1) and ((time() - timestamp(up{db_instance!=""})) <= 90)) and ((time() - timestamp(mysql_threads{instance="db1"})) <= 90) and (mysql_threads{instance="db1"} == mysql_threads{instance="db1"}) and (abs(mysql_threads{instance="db1"}) != +Inf))'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db1"}'
+            value: 500
+      # a 의 나이 90s = 경계값 — 아직 생존으로 본다(<=).
+      - expr: 'max without(pod, node, container, endpoint, pod_template_hash) (mysql_threads{instance="db1"} and on(account_id, region, namespace, job, instance, pod) ((up{db_instance!=""} == 1) and ((time() - timestamp(up{db_instance!=""})) <= 90)) and ((time() - timestamp(mysql_threads{instance="db1"})) <= 90) and (mysql_threads{instance="db1"} == mysql_threads{instance="db1"}) and (abs(mysql_threads{instance="db1"}) != +Inf))'
+        eval_time: 3m30s
+        exp_samples:
+          - labels: '{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db1"}'
+            value: 500
+      # a 의 나이 120s > 90s — 게이트로 떨어지고 생존 레플리카의 현재값만 남는다.
+      - expr: 'max without(pod, node, container, endpoint, pod_template_hash) (mysql_threads{instance="db1"} and on(account_id, region, namespace, job, instance, pod) ((up{db_instance!=""} == 1) and ((time() - timestamp(up{db_instance!=""})) <= 90)) and ((time() - timestamp(mysql_threads{instance="db1"})) <= 90) and (mysql_threads{instance="db1"} == mysql_threads{instance="db1"}) and (abs(mysql_threads{instance="db1"}) != +Inf))'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db1"}'
+            value: 10
+      # 반례(게이트 없음): 같은 시각에 죽은 레플리카의 옛 500 이 생존값 10 을 가린다.
+      - expr: 'max without(pod, node, container, endpoint, pod_template_hash) (mysql_threads{instance="db1"})'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db1"}'
+            value: 500
+      # 소스 시각 질의도 **같은** 술어를 쓴다 — 생존 레플리카의 샘플 시각(240s)만 본다.
+      - expr: 'min(((timestamp(mysql_threads{instance="db1"}) and on(account_id, region, namespace, job, instance, pod) ((up{db_instance!=""} == 1) and ((time() - timestamp(up{db_instance!=""})) <= 90)) and on(account_id, region, namespace, job, instance, pod) ((time() - timestamp(mysql_threads{instance="db1"})) <= 90))))'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{}'
+            value: 240
+      # 평가 시각(4m15s=255)과 원본 샘플 시각(240)이 다른 지점 — 결과가 255 가 아니라
+      # 240 이어야 "평가 시각이 소스 시각으로 위장하지 않는다"가 증명된다. 게이트를
+      # timestamp() **안**에 넣으면(`timestamp(leaf and <gate>)`) 여기서 255 가 나온다.
+      - expr: 'min(((timestamp(mysql_threads{instance="db1"}) and on(account_id, region, namespace, job, instance, pod) ((up{db_instance!=""} == 1) and ((time() - timestamp(up{db_instance!=""})) <= 90)) and on(account_id, region, namespace, job, instance, pod) ((time() - timestamp(mysql_threads{instance="db1"})) <= 90))))'
+        eval_time: 4m15s
+        exp_samples:
+          - labels: '{}'
+            value: 240
+      # 게이트 없는 소스 시각은 죽은 레플리카의 옛 시각(120s)을 min 으로 집어온다.
+      - expr: 'min(timestamp(mysql_threads{instance="db1"}))'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{}'
+            value: 120
+
+  - interval: 30s
+    name: adversarial - up==0 while the raw sample is still recent must be excluded
+    input_series:
+      # a: 스크랩 실패(up=0)인데 원시 샘플은 계속 신선하고 값이 높다(500).
+      - series: 'mysql_threads{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db4",pod="a"}'
+        values: '500+0x20'
+      - series: 'up{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db4",pod="a",db_instance="db4"}'
+        values: '0+0x20'
+      - series: 'mysql_threads{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db4",pod="b"}'
+        values: '10+0x20'
+      - series: 'up{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db4",pod="b",db_instance="db4"}'
+        values: '1+0x20'
+    promql_expr_test:
+      - expr: 'max without(pod, node, container, endpoint, pod_template_hash) (mysql_threads{instance="db4"} and on(account_id, region, namespace, job, instance, pod) ((up{db_instance!=""} == 1) and ((time() - timestamp(up{db_instance!=""})) <= 90)) and ((time() - timestamp(mysql_threads{instance="db4"})) <= 90) and (mysql_threads{instance="db4"} == mysql_threads{instance="db4"}) and (abs(mysql_threads{instance="db4"}) != +Inf))'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db4"}'
+            value: 10
+      # 반례: 원시 샘플 나이만 보면 up=0 레플리카의 500 이 그대로 통과한다.
+      - expr: 'max without(pod, node, container, endpoint, pod_template_hash) (mysql_threads{instance="db4"})'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db4"}'
+            value: 500
+      - expr: 'min(((timestamp(mysql_threads{instance="db4"}) and on(account_id, region, namespace, job, instance, pod) ((up{db_instance!=""} == 1) and ((time() - timestamp(up{db_instance!=""})) <= 90)) and on(account_id, region, namespace, job, instance, pod) ((time() - timestamp(mysql_threads{instance="db4"})) <= 90))))'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{}'
+            value: 240
+
+  - interval: 30s
+    name: adversarial - stale up sample while the raw sample is recent must be excluded
+    input_series:
+      # a: up 이 60s 에서 멈췄고(스크레이프 타깃 소멸/정체) 원시 샘플만 계속 들어온다.
+      - series: 'mysql_threads{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db5",pod="a"}'
+        values: '500+0x20'
+      - series: 'up{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db5",pod="a",db_instance="db5"}'
+        values: '1 1 1'
+      - series: 'mysql_threads{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db5",pod="b"}'
+        values: '10+0x20'
+      - series: 'up{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db5",pod="b",db_instance="db5"}'
+        values: '1+0x20'
+    promql_expr_test:
+      - expr: 'max without(pod, node, container, endpoint, pod_template_hash) (mysql_threads{instance="db5"} and on(account_id, region, namespace, job, instance, pod) ((up{db_instance!=""} == 1) and ((time() - timestamp(up{db_instance!=""})) <= 90)) and ((time() - timestamp(mysql_threads{instance="db5"})) <= 90) and (mysql_threads{instance="db5"} == mysql_threads{instance="db5"}) and (abs(mysql_threads{instance="db5"}) != +Inf))'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db5"}'
+            value: 10
+
+  - interval: 30s
+    name: NaN from a live replica is excluded, not propagated as the max
+    input_series:
+      - series: 'mysql_threads{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db6",pod="a"}'
+        values: 'NaN+0x20'
+      - series: 'up{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db6",pod="a",db_instance="db6"}'
+        values: '1+0x20'
+      - series: 'mysql_threads{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db6",pod="b"}'
+        values: '10+0x20'
+      - series: 'up{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db6",pod="b",db_instance="db6"}'
+        values: '1+0x20'
+    promql_expr_test:
+      - expr: 'max without(pod, node, container, endpoint, pod_template_hash) (mysql_threads{instance="db6"} and on(account_id, region, namespace, job, instance, pod) ((up{db_instance!=""} == 1) and ((time() - timestamp(up{db_instance!=""})) <= 90)) and ((time() - timestamp(mysql_threads{instance="db6"})) <= 90) and (mysql_threads{instance="db6"} == mysql_threads{instance="db6"}) and (abs(mysql_threads{instance="db6"}) != +Inf))'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db6"}'
+            value: 10
+
+  - interval: 30s
+    name: both replicas dead is empty, not a stale high value
+    input_series:
+      - series: 'mysql_threads{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db2",pod="a"}'
+        values: '500 500 500'
+      - series: 'up{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db2",pod="a",db_instance="db2"}'
+        values: '1 1 1'
+      - series: 'mysql_threads{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db2",pod="b"}'
+        values: '400 400 400'
+      - series: 'up{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db2",pod="b",db_instance="db2"}'
+        values: '1 1 1'
+    promql_expr_test:
+      # lookback(5m) 안이라 원시 샘플은 아직 조회되지만, 생존 게이트가 둘 다 떨어뜨려
+      # 결과가 **빈 벡터**다(0 이 아니다).
+      - expr: 'max without(pod, node, container, endpoint, pod_template_hash) (mysql_threads{instance="db2"} and on(account_id, region, namespace, job, instance, pod) ((up{db_instance!=""} == 1) and ((time() - timestamp(up{db_instance!=""})) <= 90)) and ((time() - timestamp(mysql_threads{instance="db2"})) <= 90) and (mysql_threads{instance="db2"} == mysql_threads{instance="db2"}) and (abs(mysql_threads{instance="db2"}) != +Inf))'
+        eval_time: 4m
+        exp_samples: []
+      - expr: 'min(((timestamp(mysql_threads{instance="db2"}) and on(account_id, region, namespace, job, instance, pod) ((up{db_instance!=""} == 1) and ((time() - timestamp(up{db_instance!=""})) <= 90)) and on(account_id, region, namespace, job, instance, pod) ((time() - timestamp(mysql_threads{instance="db2"})) <= 90))))'
+        eval_time: 4m
+        exp_samples: []
+      # 반례(게이트 없음): 양쪽 사망인데도 500 이 '현재값'처럼 보인다.
+      - expr: 'max without(pod, node, container, endpoint, pod_template_hash) (mysql_threads{instance="db2"})'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db2"}'
+            value: 500
+
+  - interval: 30s
+    name: counter rate is gated per replica AFTER rate and BEFORE max
+    input_series:
+      # a: 30s 당 60 증가(2/s) 로 빠르게 오르다 120s 에 사망.
+      - series: 'mysql_queries_total{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db3",pod="a"}'
+        values: '0+60x4'
+      - series: 'up{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db3",pod="a",db_instance="db3"}'
+        values: '1 1 1 1 1'
+      # b: 30s 당 3 증가(0.1/s) 로 계속 생존.
+      - series: 'mysql_queries_total{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db3",pod="b"}'
+        values: '0+3x20'
+      - series: 'up{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db3",pod="b",db_instance="db3"}'
+        values: '1+0x20'
+    promql_expr_test:
+      # 두 레플리카가 모두 신선하면 빠른 쪽 비율이 최대값으로 남는다(엔진 계산값 그대로).
+      - expr: 'max without(pod, node, container, endpoint, pod_template_hash) (rate(mysql_queries_total{instance="db3"}[5m]) and on(account_id, region, namespace, job, instance, pod) ((up{db_instance!=""} == 1) and ((time() - timestamp(up{db_instance!=""})) <= 90)) and ((time() - timestamp(mysql_queries_total{instance="db3"})) <= 90) and (rate(mysql_queries_total{instance="db3"}[5m]) == rate(mysql_queries_total{instance="db3"}[5m])) and (abs(rate(mysql_queries_total{instance="db3"}[5m])) != +Inf))'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db3"}'
+            value: 0.8
+      # a 가 낡으면 rate 계산 **뒤** 게이트에서 떨어지고 생존 쪽 비율만 남는다.
+      - expr: 'max without(pod, node, container, endpoint, pod_template_hash) (rate(mysql_queries_total{instance="db3"}[5m]) and on(account_id, region, namespace, job, instance, pod) ((up{db_instance!=""} == 1) and ((time() - timestamp(up{db_instance!=""})) <= 90)) and ((time() - timestamp(mysql_queries_total{instance="db3"})) <= 90) and (rate(mysql_queries_total{instance="db3"}[5m]) == rate(mysql_queries_total{instance="db3"}[5m])) and (abs(rate(mysql_queries_total{instance="db3"}[5m])) != +Inf))'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db3"}'
+            value: 0.08
+      # 반례(게이트 없음): 죽은 레플리카의 옛 증가분이 생존값을 가린다.
+      - expr: 'max without(pod, node, container, endpoint, pod_template_hash) (rate(mysql_queries_total{instance="db3"}[5m]))'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db3"}'
+            value: 0.8999999999999999
+
+  - interval: 30s
+    name: CloudWatch-sourced series are intentionally not gated on exporter health
+    input_series:
+      # aws_* 는 익스포터 이중화 대상이 아니고 up 타깃도 없다 — 게이트하면 상시 결측이 된다.
+      - series: 'aws_rds_cpuutilization_average{instance="db7"}'
+        values: '42+0x20'
+    promql_expr_test:
+      - expr: 'max without(pod, node, container, endpoint, pod_template_hash) (aws_rds_cpuutilization_average{instance="db7"})'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{instance="db7"}'
+            value: 42
+
+  - interval: 30s
+    name: observed_at union keeps both source times - the older one must win
+    input_series:
+      # 같은 DB 의 두 raw leaf. timestamp() 는 __name__ 을 지우므로 두 결과의 라벨 집합이
+      # 같아진다 — 구분 라벨이 없으면 `or` 가 오른쪽(더 오래된 210s)을 버린다.
+      - series: 'mysql_a{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db8",pod="a"}'
+        values: '1+0x8'
+      - series: 'mysql_b{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db8",pod="a"}'
+        values: '1+0x7'
+      - series: 'up{account_id="123456789012",region="ap-northeast-2",namespace="dbops",job="mysqld",instance="db8",pod="a",db_instance="db8"}'
+        values: '1+0x10'
+    promql_expr_test:
+      # 실제 build_observed_at_query 출력(ha_src 태그 + 단일 min): 더 오래된 210 이 남는다.
+      - expr: 'min(label_replace(((timestamp(mysql_a{instance="db8"}) and on(account_id, region, namespace, job, instance, pod) ((up{db_instance!=""} == 1) and ((time() - timestamp(up{db_instance!=""})) <= 90)) and on(account_id, region, namespace, job, instance, pod) ((time() - timestamp(mysql_a{instance="db8"})) <= 90))), "ha_src", "0", "", "") or label_replace(((timestamp(mysql_b{instance="db8"}) and on(account_id, region, namespace, job, instance, pod) ((up{db_instance!=""} == 1) and ((time() - timestamp(up{db_instance!=""})) <= 90)) and on(account_id, region, namespace, job, instance, pod) ((time() - timestamp(mysql_b{instance="db8"})) <= 90))), "ha_src", "1", "", ""))'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{}'
+            value: 210
+      # 반례(태그 없음 = 과거 구현): `or` 가 오른쪽을 버려 더 최신인 240 이 보고된다.
+      - expr: 'min((timestamp(mysql_a{instance="db8"} and on(account_id, region, namespace, job, instance, pod) ((up{db_instance!=""} == 1) and ((time() - timestamp(up{db_instance!=""})) <= 90)) and ((time() - timestamp(mysql_a{instance="db8"})) <= 90))) or (timestamp(mysql_b{instance="db8"} and on(account_id, region, namespace, job, instance, pod) ((up{db_instance!=""} == 1) and ((time() - timestamp(up{db_instance!=""})) <= 90)) and ((time() - timestamp(mysql_b{instance="db8"})) <= 90))))'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{}'
+            value: 240

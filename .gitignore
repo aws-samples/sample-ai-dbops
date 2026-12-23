@@ -1,0 +1,72 @@
+# ── Deploy-generated resolved config (may contain real subnet IDs, OIDC, ARNs) ──
+*-resolved.yaml
+eks-cluster-resolved.yaml
+.deploy-state.env
+.deploy-state*.env
+
+# ── Temp / trust policies with account-specific values ──
+/tmp/*.json
+*.tmp
+
+# ── Local credentials / env ──
+.aws/
+.env
+.env.*
+*.pem
+*.key
+credentials
+config.local.yaml
+
+# ── OS / editor ──
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.vscode/
+.idea/
+
+# ── Python ──
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# ── Logs ──
+*.log
+
+# ── AI DBOps Tier 1 트리거 배포 산출물 (실 계정/ARN 포함, 커밋 금지) ──
+ai-agent/setup/.generated-trigger-deployment.yaml
+ai-agent/setup/.generated-trigger-iam-policy.json
+# 배포 흔적 marker — cleanup 보호용 로컬 상태
+ai-agent/setup/.trigger-deployed
+
+# Local daily deployment artifacts
+ai-agent/setup/.generated-daily-deployment.yaml
+ai-agent/setup/.generated-daily-iam-policy.json
+ai-agent/setup/.daily-deployed
+
+# Lambda policy rendered from DB log config (account-specific, never commit)
+ai-agent/setup/.generated-iam_policy.json
+
+# Generated deployment state (endpoints, account IDs)
+.generated/
+
+# Central management runtime state and local verification caches (not product source)
+/.dbops-state/
+private-state/
+.pytest_cache/
+management.yaml
+management.local.yaml
+# Bounded workload run receipts may include internal endpoints and logs.
+/runs/
+
+# ── AI 조치 사후 리포트(런타임 산출물) ──
+/ai-agent/data/action-reports/
+
+# Unified console runtime and validation output
+.unified-console/
+node_modules/
+dist/
+build/
+.console/

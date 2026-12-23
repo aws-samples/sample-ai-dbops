@@ -1,0 +1,109 @@
+# 워크샵 실습용 샘플 서비스: shop-web 이 shop-api 를 호출합니다. shop-load 가 2초마다 요청을 보냅니다. 실습이 끝나면 namespace shop 을 지웁니다.
+apiVersion: v1
+kind: Namespace
+metadata: { name: shop }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: shop-code, namespace: shop }
+data:
+  api.py: |
+    import random, time
+    from flask import Flask, jsonify
+    app = Flask(__name__)
+    @app.get("/items")
+    def items():
+        time.sleep(random.uniform(0.01, 0.08))
+        return jsonify(items=[{"id": i, "name": f"item-{i}"} for i in range(5)])
+    @app.get("/items/<int:item_id>")
+    def item(item_id):
+        if item_id % 17 == 0:
+            return jsonify(error="not found"), 404
+        return jsonify(id=item_id, name=f"item-{item_id}")
+    @app.get("/healthz")
+    def healthz():
+        return "ok"
+    if __name__ == "__main__":
+        app.run(host="0.0.0.0", port=8080)
+  web.py: |
+    import os, random
+    import requests
+    from flask import Flask, jsonify
+    app = Flask(__name__)
+    API = os.environ.get("SHOP_API", "http://shop-api:8080")
+    @app.get("/")
+    def home():
+        r = requests.get(f"{API}/items", timeout=5)
+        return jsonify(page="home", count=len(r.json().get("items", [])))
+    @app.get("/product")
+    def product():
+        r = requests.get(f"{API}/items/{random.randint(1, 60)}", timeout=5)
+        return jsonify(page="product", upstream=r.status_code), (200 if r.ok else 502)
+    @app.get("/healthz")
+    def healthz():
+        return "ok"
+    if __name__ == "__main__":
+        app.run(host="0.0.0.0", port=8080)
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: shop-api, namespace: shop }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: shop-api } }
+  template:
+    metadata: { labels: { app: shop-api } }
+    spec:
+      containers:
+        - name: app
+          image: public.ecr.aws/docker/library/python:3.12-slim
+          command: ["sh", "-c", "pip install --quiet --no-cache-dir flask==3.0.3 requests==2.32.3 && exec python /code/api.py"]
+          ports: [{ containerPort: 8080 }]
+          readinessProbe: { httpGet: { path: /healthz, port: 8080 }, initialDelaySeconds: 15, periodSeconds: 5 }
+          resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 384Mi } }
+          volumeMounts: [{ name: code, mountPath: /code }]
+      volumes: [{ name: code, configMap: { name: shop-code } }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: shop-api, namespace: shop }
+spec: { selector: { app: shop-api }, ports: [{ port: 8080, targetPort: 8080 }] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: shop-web, namespace: shop }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: shop-web } }
+  template:
+    metadata: { labels: { app: shop-web } }
+    spec:
+      containers:
+        - name: app
+          image: public.ecr.aws/docker/library/python:3.12-slim
+          command: ["sh", "-c", "pip install --quiet --no-cache-dir flask==3.0.3 requests==2.32.3 && exec python /code/web.py"]
+          ports: [{ containerPort: 8080 }]
+          readinessProbe: { httpGet: { path: /healthz, port: 8080 }, initialDelaySeconds: 15, periodSeconds: 5 }
+          resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 384Mi } }
+          volumeMounts: [{ name: code, mountPath: /code }]
+      volumes: [{ name: code, configMap: { name: shop-code } }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: shop-web, namespace: shop }
+spec: { selector: { app: shop-web }, ports: [{ port: 8080, targetPort: 8080 }] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: shop-load, namespace: shop }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: shop-load } }
+  template:
+    metadata: { labels: { app: shop-load } }
+    spec:
+      containers:
+        - name: load
+          image: public.ecr.aws/docker/library/busybox:1.36
+          command: ["sh", "-c", "while true; do wget -q -O /dev/null http://shop-web:8080/ || true; wget -q -O /dev/null http://shop-web:8080/product || true; sleep 2; done"]
+          resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 64Mi } }

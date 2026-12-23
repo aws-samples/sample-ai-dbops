@@ -1,0 +1,167 @@
+# ─────────────────────────────────────────────────────────────────────
+# SQL Server PromQL Queries
+# ─────────────────────────────────────────────────────────────────────
+#
+# SQL Server 하이브리드 관측 기반:
+#   - awaragi(mssql-exporter): mssql_up/connections/deadlocks/batch_requests/page_life_expectancy/database_filesize
+#   - sql_exporter 사이드카(custom-metrics/sqlserver): sqlserver_rt_*/sqlserver_std_*/sqlserver_deep_*
+# awaragi 미제공 메트릭(mssql_waitstats/sql_compilations_total/io_stall/tempdb/server_memory 등)은
+#   사이드카 메트릭으로 재배선됨. {{instance}} 플레이스홀더는 런타임에 치환.
+# ─────────────────────────────────────────────────────────────────────
+
+metrics:
+  # ─── Page Life Expectancy (PLE) ── awaragi 제공 ────────────────
+  page_life_expectancy:
+    query: |
+      mssql_page_life_expectancy{instance="{{instance}}"}
+    description: "Page Life Expectancy (초) — 버퍼 풀에 페이지가 머무는 시간"
+    unit: seconds
+    threshold: 300
+    direction: lower_is_worse
+
+  # ─── Batch Requests ── awaragi 가 gauge 로 노출(_total 없음). 값이 /sec 레이트인지
+  #   기동 후 누적인지는 awaragi 버전에 따라 다를 수 있어 라이브 2회 스크레이프로
+  #   단조증가 여부 확인 후 확정할 것. 누적이면 rate(...[5m]) 로 감싸고 threshold 재설정.
+  batch_requests_rate:
+    query: |
+      mssql_batch_requests{instance="{{instance}}"}
+    description: "초당 배치 요청 수"
+    unit: count/sec
+    threshold: 5000
+
+  # ─── Compilations ── 'SQL Compilations/sec' 카운터는 누적값 → rate() 필요 ──
+  sql_compilations_rate:
+    query: |
+      rate(sqlserver_rt_sql_compilations_sec_cntr_value{instance="{{instance}}"}[5m])
+    description: "초당 SQL 컴파일 수 (사이드카 누적 카운터 → rate, AUDIT M05)"
+    unit: count/sec
+    threshold: 100
+
+  sql_recompilations_rate:
+    query: |
+      rate(sqlserver_rt_sql_recompilations_sec_cntr_value{instance="{{instance}}"}[5m])
+    description: "초당 SQL 재컴파일 수 (사이드카 누적 카운터 → rate, AUDIT M05)"
+    unit: count/sec
+    threshold: 50
+
+  # ─── Wait Stats ── sql_exporter 사이드카(sqlserver_std_wait_stats, counter) ──
+  wait_time_total:
+    query: |
+      sum without(wait_type) (rate(sqlserver_std_wait_stats_wait_time_ms{instance="{{instance}}"}[5m]))
+    description: "총 대기 시간 (ms/sec)"
+    unit: milliseconds/sec
+
+  signal_waits_pct:
+    query: |
+      rate(sqlserver_std_wait_stats_signal_wait_time_ms{instance="{{instance}}"}[5m])
+      / (rate(sqlserver_std_wait_stats_wait_time_ms{instance="{{instance}}"}[5m]) + 0.001)
+      * 100
+    description: "Signal Wait 비율 (%) — CPU 큐 대기"
+    unit: percent
+    threshold: 15.0
+
+  pageio_latch_wait:
+    query: |
+      sum without(wait_type) (
+        rate(sqlserver_std_wait_stats_wait_time_ms{instance="{{instance}}", wait_type=~"PAGEIOLATCH_SH|PAGEIOLATCH_EX"}[5m])
+      )
+    description: "Page I/O Latch 대기 (ms/sec) — 디스크 I/O 병목"
+    unit: milliseconds/sec
+    threshold: 100
+
+  lock_waits:
+    query: |
+      sum without(wait_type) (rate(sqlserver_std_wait_stats_wait_time_ms{instance="{{instance}}", wait_type=~"LCK_M_.*"}[5m]))
+    description: "Lock 대기 시간 (ms/sec)"
+    unit: milliseconds/sec
+    threshold: 50
+
+  # ─── Buffer Manager ── sql_exporter 사이드카 ──────────────────
+  buffer_cache_hit_ratio:
+    query: |
+      sqlserver_rt_buffer_cache_hit_ratio_hit_ratio{instance="{{instance}}"}
+    description: "Buffer Cache Hit Ratio (비율 0.0~1.0)"
+    unit: ratio
+    threshold: 0.95
+    direction: lower_is_worse
+
+  # ⚠️ checkpoint_pages / lazy_writes: awaragi/사이드카 모두 미수집.
+  #   필요 시 custom-metrics/sqlserver 에 sys.dm_os_performance_counters(Checkpoint pages/sec, Lazy writes/sec) 수집 추가.
+
+  # ─── TempDB ── sql_exporter 사이드카(sqlserver_deep_tempdb_usage, 8KB page) ──
+  tempdb_total_mb:
+    query: |
+      sqlserver_deep_tempdb_usage_total_pages{instance="{{instance}}"} * 8 / 1024
+    description: "TempDB 전체 크기 (MB) — 8KB page 환산"
+    unit: megabytes
+
+  tempdb_version_store_mb:
+    query: |
+      sqlserver_deep_tempdb_usage_version_store_pages{instance="{{instance}}"} * 8 / 1024
+    description: "TempDB Version Store (MB) — RCSI 환경 중요"
+    unit: megabytes
+
+  tempdb_io_stall:
+    query: |
+      sum(rate(sqlserver_std_file_io_io_stall_read_ms{instance="{{instance}}", database_name="tempdb"}[5m]))
+      + sum(rate(sqlserver_std_file_io_io_stall_write_ms{instance="{{instance}}", database_name="tempdb"}[5m]))
+    description: "TempDB I/O stall (ms/sec)"
+    unit: milliseconds/sec
+    threshold: 100
+
+  # ─── Connections ── awaragi 제공 ───────────────────────────────
+  user_connections:
+    query: |
+      sum without(database,state)(mssql_connections{instance="{{instance}}"})
+    description: "현재 사용자 연결 수"
+    unit: count
+    threshold: 200
+
+  # ─── Deadlocks ── awaragi 가 gauge 로 노출(_total 없음). 값이 누적이면 threshold 0.1 과
+  #   비교 시 기동 후 누적치라 상시 침해가 되므로, 라이브에서 단조증가 확인 시 rate(...[5m]) 로
+  #   감쌀 것(현재는 gauge 직접참조로 두 저장소 일치 유지).
+  deadlocks_rate:
+    query: |
+      mssql_deadlocks{instance="{{instance}}"}
+    description: "초당 Deadlock 발생률"
+    unit: count/sec
+    threshold: 0.1
+
+  # ─── Memory ── sql_exporter 사이드카 ──────────────────────────
+  memory_grants_pending:
+    query: |
+      sqlserver_rt_memory_grants_pending_cntr_value{instance="{{instance}}"}
+    description: "대기 중인 Memory Grant 수 (사이드카)"
+    unit: count
+    threshold: 1
+
+  memory_clerks_total_bytes:
+    query: |
+      sum(sqlserver_std_memory_clerks_size_bytes{instance="{{instance}}"})
+    description: "Memory Clerk 합계 (bytes) — 메모리 사용 근사"
+    unit: bytes
+  # ⚠️ Total/Target Server Memory (KB): awaragi/사이드카 모두 미수집.
+  #   필요 시 custom-metrics 에 sys.dm_os_performance_counters(Total/Target Server Memory) 수집 추가.
+
+# ─── Range Query 템플릿 ──────────────────────────────────────────
+range_queries:
+  ple_trend:
+    query: |
+      mssql_page_life_expectancy{instance="{{instance}}"}
+    description: "PLE 추이 (메모리 압박 감지)"
+    default_range: 6h
+    default_step: 300s
+
+  batch_requests_trend:
+    query: |
+      mssql_batch_requests{instance="{{instance}}"}
+    description: "배치 요청 추이"
+    default_range: 1h
+    default_step: 60s
+
+  wait_stats_trend:
+    query: |
+      topk(5, rate(sqlserver_std_wait_stats_wait_time_ms{instance="{{instance}}"}[5m]))
+    description: "Top 5 Wait Type 추이 (사이드카)"
+    default_range: 6h
+    default_step: 300s

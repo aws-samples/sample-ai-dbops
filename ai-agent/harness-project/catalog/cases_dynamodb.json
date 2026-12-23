@@ -1,0 +1,309 @@
+{
+ "source": "DBOPS_메트릭_로그_기반_트러블슈팅_Custom표시_20261025.pptx",
+ "engine": "dynamodb",
+ "cases": [
+  {
+   "case_id": "DY-TS-001",
+   "engine": "dynamodb",
+   "title": "Provisioned 테이블 용량 조정",
+   "actions": [
+    {
+     "action_id": "DY-TS-001-A01",
+     "text": "특정 테이블 RCU/WCU 또는 auto scaling 조정"
+    }
+   ],
+   "situation": "consumed/provisioned와 throttle를 read/write·테이블로 비교",
+   "cause_path": "Provisioned 사용률과 throttle 원인·Table/GSI/Operation 차원을 대조한다. 파티션별 균등 배분이나 adaptive capacity의 실제 재분배를 메트릭만으로 단정하지 않는다.",
+   "metric_reason": "ConsumedReadCapacityUnits/ConsumedWriteCapacityUnits(Sum, DY-001,002)이 ProvisionedReadCapacityUnits/ProvisionedWriteCapacityUnits(Average, DY-003) 대비 이용률이 높아지면서 …",
+   "log_evidence": "_log_group 매핑이 명시된 경우에만 CloudTrail 관리/데이터/unknown 분류·테이블일치 후 참고. 데이터이벤트 별도설정·비용; 원인확정 아님.",
+   "differential_checks": "Provisioned 모드·동일 차원 CW 확인→선택형 AAS DescribeScalableTargets/ScalingPolicies의 Min/Max/TargetValue 확인. 권한 2종 미부여 또는 결측이면 자동확장 조정 보류.",
+   "do_not_conclude": "매핑이 없으면 'no explicit cloudtrail_log_group mapping'으로만 보고하고 로그 근거 없이 CloudWatch 지표(CW-YACE)와 optional D 도구(DDB-D1~D6) 결과로만 판단한다. …"
+  },
+  {
+   "case_id": "DY-TS-002",
+   "engine": "dynamodb",
+   "title": "온디맨드 최대 처리량 상한 조정",
+   "actions": [
+    {
+     "action_id": "DY-TS-002-A01",
+     "text": "대상 테이블 읽기/쓰기 상한 증액 제안"
+    }
+   ],
+   "situation": "OnDemandMaxExceeded와 해당 방향 throttle",
+   "cause_path": "온디맨드 테이블은 이전 피크 트래픽의 약 2배를 자동 상한으로 유지한다(AWS 공식 동작). 설정된 테이블별 최대 상한(OnDemandMax)을 넘는 요청은 OnDemandMaxExceeded로 거부되며, 이는 계정 전체 한도가 아니라 해당 테이블에 설정된 개별 상한이다.",
+   "metric_reason": "OnDemandMaxReadRequestUnits/OnDemandMaxWriteRequestUnits(Maximum, DY-005,029)로 설정된 상한값과 해당 방향 throttle(DY-026)이 같은 시점에 증가하면 상한 자체가 트래픽을 막고 있다고 볼 수 있다. …",
+   "log_evidence": "_log_group 매핑이 명시된 경우에만 CloudTrail 관리/데이터/unknown 분류·테이블일치 후 참고. 데이터이벤트 별도설정·비용; 원인확정 아님.",
+   "differential_checks": "1) 테이블 모드(Provisioned/OnDemand) 확인 후 해당 모드 전용 지표만 사용. 2) TableName/Global SecondaryIndexName/Operation/Source 차원을 정확히 일치시켜 비교(차원 혼합 …",
+   "do_not_conclude": "매핑이 없으면 'no explicit cloudtrail_log_group mapping'으로만 보고하고 로그 근거 없이 CloudWatch 지표(CW-YACE)와 optional D 도구(DDB-D1~D6) 결과로만 판단한다. …"
+  },
+  {
+   "case_id": "DY-TS-003",
+   "engine": "dynamodb",
+   "title": "계정 용량 할당 한도 상향 신청",
+   "actions": [
+    {
+     "action_id": "DY-TS-003-A01",
+     "text": "quota 증액/용량 재분배 요청"
+    }
+   ],
+   "situation": "AccountLimit throttle/용량 사용이 계정 한도 근접",
+   "metric_reason": "AccountProvisionedReadCapacityUtilization/WriteCapacityUtilization(Average, DY-004)이 100%에 근접하면서 ReadAccountLimitThrottleEvents/WriteAccountLimitThrottleEvents(Sum, …",
+   "log_evidence": "_log_group 매핑이 명시된 경우에만 CloudTrail 관리/데이터/unknown 분류·테이블일치 후 참고. 데이터이벤트 별도설정·비용; 원인확정 아님.",
+   "differential_checks": "1) 테이블 모드(Provisioned/OnDemand) 확인 후 해당 모드 전용 지표만 사용. 2) TableName/Global SecondaryIndexName/Operation/Source 차원을 정확히 일치시켜 비교(차원 혼합 …",
+   "do_not_conclude": "매핑이 없으면 'no explicit cloudtrail_log_group mapping'으로만 보고하고 로그 근거 없이 CloudWatch 지표(CW-YACE)와 optional D 도구(DDB-D1~D6) 결과로만 판단한다. …"
+  },
+  {
+   "case_id": "DY-TS-004",
+   "engine": "dynamodb",
+   "title": "핫 파티션 키 설계 분산",
+   "actions": [
+    {
+     "action_id": "DY-TS-004-A01",
+     "text": "파티션 키·쓰기 샤딩/읽기 캐시 재설계"
+    }
+   ],
+   "situation": "KeyRange throttle 지속, 테이블 평균 사용이 낮거나 편중",
+   "metric_reason": "Read/WriteKeyRangeThroughputThrottleEvents(DY-026, CAUSE 그룹, mode!=essential)가 테이블 평균 Consumed(DY-001,002) 대비 비정상적으로 높으면 파티션 편중 신호다. …",
+   "log_evidence": "_log_group 매핑이 명시된 경우에만 CloudTrail 관리/데이터/unknown 분류·테이블일치 후 참고. 데이터이벤트 별도설정·비용; 원인확정 아님.",
+   "differential_checks": "1) 테이블 모드(Provisioned/OnDemand) 확인 후 해당 모드 전용 지표만 사용. 2) TableName/Global SecondaryIndexName/Operation/Source 차원을 정확히 일치시켜 비교(차원 혼합 …",
+   "do_not_conclude": "매핑이 없으면 'no explicit cloudtrail_log_group mapping'으로만 보고하고 로그 근거 없이 CloudWatch 지표(CW-YACE)와 optional D 도구(DDB-D1~D6) 결과로만 판단한다. …"
+  },
+  {
+   "case_id": "DY-TS-005",
+   "engine": "dynamodb",
+   "title": "GSI별 용량과 병목 분리 조정",
+   "actions": [
+    {
+     "action_id": "DY-TS-005-A01",
+     "text": "해당 GSI 용량·접근패턴 조정"
+    }
+   ],
+   "situation": "테이블과 특정 GSI 용량/스로틀 상이",
+   "cause_path": "GSI는 베이스 테이블과 별도의 용량(RCU/WCU)을 가지며, 베이스 테이블 쓰기는 비동기로 GSI에도 전파(propagation)된다. GSI 쪽 용량이 부족하면 베이스 테이블 쓰기 자체도 지연되거나 스로틀될 수 있다(GSI가 느리면 베이스도 영향받는 구조).",
+   "metric_reason": "TableName+GlobalSecondaryIndexName 차원으로 분리된 GSI의 Consumed/Throttle(DY-027)이 베이스 테이블 지표(DY-001,002,003)와 다르게 움직이면 GSI 전파 지연이 원인일 수 있다. …",
+   "log_evidence": "_log_group 매핑이 명시된 경우에만 CloudTrail 관리/데이터/unknown 분류·테이블일치 후 참고. 데이터이벤트 별도설정·비용; 원인확정 아님.",
+   "differential_checks": "1) 테이블 모드(Provisioned/OnDemand) 확인 후 해당 모드 전용 지표만 사용. 2) TableName/Global SecondaryIndexName/Operation/Source 차원을 정확히 일치시켜 비교(차원 혼합 …",
+   "do_not_conclude": "매핑이 없으면 'no explicit cloudtrail_log_group mapping'으로만 보고하고 로그 근거 없이 CloudWatch 지표(CW-YACE)와 optional D 도구(DDB-D1~D6) 결과로만 판단한다. …"
+  },
+  {
+   "case_id": "DY-TS-006",
+   "engine": "dynamodb",
+   "title": "읽기/쓰기 재시도·백오프 개선",
+   "actions": [
+    {
+     "action_id": "DY-TS-006-A01",
+     "text": "앱 지수 백오프/jitter·동시성 제어"
+    }
+   ],
+   "situation": "throttles 및 request latency/5xx 동시 악화",
+   "cause_path": "클라이언트가 throttle 응답(ProvisionedThroughputExceededException 등)을 받으면 SDK가 지수 백오프로 재시도한다. 재시도가 쌓이면 서버 쪽 ThrottledRequests는 유지되면서 클라이언트가 체감하는 지연(SuccessfulRequestLatency)은 …",
+   "metric_reason": "ThrottledRequests(Sum, DY-008)와 SuccessfulRequestLatency(Average/p99, DY-010)가 함께 상승하면 재시도 폭증이 지연에 반영된 상태다. …",
+   "log_evidence": "_log_group 매핑이 명시된 경우에만 CloudTrail 관리/데이터/unknown 분류·테이블일치 후 참고. 데이터이벤트 별도설정·비용; 원인확정 아님.",
+   "differential_checks": "1) 테이블 모드(Provisioned/OnDemand) 확인 후 해당 모드 전용 지표만 사용. 2) TableName/Global SecondaryIndexName/Operation/Source 차원을 정확히 일치시켜 비교(차원 혼합 …",
+   "do_not_conclude": "매핑이 없으면 'no explicit cloudtrail_log_group mapping'으로만 보고하고 로그 근거 없이 CloudWatch 지표(CW-YACE)와 optional D 도구(DDB-D1~D6) 결과로만 판단한다. …"
+  },
+  {
+   "case_id": "DY-TS-007",
+   "engine": "dynamodb",
+   "title": "Query 대신 Scan 호출 줄이기",
+   "actions": [
+    {
+     "action_id": "DY-TS-007-A01",
+     "text": "Query/키 설계/페이징으로 변경"
+    }
+   ],
+   "situation": "Scan ReturnItemCount 대비 읽기 용량/지연 증가",
+   "cause_path": "Scan은 테이블 전체(또는 큰 범위)를 순차 스캔하며 필터는 스캔 후 적용되므로, 조건에 맞는 항목이 적어도 스캔한 전체 항목만큼 RCU를 소비한다. Query는 파티션 키(+정렬키 조건)로 필요한 범위만 읽어 동일 결과 대비 소비 용량이 작다.",
+   "metric_reason": "ReturnedItemCount(Sum, DY-021, Operation=Scan)이 적은데 ConsumedReadCapacityUnits(DY-001)가 크면 비효율 스캔 신호다. ScannedCount(실제 스캔한 행수)는 CloudWatch에 노출되지 않아 ReturnedItemCount만으로 …",
+   "log_evidence": "_log_group 매핑이 명시된 경우에만 CloudTrail 관리/데이터/unknown 분류·테이블일치 후 참고. 데이터이벤트 별도설정·비용; 원인확정 아님.",
+   "differential_checks": "1) 테이블 모드(Provisioned/OnDemand) 확인 후 해당 모드 전용 지표만 사용. 2) TableName/Global SecondaryIndexName/Operation/Source 차원을 정확히 일치시켜 비교(차원 혼합 …",
+   "do_not_conclude": "매핑이 없으면 'no explicit cloudtrail_log_group mapping'으로만 보고하고 로그 근거 없이 CloudWatch 지표(CW-YACE)와 optional D 도구(DDB-D1~D6) 결과로만 판단한다. …"
+  },
+  {
+   "case_id": "DY-TS-008",
+   "engine": "dynamodb",
+   "title": "조건부 갱신 충돌 완화",
+   "actions": [
+    {
+     "action_id": "DY-TS-008-A01",
+     "text": "앱 조건/재시도·동시성 정책 조정"
+    }
+   ],
+   "situation": "ConditionalCheckFailedRequests 증가와 대상 Operation 변화 opt-in 쓰기관측 시 사유코드 분포 추가 확인 가능(기본 OFF)",
+   "cause_path": "조건부 쓰기(ConditionExpression)는 낙관적 잠금 패턴으로 읽은 시점의 버전/속성이 그대로인지 확인 후 갱신한다. 동시에 같은 항목을 수정하려는 쓰기가 몰리면 조건이 깨져(ConditionalCheckFailed) 실패가 누적되는데, 이는 데이터 정합성을 지키는 정상 동작일 수도 있다.",
+   "metric_reason": "ConditionalCheckFailedRequests(Sum, DY-013)가 특정 Operation(PutItem/UpdateItem)에서 급증하면 동시 갱신 경합이 늘었다는 신호다. 실패 비율이 업무상 정상적인 낙관적 잠금 재시도 범위인지, 비정상 경합인지는 지표만으로 구분되지 않고 앱 로그 …",
+   "log_evidence": "_log_group 매핑이 명시된 경우에만 CloudTrail 관리/데이터/unknown 분류·테이블일치 후 참고. 데이터이벤트 별도설정·비용; 원인확정 아님.",
+   "differential_checks": "1) 테이블 모드(Provisioned/OnDemand) 확인 후 해당 모드 전용 지표만 사용. 2) TableName/Global SecondaryIndexName/Operation/Source 차원을 정확히 일치시켜 비교(차원 혼합 …",
+   "do_not_conclude": "매핑이 없으면 'no explicit cloudtrail_log_group mapping'으로만 보고하고 로그 근거 없이 CloudWatch 지표(CW-YACE)와 optional D 도구(DDB-D1~D6) 결과로만 판단한다. …"
+  },
+  {
+   "case_id": "DY-TS-009",
+   "engine": "dynamodb",
+   "title": "트랜잭션 경합 줄이기",
+   "actions": [
+    {
+     "action_id": "DY-TS-009-A01",
+     "text": "트랜잭션 범위 축소·쓰기 분산"
+    }
+   ],
+   "situation": "TransactionConflict 증가와 지연/시스템 오류 동반 opt-in 쓰기관측 시 사유코드 분포 추가 확인 가능(기본 OFF)",
+   "metric_reason": "TransactionConflict(Sum, DY-014)가 늘면서 SuccessfulRequestLatency(DY-010)·SystemErrors(DY-009)가 동반 상승하면 트랜잭션 범위 내 경합이 지연으로 전이된 상태다. …",
+   "log_evidence": "_log_group 매핑이 명시된 경우에만 CloudTrail 관리/데이터/unknown 분류·테이블일치 후 참고. 데이터이벤트 별도설정·비용; 원인확정 아님.",
+   "differential_checks": "1) 테이블 모드(Provisioned/OnDemand) 확인 후 해당 모드 전용 지표만 사용. 2) TableName/Global SecondaryIndexName/Operation/Source 차원을 정확히 일치시켜 비교(차원 혼합 …",
+   "do_not_conclude": "매핑이 없으면 'no explicit cloudtrail_log_group mapping'으로만 보고하고 로그 근거 없이 CloudWatch 지표(CW-YACE)와 optional D 도구(DDB-D1~D6) 결과로만 판단한다. …"
+  },
+  {
+   "case_id": "DY-TS-010",
+   "engine": "dynamodb",
+   "title": "글로벌 테이블 복제 지연 대응",
+   "actions": [
+    {
+     "action_id": "DY-TS-010-A01",
+     "text": "문제 리전/쓰기 폭증·네트워크 장애 조사"
+    }
+   ],
+   "situation": "pending/latency 증가와 GlobalTable 원본 쓰기 증가",
+   "cause_path": "글로벌 테이블은 각 리전의 쓰기를 비동기로 다른 리전에 전파하는 last-writer-wins 복제 구조다. 원본 리전 쓰기량이 급증하거나 네트워크/대상 리전 처리 지연이 있으면 수신 리전에 반영되지 못한 변경(Pending)이 누적된다.",
+   "metric_reason": "ReceivingRegion 차원의 ReplicationLatency(Average/Maximum, DY-016)와 PendingReplicationCount(Average, DY-015)가 함께 증가하고 그 시점 원본 테이블의 ConsumedWriteCapacityUnits(Source=GlobalTable, DY-028)가 급증했다면 원본 쓰기 폭증이 원인일 수 있다. …",
+   "log_evidence": "_log_group 매핑이 명시된 경우에만 CloudTrail 관리/데이터/unknown 분류·테이블일치 후 참고. 데이터이벤트 별도설정·비용; 원인확정 아님.",
+   "differential_checks": "1) 테이블 모드(Provisioned/OnDemand) 확인 후 해당 모드 전용 지표만 사용. 2) TableName/Global SecondaryIndexName/Operation/Source 차원을 정확히 일치시켜 비교(차원 혼합 …",
+   "do_not_conclude": "매핑이 없으면 'no explicit cloudtrail_log_group mapping'으로만 보고하고 로그 근거 없이 CloudWatch 지표(CW-YACE)와 optional D 도구(DDB-D1~D6) 결과로만 판단한다. …"
+  },
+  {
+   "case_id": "DY-TS-011",
+   "engine": "dynamodb",
+   "title": "Kinesis CDC 전달 지연 감별",
+   "actions": [
+    {
+     "action_id": "DY-TS-011-A01",
+     "text": "Kinesis 목적지 스트림 샤드 용량/권한 점검 및 CDC 전달 경로"
+    }
+   ],
+   "situation": "DelegatedOperation(Kinesis CDC) 경로의 AgeOfOldestUnreplicatedRecord 증가 ; 애플리케이션이 직접 읽는",
+   "cause_path": "소비 경로와 별개의 파이프라인이다(차원도 DelegatedOperation으로 분리). CDC 전달 파이프라인이 지연되면 AgeOfOldestUnreplicatedRecord(미전달 레코드의 체류 시간)가 늘어나며, 이는 Kinesis 목적지 스트림의 샤드 처리 …",
+   "metric_reason": "AgeOfOldestUnreplicatedRecord(Maximum, DY-017, DelegatedOperation KINESIS 차원)가 분·시간 단위로 계속 증가하면 CDC 전달이 Kinesis 목적지에 적체되고 있다는 신호다. KINESIS 수집군은 scripts/complete-cloudwatch -config.py 상 mode!=essential 배포에서 기본 포함되므로 전형적 배포에서는 …",
+   "log_evidence": "_log_group 매핑이 명시된 경우에만 CloudTrail 관리/데이터/unknown 분류·테이블일치 후 참고. 데이터이벤트 별도설정·비용; 원인확정 아님.",
+   "differential_checks": "1) 차원이 DelegatedOperation(=Kinesis CDC 내부 전달)인지 Operation+StreamLabel(=앱 Streams 소비)인지 먼저 구분한다. …",
+   "do_not_conclude": "매핑이 없으면 'no explicit cloudtrail_log_group mapping'으로만 보고하고 로그 근거 없이 CloudWatch 지표(CW-YACE)와 optional D 도구(DDB-D1~D6) 결과로만 판단한다. …"
+  },
+  {
+   "case_id": "DY-TS-012",
+   "engine": "dynamodb",
+   "title": "GSI 생성의 쓰기 영향·진행 모니터링",
+   "actions": [
+    {
+     "action_id": "DY-TS-012-A01",
+     "text": "GSI 생성 일정·용량/백필 영향 조정"
+    }
+   ],
+   "situation": "index progress 정체와 write throttle",
+   "cause_path": "신규 GSI 생성(백필) 중에는 기존 테이블의 모든 항목을 읽어 인덱스를 구축하는 백그라운드 작업이 테이블 쓰기 용량 일부를 소비한다. 진행 중 베이스 테이블 쓰기 트래픽이 몰리면 백필 속도와 일반 쓰기 모두 WriteThrottleEvents로 영향을 받을 수 있다.",
+   "metric_reason": "OnlineIndexPercentageProgress(Maximum, DY-018, GSI 차원)가 정체되면서 같은 테이블의 WriteThrottleEvents(DY-007)가 늘면 백필과 일반 쓰기가 용량을 경합하고 있을 수 있다. …",
+   "log_evidence": "_log_group 매핑이 명시된 경우에만 CloudTrail 관리/데이터/unknown 분류·테이블일치 후 참고. 데이터이벤트 별도설정·비용; 원인확정 아님.",
+   "differential_checks": "1) 테이블 모드(Provisioned/OnDemand) 확인 후 해당 모드 전용 지표만 사용. 2) TableName/Global SecondaryIndexName/Operation/Source 차원을 정확히 일치시켜 비교(차원 혼합 …",
+   "do_not_conclude": "매핑이 없으면 'no explicit cloudtrail_log_group mapping'으로만 보고하고 로그 근거 없이 CloudWatch 지표(CW-YACE)와 optional D 도구(DDB-D1~D6) 결과로만 판단한다. …"
+  },
+  {
+   "case_id": "DY-TS-013",
+   "engine": "dynamodb",
+   "title": "TTL 삭제량 급변에 따른 앱 확인",
+   "actions": [
+    {
+     "action_id": "DY-TS-013-A01",
+     "text": "잘못된 TTL 설정·데이터 유지 규칙 조사"
+    }
+   ],
+   "situation": "TTL deleted 추세와 읽기/쓰기량 변동",
+   "cause_path": "TTL은 백그라운드 프로세스가 만료 시각이 지난 항목을 주기적으로 스캔해 삭제하며, 삭제는 즉시가 아니라 지연을 두고(통상 48시간 이내) 처리된다. TTL 설정이 바뀌거나 대량 데이터가 동시에 만료 시각에 도달하면 삭제량이 일시에 몰릴 수 있다.",
+   "metric_reason": "TimeToLiveDeletedItemCount(Sum, DY-022)가 급증/급감하면 TTL 설정 변경이나 특정 시점에 만료가 집중된 쓰기 패턴(예: 동일 TTL 오프셋)을 의심할 수 있다. 이 삭제 건수는 TTL 백그라운드 프로세스가 처리를 완료한 것만 집계하므로 '현재 만료 대상 총량'과는 다르다.",
+   "log_evidence": "_log_group 매핑이 명시된 경우에만 CloudTrail 관리/데이터/unknown 분류·테이블일치 후 참고. 데이터이벤트 별도설정·비용; 원인확정 아님.",
+   "differential_checks": "1) 테이블 모드(Provisioned/OnDemand) 확인 후 해당 모드 전용 지표만 사용. 2) TableName/Global SecondaryIndexName/Operation/Source 차원을 정확히 일치시켜 비교(차원 혼합 …",
+   "do_not_conclude": "매핑이 없으면 'no explicit cloudtrail_log_group mapping'으로만 보고하고 로그 근거 없이 CloudWatch 지표(CW-YACE)와 optional D 도구(DDB-D1~D6) 결과로만 판단한다. …"
+  },
+  {
+   "case_id": "DY-TS-014",
+   "engine": "dynamodb",
+   "title": "Kinesis CDC 전달 장애 해결",
+   "actions": [
+    {
+     "action_id": "DY-TS-014-A01",
+     "text": "Kinesis 대상/용량·전달 경로 복구"
+    }
+   ],
+   "situation": "CDC failure/throttle와 시스템 오류",
+   "cause_path": "파이프라인을 통해 전달된다. 목적지 Kinesis 스트림의 샤드 용량 부족이나 권한 문제가 있으면 전달이 실패(FailedToReplicateRecordCount)하거나 스로틀(ThrottledPutRecordCount)된다.",
+   "metric_reason": "FailedToReplicateRecordCount(Sum, DY-030)·ThrottledPutRecordCount(SampleCount/Maximum, DY-030)가 증가하면서 SystemErrors(DY-009)·SuccessfulRequestLatency(DY-010)가 함께 흔들리면 CDC 전달 경로 장애를 의심할 수 있다. …",
+   "log_evidence": "_log_group 매핑이 명시된 경우에만 CloudTrail 관리/데이터/unknown 분류·테이블일치 후 참고. 데이터이벤트 별도설정·비용; 원인확정 아님.",
+   "differential_checks": "1) 테이블 모드(Provisioned/OnDemand) 확인 후 해당 모드 전용 지표만 사용. 2) TableName/Global SecondaryIndexName/Operation/Source 차원을 정확히 일치시켜 비교(차원 혼합 …",
+   "do_not_conclude": "매핑이 없으면 'no explicit cloudtrail_log_group mapping'으로만 보고하고 로그 근거 없이 CloudWatch 지표(CW-YACE)와 optional D 도구(DDB-D1~D6) 결과로만 판단한다. …"
+  },
+  {
+   "case_id": "DY-TS-015",
+   "engine": "dynamodb",
+   "title": "벡터 요청량·비용 감별",
+   "actions": [
+    {
+     "action_id": "DY-TS-015-A01",
+     "text": "벡터 기능 호출 빈도·쿼리 설계(차원/반환 결과 수) 검토 및 요청 단위"
+    }
+   ],
+   "situation": "TableName+VectorIndexName 차원의 VectorSearchRequestBytes/VectorWriteRequestBytes(요청 바이트) 증가 ; …",
+   "cause_path": "VectorSearchRequestBytes/VectorWriteRequestBytes는 벡터 검색/쓰기 '요청' 1건당 전송되는 바이트(쿼리 벡터, 결과 집합 등)를 누적한 사용량 지표다. 벡터 인덱스에 실제로 저장된 데이터 총량(스토리지 용량)은 이 지표가 측정하는 대상이 아니며, 별도의 저장 …",
+   "metric_reason": "VectorSearchRequestBytes/VectorWriteRequestBytes(Sum, DY-033)는 요청 바이트 사용량이다. 합계만으로 호출 수·차원 증가를 구분할 수 없고, DescribeTable의 Dimensions도 단일 시점 값이라 증가 추세를 확정할 수 없다.",
+   "log_evidence": "_log_group 매핑이 명시된 경우에만 CloudTrail 관리/데이터/unknown 분류·테이블일치 후 참고. 데이터이벤트 별도설정·비용; 원인확정 아님.",
+   "differential_checks": "1) 지표명이 Request(요청량) 계열인지 저장용량 계열인지 먼저 확인 ; DynamoDB Vector Search는 저장용량 CW 지표를 제공하지 않음. …",
+   "do_not_conclude": "매핑이 없으면 'no explicit cloudtrail_log_group mapping'으로만 보고하고 로그 근거 없이 CloudWatch 지표(CW-YACE)와 optional D 도구(DDB-D1~D6) 결과로만 판단한다. …"
+  },
+  {
+   "case_id": "DY-TS-016",
+   "engine": "dynamodb",
+   "title": "FIS 주입 오류와 실제 장애 분리",
+   "actions": [
+    {
+     "action_id": "DY-TS-016-A01",
+     "text": "실험 담당자 보고와 비실험 오류 별도 대응"
+    }
+   ],
+   "situation": "오류 급증에서 FIS induced 비중 증가",
+   "cause_path": "AWS Fault Injection Service(FIS)로 의도적 오류를 주입하면 FaultInjectionServiceInducedErrors로 별도 집계되어, 실제 서비스 장애로 인한 SystemErrors와 구분할 수 있다. 실험 기간 중에는 두 지표를 분리해야 실제 장애 유무를 오판하지 않는다.",
+   "metric_reason": "FaultInjectionServiceInducedErrors(Sum, DY-031)가 전체 오류 증가분의 대부분을 차지하면 실험에 의한 것이며, 나머지 SystemErrors/UserErrors(DY-009,025)가 실험 종료 후에도 남아있는지로 실제 장애 여부를 판단한다. …",
+   "log_evidence": "_log_group 매핑이 명시된 경우에만 CloudTrail 관리/데이터/unknown 분류·테이블일치 후 참고. 데이터이벤트 별도설정·비용; 원인확정 아님.",
+   "differential_checks": "1) 테이블 모드(Provisioned/OnDemand) 확인 후 해당 모드 전용 지표만 사용. 2) TableName/Global SecondaryIndexName/Operation/Source 차원을 정확히 일치시켜 비교(차원 혼합 …",
+   "do_not_conclude": "매핑이 없으면 'no explicit cloudtrail_log_group mapping'으로만 보고하고 로그 근거 없이 CloudWatch 지표(CW-YACE)와 optional D 도구(DDB-D1~D6) 결과로만 판단한다. …"
+  },
+  {
+   "case_id": "DY-TS-017",
+   "engine": "dynamodb",
+   "title": "UserErrors/API 잘못된 요청 조사",
+   "actions": [
+    {
+     "action_id": "DY-TS-017-A01",
+     "text": "호출 코드/권한·입력값 수정"
+    }
+   ],
+   "situation": "4xx 급증과 특정 Operation 변화",
+   "cause_path": "UserErrors(4xx)는 서버 처리 전에 요청 자체가 잘못된 경우(권한 부족, 잘못된 파라미터, 조건식 오류 등)에 집계되며, 테이블/Operation 차원이 아닌 계정+리전 단위로만 집계된다. 따라서 어떤 테이블/호출이 원인인지는 이 지표만으로 알 수 없다.",
+   "metric_reason": "UserErrors(Sum, DY-025, ACCOUNT 차원)가 급증하면 호출 코드/권한 설정에 문제가 생겼을 가능성이 크지만, 동시간대 특정 Operation의 ThrottledRequests(DY-010 인접 OPERATION 차원)와는 다른 원인 계층(4xx vs throttle)이므로 섞어 …",
+   "log_evidence": "_log_group 매핑이 명시된 경우에만 CloudTrail 관리/데이터/unknown 분류·테이블일치 후 참고. 데이터이벤트 별도설정·비용; 원인확정 아님.",
+   "differential_checks": "1) 테이블 모드(Provisioned/OnDemand) 확인 후 해당 모드 전용 지표만 사용. 2) TableName/Global SecondaryIndexName/Operation/Source 차원을 정확히 일치시켜 비교(차원 혼합 …",
+   "do_not_conclude": "매핑이 없으면 'no explicit cloudtrail_log_group mapping'으로만 보고하고 로그 근거 없이 CloudWatch 지표(CW-YACE)와 optional D 도구(DDB-D1~D6) 결과로만 판단한다. …"
+  },
+  {
+   "case_id": "DY-TS-018",
+   "engine": "dynamodb",
+   "title": "트래픽 급증과 비용·성능 상관 분석",
+   "actions": [
+    {
+     "action_id": "DY-TS-018-A01",
+     "text": "예산/용량·쿼리 패턴 개선 계획"
+    }
+   ],
+   "situation": "consumed usage·Source/Operation·latency 동시 증가",
+   "cause_path": "온디맨드는 읽기/쓰기 요청 단위가 요금에 영향을 주며, Provisioned는 소비량 자체보다 프로비저닝 용량·시간이 기본 과금 기준이다. 소비량 증가는 향후 증설·자동확장과 지연 검토의 신호일 수 있으나 비용 증가를 단독 확정하지 않는다. Source=Customer/GlobalTable은 고객 쓰기와 복제 유입을 구분하며 실제 금액은 요금 자료로 확인한다.",
+   "metric_reason": "ConsumedReadCapacityUnits/ConsumedWriteCapacityUnits(Sum, DY-001,002)와 Source 차원별 ConsumedWriteCapacityUnits(DY-028), SuccessfulRequestLatency(DY-010)를 같은 기간(Sum 통계는 동일 period)으로 정렬해 함께 보면 트래픽 급증이 지연에 미친 영향을 추정할 수 있다. …",
+   "log_evidence": "_log_group 매핑이 명시된 경우에만 CloudTrail 관리/데이터/unknown 분류·테이블일치 후 참고. 데이터이벤트 별도설정·비용; 원인확정 아님.",
+   "differential_checks": "1) 테이블 모드(Provisioned/OnDemand) 확인 후 해당 모드 전용 지표만 사용. 2) TableName/Global SecondaryIndexName/Operation/Source 차원을 정확히 일치시켜 비교(차원 혼합 …",
+   "do_not_conclude": "매핑이 없으면 'no explicit cloudtrail_log_group mapping'으로만 보고하고 로그 근거 없이 CloudWatch 지표(CW-YACE)와 optional D 도구(DDB-D1~D6) 결과로만 판단한다. …"
+  }
+ ]
+}

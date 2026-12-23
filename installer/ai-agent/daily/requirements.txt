@@ -1,0 +1,38 @@
+# AI DBOps — DAILY 스냅샷/비교 서비스(daily.service) 컨테이너 전용 의존성
+# ============================================================================
+# 트리거 이미지(trigger/requirements.txt)와 의도적으로 다르다:
+#   - daily 는 DB 에 직접 접속한다(파라미터·오브젝트 조회) → 엔진 드라이버가 필요하다
+#   - daily 는 LLM 을 호출하지 않는다 → Bedrock 전용 의존성·모델 설정이 없다
+#   - daily 는 AMP 를 질의하지 않는다 → requests 가 필요 없다(S3/SNS 는 boto3)
+# 설치되는 항목은 모두 실제 import 대상이다. 임의로 줄이거나 늘리지 말 것.
+# 엔진 드라이버 목록의 소유자는 adapters/collectors 스레드다.
+# ============================================================================
+
+# ── AWS SDK ────────────────────────────────────────────────────────────────
+# s3:PutObject/GetObject/DeleteObject(SSE-KMS 스냅샷), sns:Publish,
+# 선택적 dynamodb Describe*(메타데이터 수집이 선택된 경우)
+boto3>=1.42.0
+botocore>=1.42.0
+
+# ── 설정·시간 ──────────────────────────────────────────────────────────────
+pyyaml>=6.0.1                 # /config/ai-daily.yaml 파싱(daily/config.py)
+tzdata>=2024.1                # zoneinfo IANA DB. run_at 은 서버별 명시 타임존으로 해석되며
+                              # slim 베이스에 OS tzdata 가 없을 수 있어 Python 패키지로 고정한다
+
+# ── DB 드라이버 (대상 6종 계약) ────────────────────────────────────────────
+# 상위 ai-agent/requirements.txt 와 같은 패키지·최소버전을 쓴다(진단 결과 일치).
+# 전부 wheel 설치가 가능해 빌드 툴체인(gcc/헤더)이 필요 없다.
+pymysql>=1.1.0                # MySQL / Aurora MySQL            (순수 Python)
+psycopg2-binary>=2.9.9        # PostgreSQL / Aurora PostgreSQL  (manylinux wheel)
+oracledb>=2.0.0               # Oracle, thin 모드               (순수 Python, Instant Client 불필요)
+redis>=5.0.0                  # Valkey / Redis                  (순수 Python)
+pyodbc>=5.1.0                 # SQL Server                      (cp312 manylinux wheel 존재)
+# DynamoDB 는 전용 드라이버가 없다 — boto3 Describe* 로 메타데이터를 읽는다.
+
+# ── pyodbc 주의: pip 설치만으로는 접속이 되지 않는다 ───────────────────────
+# pyodbc 는 ODBC 드라이버 매니저 바인딩이다. 실제 접속에는 OS 에 벤더 드라이버가 있어야 한다:
+#   msodbcsql18 (Microsoft 저장소, ACCEPT_EULA=Y) + unixodbc
+# 이 시스템 패키지는 daily/Dockerfile 의 --build-arg WITH_SQLSERVER=true 레이어에서만 설치한다
+# (기본 이미지에 넣으면 약 +200MB 와 Microsoft 저장소 의존성이 항상 따라온다).
+# 드라이버가 없으면 pyodbc.drivers() 가 비고 SQL Server 접속이 실패한다 →
+# 설정에 SQL Server 대상이 있을 때 수집기 검증이 반드시 실패해야 한다(조용한 누락 금지).

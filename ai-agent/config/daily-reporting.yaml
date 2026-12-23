@@ -1,0 +1,17 @@
+# Grouped daily parameter/schema change report (daily.reporting_service).
+# Disabled by default and never enabled by the deliverable. Saving recipients here stores the
+# desired e-mail list only; it does not create SNS subscriptions. The legacy per-server
+# ai-daily.yaml (daily.service) must stay disabled while this runner is enabled.
+version: 1
+enabled: false
+timezone: Asia/Seoul
+collection_time: "03:00"
+report_time: "04:00"
+storage:
+  bucket: ""
+  prefix: ""
+  kms_key_arn: ""
+  retention_days: 30
+nodes: []
+schema_groups: []
+recipient_groups: []

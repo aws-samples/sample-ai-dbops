@@ -1,0 +1,210 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Publisher hosting for immutable installer code and the public workshop. S3 stays private behind CloudFront OAC. This stack is not required in each installer customer's account.
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    arch: CloudFront HTTPS -> OAC -> private S3 code/workshop objects
+    must:
+      - Upload only distributable code and redacted workshop screenshots.
+      - Never upload configuration, credentials, logs or deployment state.
+Parameters:
+  DomainName:
+    Type: String
+    Default: ''
+    MaxLength: 253
+    AllowedPattern: ^$|^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$
+    Description: Optional own download domain in lower case; with it, viewers need TLS 1.2 or later. DownloadOrigin
+      stays the CloudFront address. Leave empty to use only the CloudFront address.
+  CertificateArn:
+    Type: String
+    Default: ''
+    AllowedPattern: ^$|^arn:aws[a-z-]*:acm:us-east-1:[0-9]{12}:certificate/[0-9a-f-]{36}$
+    Description: Only with DomainName. ARN of an issued us-east-1 ACM certificate that covers DomainName.
+Rules:
+  CustomDomainInputs:
+    Assertions:
+      - Assert: !Or
+          - !And [!Equals [!Ref DomainName, ''], !Equals [!Ref CertificateArn, '']]
+          - !And [!Not [!Equals [!Ref DomainName, '']], !Not [!Equals [!Ref CertificateArn, '']]]
+        AssertDescription: DomainName and CertificateArn must be set together (us-east-1 ACM certificate), or both left empty.
+Conditions:
+  CustomDomain: !And [!Not [!Equals [!Ref DomainName, '']], !Not [!Equals [!Ref CertificateArn, '']]]
+Resources:
+  Releases:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Keep published releases available when hosting infrastructure changes.
+        must:
+          - Keep all four public access blocks and HTTPS-only bucket policy.
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      LoggingConfiguration:
+        DestinationBucketName: !Ref AccessLogBucket
+        LogFilePrefix: s3-access/releases/
+  AccessLogBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Access logs of the release distribution (cloudfront/) and the release bucket (s3-access/).
+        must:
+          - CloudFront standard logs are delivered with ACLs, so ownership is BucketOwnerPreferred; keep all four public access blocks.
+          - Own access logs go to s3-access/self/ in this bucket (no destination name = itself). Logs about log delivery accumulate slowly; the unfiltered lifecycle rule expires every object after 90 days.
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerPreferred
+      LoggingConfiguration:
+        LogFilePrefix: s3-access/self/
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-access-logs
+            Status: Enabled
+            ExpirationInDays: 90
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 1
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+  AccessLogBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref AccessLogBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource: [!GetAtt AccessLogBucket.Arn, !Sub '${AccessLogBucket.Arn}/*']
+            Condition:
+              Bool:
+                aws:SecureTransport: false
+          - Sid: AllowS3ServerAccessLogs
+            Effect: Allow
+            Principal:
+              Service: logging.s3.amazonaws.com
+            Action: s3:PutObject
+            Resource: !Sub '${AccessLogBucket.Arn}/s3-access/*'
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+  OriginAccess:
+    Type: AWS::CloudFront::OriginAccessControl
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Sign origin fetches so S3 needs no public-read policy.
+        must:
+          - Restrict bucket permission to this distribution.
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${AWS::StackName}-oac'
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Distribute non-secret installer code and the workshop over HTTPS.
+        must:
+          - Installer administrative APIs are not hosted here.
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        DefaultRootObject: index.html
+        IPV6Enabled: true
+        HttpVersion: http2and3
+        PriceClass: PriceClass_200
+        Logging:
+          Bucket: !GetAtt AccessLogBucket.DomainName
+          Prefix: cloudfront/
+          IncludeCookies: false
+        # Own domain: ACM certificate (SNI) and TLSv1.2_2021 or later. Without it the CloudFront default
+        # certificate is used, and CloudFront then applies its default policy whatever MinimumProtocolVersion says.
+        Aliases: !If [CustomDomain, [!Ref DomainName], !Ref AWS::NoValue]
+        ViewerCertificate:
+          CloudFrontDefaultCertificate: !If [CustomDomain, !Ref AWS::NoValue, true]
+          AcmCertificateArn: !If [CustomDomain, !Ref CertificateArn, !Ref AWS::NoValue]
+          SslSupportMethod: !If [CustomDomain, sni-only, !Ref AWS::NoValue]
+          MinimumProtocolVersion: TLSv1.2_2021
+        Origins:
+          - Id: releases
+            DomainName: !GetAtt Releases.RegionalDomainName
+            OriginAccessControlId: !Ref OriginAccess
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+        DefaultCacheBehavior:
+          TargetOriginId: releases
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+          ResponseHeadersPolicyId: 67f7725c-6f97-4210-82d7-5512b31e9d03
+          Compress: true
+  BucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Allow only the code distribution to read objects and deny HTTP.
+        must:
+          - No public principal receives an Allow.
+    Properties:
+      Bucket: !Ref Releases
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub '${Releases.Arn}/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}'
+          - Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource: [!GetAtt Releases.Arn, !Sub '${Releases.Arn}/*']
+            Condition:
+              Bool:
+                aws:SecureTransport: false
+Outputs:
+  BucketName:
+    Value: !Ref Releases
+  DistributionId:
+    Value: !Ref Distribution
+  DownloadOrigin:
+    Value: !Sub 'https://${Distribution.DomainName}'
+  CustomDomainOrigin:
+    Condition: CustomDomain
+    Value: !Sub 'https://${DomainName}'

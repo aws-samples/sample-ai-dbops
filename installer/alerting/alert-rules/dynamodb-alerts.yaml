@@ -1,0 +1,106 @@
+# =============================================================================
+# AMP Alerting Rules - DynamoDB
+# Amazon Managed Prometheus 알림 규칙
+# =============================================================================
+# 적용: aws amp put-rule-groups-namespace \
+#        --workspace-id ${AMP_WORKSPACE_ID} \
+#        --name dynamodb-alerts \
+#        --data fileb://dynamodb-alerts.yaml
+# =============================================================================
+# SNS 대상:
+#   - warning → monitoring-production-warning
+#   - critical → monitoring-production-critical
+# =============================================================================
+# 참고: DynamoDB 메트릭은 CloudWatch Exporter 또는 YACE를 통해 수집
+# =============================================================================
+
+# ⚠️ 라벨명 주의: 이 플랫폼은 ADOT CloudWatch receiver를 사용하며 CloudWatch 차원명
+#    [R4] YACE v0.55 는 --labels-snake-case 미사용 시 dimension 을 'dimension_TableName' 으로 노출한다.
+#    (RDS 의 dimension_DBInstanceIdentifier 와 동일 규칙) → annotation 도 dimension_TableName 사용.
+groups:
+  - name: dynamodb_alerts
+    rules:
+      # -----------------------------------------------------------------------
+      # 1. 스로틀 이벤트 발생 / Throttled Requests
+      # -----------------------------------------------------------------------
+      - alert: DynamoDBThrottledRequests
+        expr: |
+          # [G04] '+' 는 PromQL 벡터 매칭 교집합이라 한쪽(read 또는 write) 시계열이 없으면
+          #   결과 전체가 사라진다. 'or' 로 결합해 각 테이블의 read/write 를 독립 보존한다.
+          #   (수집 불가는 시계열 자체가 없어 발화 안 함 = 이벤트 '없음'과 수집 '불가'를 0으로 섞지 않음)
+          dynamodb:read_throttle_events:max > 0
+          or
+          dynamodb:write_throttle_events:max > 0
+        for: 3m
+        labels:
+          severity: warning
+          service: dynamodb
+          team: dba
+        annotations:
+          summary: "DynamoDB 스로틀 이벤트 발생 (table: {{ $labels.dimension_TableName }})"
+          description: |
+            DynamoDB 테이블 {{ $labels.dimension_TableName }}에서 스로틀 이벤트가 발생하고 있습니다.
+            수집 구간(scrape period)당 {{ $value | printf "%.0f" }}건의 요청이 제한됩니다(구간 Sum, 초당 아님).
+            프로비저닝된 용량 증설 또는 On-Demand 모드 전환을 검토하세요.
+            핫 파티션 여부도 확인이 필요합니다.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경
+
+      # -----------------------------------------------------------------------
+      # 2. 높은 레이턴시 / High Latency (>20ms average)
+      # -----------------------------------------------------------------------
+      - alert: DynamoDBHighLatency
+        expr: |
+          dynamodb:successful_request_latency_ms:max > 20
+        for: 5m
+        labels:
+          severity: warning
+          service: dynamodb
+          team: dba
+        annotations:
+          summary: "DynamoDB 레이턴시 20ms 초과 (table: {{ $labels.dimension_TableName }})"
+          description: |
+            DynamoDB 테이블 {{ $labels.dimension_TableName }}의 평균 요청 레이턴시가
+            {{ $value | printf "%.1f" }}ms입니다.
+            대용량 아이템 조회, Scan 작업, 또는 GSI 핫스팟을 확인하세요.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경
+
+      # -----------------------------------------------------------------------
+      # 3. 시스템 에러 발생 / System Errors
+      # -----------------------------------------------------------------------
+      - alert: DynamoDBSystemErrors
+        expr: |
+          dynamodb:system_errors:max > 0
+        for: 2m
+        labels:
+          severity: critical
+          service: dynamodb
+          team: platform
+        annotations:
+          summary: "DynamoDB 시스템 에러 발생 (table: {{ $labels.dimension_TableName }})"
+          description: |
+            DynamoDB 테이블 {{ $labels.dimension_TableName }}에서 시스템 에러가 발생하고 있습니다.
+            수집 구간(scrape period)당 {{ $value | printf "%.0f" }}건의 시스템 에러가 감지됩니다(구간 Sum).
+            AWS 서비스 상태를 확인하고, 필요시 AWS Support 케이스를 생성하세요.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경
+
+      # -----------------------------------------------------------------------
+      # 4. 소비 용량 80% 초과 / Consumed Capacity > 80% of Provisioned
+      # -----------------------------------------------------------------------
+      - alert: DynamoDBHighCapacityUtilization
+        expr: |
+          dynamodb:rcu_utilization_percent:max > 80
+          or
+          dynamodb:wcu_utilization_percent:max > 80
+        for: 5m
+        labels:
+          severity: warning
+          service: dynamodb
+          team: dba
+        annotations:
+          summary: "DynamoDB 프로비저닝 용량 80% 초과 (table: {{ $labels.dimension_TableName }})"
+          description: |
+            DynamoDB 테이블 {{ $labels.dimension_TableName }}의 소비 용량이 프로비저닝된 용량의
+            {{ $value | printf "%.1f" }}%에 도달했습니다.
+            스로틀 발생 전에 용량을 증설하거나 Auto Scaling 설정을 확인하세요.
+            트래픽 패턴을 분석하여 피크 시간대에 대비하세요.
+          runbook_url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Troubleshooting.html"  # [P-RUNBOOK-URL] 내부 wiki → 공개 문서로 교체. 실제 운영 시 자사 runbook URL로 변경

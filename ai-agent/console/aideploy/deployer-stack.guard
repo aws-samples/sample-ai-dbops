@@ -1,0 +1,230 @@
+# <EnvName>-ai-deployer 스택(deployer-stack.yaml)의 불변식. 계정 전체를 보는 규정 준수 검사가 아니다.
+# 같은 내용을 tests/test_aideploy_stack_template.py 가 cfn-guard 없이도 확인한다.
+let roles = Resources.*[ Type == 'AWS::IAM::Role' ]
+let others = Resources.*[ Type != 'AWS::IAM::Role'
+                          Type != 'AWS::IAM::ManagedPolicy' ]
+let attached = Resources.*[ Type == 'AWS::IAM::ManagedPolicy' ]
+let attached_count = count(%attached)
+let extra = Resources.ServiceInvestigationPolicy.Properties.PolicyDocument.Statement[*]
+let stored = Resources.StorageAndKeysPolicy.Properties.PolicyDocument.Statement[*]
+let role_count = count(%roles)
+let statements = Resources.StackOperationRole.Properties.Policies[*].PolicyDocument.Statement[*]
+
+rule one_role_for_cloudformation_only {
+    # 리소스는 스택 작업 역할 하나와 그 역할에 붙는 정책 두 개뿐이고 이름을 정하지 않는다
+    %others empty
+    %role_count == 1
+    %attached_count == 2
+    %roles[ Properties.AssumeRolePolicyDocument.Statement[*].Principal != { "Service": "cloudformation.amazonaws.com" } ] empty
+    Resources.StackOperationRole.Type == 'AWS::IAM::Role'
+    Resources.StackOperationRole.Properties {
+        RoleName !exists
+        PermissionsBoundary !exists
+        # 맡을 수 있는 주체는 CloudFormation 서비스 하나다. 콘솔 프로세스나 다른 역할은 맡지 못한다
+        AssumeRolePolicyDocument.Statement[*] {
+            Effect == 'Allow'
+            Principal == { "Service": "cloudformation.amazonaws.com" }
+            NotPrincipal !exists
+            Action == 'sts:AssumeRole'
+        }
+        # 작업 표시(JobToken)는 역할의 태그다: 값만 바뀌어도 실제 스택 변경이 된다
+        some Tags[*] == { "Key": "dbops:job-token", "Value": { "Ref": "JobToken" } }
+    }
+}
+
+rule no_managed_policy_no_wildcard {
+    Resources.StackOperationRole.Properties.ManagedPolicyArns !exists
+    %statements {
+        Effect == 'Allow'
+        NotAction !exists
+        NotResource !exists
+        Action[*] != '*'
+        # IAM 동작 이름은 대소문자를 가리지 않는다
+        Action[*] != /(?i)^iam:.*\*/
+    }
+    # 와일드카드 동작은 없다 (동작은 하나씩 적는다)
+    %statements.Action[*] != /\*/
+    # 버킷·로그 그룹·키 권한은 StorageAndKeysPolicy 에만 있다
+    %statements.Action[*] != /(?i)^(s3|logs|kms):(?!(listallmybuckets|describeloggroups|describeresourcepolicies|describeindexpolicies|listaliases|listkeys)$)/
+    # Resource "*" 는 Unscoped 문장 하나에만 있다. 나머지 문장의 리소스는 모두 이름이 들어간 ARN 이고 <EnvName>-* 로 넓히지 않는다
+    %statements[ Sid == 'Unscoped' ].Resource == '*'
+    %statements[ Sid != 'Unscoped' ].Resource[*].'Fn::Sub' == /^arn:\$\{AWS::Partition\}:[a-z0-9-]+:/
+    %statements[ Sid != 'Unscoped' ].Resource[*].'Fn::Sub' != /\$\{EnvName\}-\*/
+}
+
+rule statements_are_known_and_scoped_to_the_environment {
+    # 문장마다 Sid 가 있고 아래 이름 가운데 하나다. Sid 로 문장을 고르는 다른 규칙들을 Sid 없는 문장으로 비켜 갈 수 없다
+    %statements {
+        Sid exists
+        Sid in ['Unscoped', 'SecurityGroups', 'VpcEndpoints', 'VpcEndpointTags', 'Functions', 'InvokeDbBootstrap', 'Roles', 'RoleManagedPolicies', 'PassRoles', 'AgentCoreServiceLinkedRoles', 'Tables', 'StateMachine', 'AlarmRule', 'NotifyTopic', 'Secrets']
+    }
+    # 이름으로 좁힌 문장의 리소스에는 모두 환경 이름이 들어 있다 (role/*, function:*, secret:* 같은 꼴이 없다)
+    %statements[ Sid != 'Unscoped'
+                 Sid != 'SecurityGroups'
+                 Sid != 'VpcEndpoints'
+                 Sid != 'VpcEndpointTags'
+                 Sid != 'AgentCoreServiceLinkedRoles' ].Resource[*].'Fn::Sub' == /\$\{EnvName\}[-\/]/
+    # 보안 그룹은 ID 를 서비스가 정하므로 이 계정·리전의 보안 그룹·규칙과 VPC 로만 좁히고, 보안 그룹 동작만 둔다
+    %statements[ Sid == 'SecurityGroups' ] {
+        Condition !exists
+        Action[*] in ['ec2:CreateSecurityGroup', 'ec2:DeleteSecurityGroup', 'ec2:AuthorizeSecurityGroupEgress', 'ec2:AuthorizeSecurityGroupIngress', 'ec2:RevokeSecurityGroupEgress', 'ec2:RevokeSecurityGroupIngress', 'ec2:UpdateSecurityGroupRuleDescriptionsEgress', 'ec2:UpdateSecurityGroupRuleDescriptionsIngress', 'ec2:CreateTags', 'ec2:DeleteTags']
+        Resource[*].'Fn::Sub' in ['arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*', 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group-rule/*', 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:vpc/*']
+    }
+    # VPC 모드 Harness 의 VPC 엔드포인트도 이 계정·리전의 엔드포인트와, 만들 때 검사되는 VPC 리소스로만 좁힌다
+    %statements[ Sid == 'VpcEndpoints' ] {
+        Condition !exists
+        Action[*] in ['ec2:CreateVpcEndpoint', 'ec2:ModifyVpcEndpoint', 'ec2:DeleteVpcEndpoints']
+        Resource[*].'Fn::Sub' in ['arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:vpc-endpoint/*', 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:vpc/*', 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/*', 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*', 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:route-table/*']
+    }
+    # 엔드포인트의 태그 동작은 엔드포인트에만 (서브넷·라우팅 테이블에 태그를 붙이지 않는다)
+    %statements[ Sid == 'VpcEndpointTags' ] {
+        Condition !exists
+        Action[*] in ['ec2:CreateTags', 'ec2:DeleteTags']
+        Resource[*].'Fn::Sub' == 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:vpc-endpoint/*'
+    }
+    # Resource "*" 문장(Unscoped)에는 보안 그룹을 바꾸는 동작이 없다
+    %statements[ Sid == 'Unscoped' ].Action[*] != /(?i)^ec2:(?!describe)/
+    %statements[ Sid == 'AgentCoreServiceLinkedRoles' ].Resource[*] == { "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/*bedrock-agentcore.amazonaws.com/*" }
+    # Resource "*" 문장에는 목록 조회 말고는 IAM·STS 동작이 없다 (역할을 만들고 바꾸는 동작은 이름으로 좁힌 문장에만 있다)
+    %statements[ Sid == 'Unscoped' ].Action[*] != /(?i)^sts:/
+    %statements[ Sid == 'Unscoped' ].Action[*] != /(?i)^iam:([^l]|l[^i]|li[^s]|lis[^t])/
+}
+
+rule omitted_actions_absent {
+    # 실수 방지용으로 넣지 않은 동작 (deployer-stack.yaml 주석의 규칙 4)
+    %statements.Action[*] != /(?i)^secretsmanager:.*secretvalue$/
+    %statements.Action[*] != /(?i)^dynamodb:(.*item|query|scan|.*partiql.*|.*transact.*)$/
+    %statements.Action[*] != /(?i)^states:(start.*execution|stopexecution|redriveexecution|sendtask.*)$/
+    %statements.Action[*] != /(?i)^bedrock-agentcore:(getworkloadaccesstoken.*|getresourceoauth2token|getresourceapikey)$/
+    %statements.Action[*] != /(?i)^iam:.*permissionsboundary$/
+    # 호출할 수 있는 함수는 계정 부트스트랩 하나다 (Custom::DbAgentAccounts)
+    %statements[ Sid != 'InvokeDbBootstrap' ].Action[*] != /(?i)^lambda:invoke/
+    %statements[ Sid == 'InvokeDbBootstrap' ] {
+        Action[*] == 'lambda:InvokeFunction'
+        Resource[*] == { "Fn::Sub": "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${EnvName}-db-bootstrap" }
+    }
+}
+
+rule conditional_iam_actions {
+    # 역할 넘기기·관리형 정책 붙이기·서비스 연결 역할 만들기는 조건이 붙은 문장에만 있다
+    %statements[ Sid != 'PassRoles' ].Action[*] != /(?i)^iam:passrole$/
+    %statements[ Sid == 'PassRoles' ].Condition.StringEquals.'iam:PassedToService' exists
+    %statements[ Sid == 'PassRoles' ].Condition.StringEquals.'iam:PassedToService'[*] in ['lambda.amazonaws.com', 'states.amazonaws.com', 'events.amazonaws.com', 'bedrock-agentcore.amazonaws.com']
+    %statements[ Sid != 'RoleManagedPolicies' ].Action[*] != /(?i)^iam:(attach|detach)rolepolicy$/
+    %statements[ Sid == 'RoleManagedPolicies' ].Condition.ArnEquals.'iam:PolicyARN' exists
+    # 붙일 수 있는 관리형 정책은 고정된 템플릿이 붙이는 두 개뿐이다
+    %statements[ Sid == 'RoleManagedPolicies' ].Condition.ArnEquals.'iam:PolicyARN'[*].'Fn::Sub' == /^arn:\$\{AWS::Partition\}:iam::aws:policy\/service-role\/AWSLambda(VPCAccess|Basic)ExecutionRole$/
+    %statements[ Sid != 'AgentCoreServiceLinkedRoles' ].Action[*] != /(?i)^iam:createservicelinkedrole$/
+    %statements[ Sid == 'AgentCoreServiceLinkedRoles' ].Condition.StringLike.'iam:AWSServiceName'[*] == /bedrock-agentcore\.amazonaws\.com$/
+}
+
+rule exports_only_when_publishing {
+    Conditions.PublishExports == { "Fn::Equals": [ { "Ref": "PublishInfraExports" }, "true" ] }
+    # 엔진 endpoint 의 조건은 "게시하는 스택이고 그 값이 비어 있지 않다" 하나뿐이다 (게시하지 않는 스택에서는 거짓)
+    Conditions.PublishPostgreSQLEndpoint == { "Fn::And": [ { "Condition": "PublishExports" }, { "Fn::Not": [ { "Fn::Equals": [ { "Ref": "PostgreSQLEndpoint" }, "" ] } ] } ] }
+    Conditions.PublishMySQLEndpoint == { "Fn::And": [ { "Condition": "PublishExports" }, { "Fn::Not": [ { "Fn::Equals": [ { "Ref": "MySQLEndpoint" }, "" ] } ] } ] }
+    Conditions.PublishSQLServerEndpoint == { "Fn::And": [ { "Condition": "PublishExports" }, { "Fn::Not": [ { "Fn::Equals": [ { "Ref": "SQLServerEndpoint" }, "" ] } ] } ] }
+    Outputs.*[ Export exists ] {
+        Condition in ['PublishExports', 'PublishPostgreSQLEndpoint', 'PublishMySQLEndpoint', 'PublishSQLServerEndpoint']
+        Export.Name == /^\$\{InfraPrefix\}-[A-Za-z-]+$/ or Export.Name."Fn::Sub" == /^\$\{InfraPrefix\}-[A-Za-z-]+$/
+    }
+    # 엔진 endpoint 는 그 엔진의 조건으로만 내보낸다 (쓰지 않는 엔진의 빈 값을 Export 하지 않는다)
+    Outputs.InfraPostgreSQLEndpoint.Condition == 'PublishPostgreSQLEndpoint'
+    Outputs.InfraMySQLEndpoint.Condition == 'PublishMySQLEndpoint'
+    Outputs.InfraSQLServerEndpoint.Condition == 'PublishSQLServerEndpoint'
+    Outputs.StackOperationRoleArn.Export !exists
+    Outputs.StackOperationRoleArn.Condition !exists
+}
+
+rule storage_and_keys_policy_is_scoped {
+    # 로그 그룹·아티팩트 버킷·암호화 키 권한 (deployer-stack.yaml 주석의 규칙 9): 스택 작업 역할에만 붙는다
+    Resources.StorageAndKeysPolicy.Type == 'AWS::IAM::ManagedPolicy'
+    Resources.StorageAndKeysPolicy.Properties {
+        ManagedPolicyName !exists
+        Path !exists
+        Users !exists
+        Groups !exists
+        Roles == [ { "Ref": "StackOperationRole" } ]
+    }
+    %stored {
+        Effect == 'Allow'
+        NotAction !exists
+        NotResource !exists
+        Sid exists
+        Sid in ['LogGroups', 'ArtifactsBucket', 'AgentKeyCreate', 'AgentKeys', 'AgentKeyDeletion', 'AgentKeyUse']
+        Action[*] != /\*/
+        Action[*] != /(?i)^(iam|sts|lambda|secretsmanager|dynamodb|states|ec2|bedrock|bedrock-agentcore):/
+    }
+    %stored[ Sid != 'LogGroups' ].Action[*] != /(?i)^logs:/
+    %stored[ Sid != 'ArtifactsBucket' ].Action[*] != /(?i)^s3:/
+    %stored[ Sid == 'LogGroups' ].Action[*] == /^logs:[A-Za-z]+$/
+    %stored[ Sid == 'ArtifactsBucket' ].Action[*] == /^s3:[A-Za-z]+$/
+    %stored[ Sid == 'ArtifactsBucket' ].Resource[*] == { "Fn::Sub": "arn:${AWS::Partition}:s3:::${EnvName}-bootstrap-*" }
+    # 로그 그룹은 이름을 하나씩 적는다 (/aws/lambda/<EnvName>-* 가 아니다). 끝의 ":*" 는 그 로그 그룹 안을 뜻한다
+    %stored[ Sid == 'LogGroups' ].Resource[*].'Fn::Sub' == /^arn:\$\{AWS::Partition\}:logs:\$\{AWS::Region\}:\$\{AWS::AccountId\}:log-group:\/aws\/(lambda|vendedlogs\/states)\/\$\{EnvName\}-[a-z-]+(:\*)?$/
+    # Resource "*" 는 태그 조건이 붙은 kms:CreateKey 하나뿐이다
+    %stored[ Sid != 'AgentKeyCreate' ].Resource[*] is_struct
+    %stored[ Sid == 'AgentKeyCreate' ] {
+        Action == [ 'kms:CreateKey' ]
+        Resource == '*'
+        Condition.StringEquals.'aws:RequestTag/dbops:env' == { "Ref": "EnvName" }
+    }
+    %stored[ Sid != 'AgentKeyCreate' ].Action[*] != /(?i)^kms:createkey$/
+    # 나머지 키 동작은 이 계정·리전의 키에만
+    %stored[ Sid == 'AgentKeys' or Sid == 'AgentKeyDeletion' or Sid == 'AgentKeyUse' ] {
+        Action[*] == /^kms:[A-Za-z]+$/
+        Resource[*] == { "Fn::Sub": "arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*" }
+    }
+    %stored[ Sid == 'AgentKeys' ].Condition !exists
+    %stored[ Sid == 'AgentKeys' ].Action[*] in ['kms:DescribeKey', 'kms:GetKeyPolicy', 'kms:GetKeyRotationStatus', 'kms:ListResourceTags', 'kms:PutKeyPolicy', 'kms:EnableKeyRotation', 'kms:EnableKey', 'kms:UpdateKeyDescription', 'kms:TagResource']
+    # 끄고 지우는 동작은 이 환경의 태그가 붙은 키에만
+    %stored[ Sid != 'AgentKeyDeletion' ].Action[*] != /(?i)^kms:(schedulekeydeletion|disablekey|disablekeyrotation|untagresource)$/
+    %stored[ Sid == 'AgentKeyDeletion' ].Condition.StringEquals.'aws:ResourceTag/dbops:env' == { "Ref": "EnvName" }
+    # 암호화 동작(그랜트 포함)은 Secrets Manager 와 DynamoDB 를 거칠 때만
+    %stored[ Sid != 'AgentKeyUse' ].Action[*] != /(?i)^kms:(encrypt|decrypt|generatedatakey.*|reencrypt.*|creategrant|revokegrant|retiregrant)$/
+    %stored[ Sid == 'AgentKeyUse' ].Condition.StringEquals.'kms:ViaService' exists
+    %stored[ Sid == 'AgentKeyUse' ].Condition.StringEquals.'kms:ViaService'[*].'Fn::Sub' in ['secretsmanager.${AWS::Region}.amazonaws.com', 'dynamodb.${AWS::Region}.amazonaws.com']
+    # 실수 방지용으로 넣지 않은 동작은 이 정책에도 없다
+    %stored.Action[*] != /(?i)^secretsmanager:.*secretvalue$/
+    %stored.Action[*] != /(?i)^dynamodb:/
+}
+
+rule service_investigation_policy_is_scoped {
+    # 서비스 조사 도구 스택(<EnvName>-appsignals-mcp)용 정책: 스택 작업 역할에만 붙고, 그 스택의 역할 하나와
+    # 런타임 로그 그룹 하나로 좁힌다 (deployer-stack.yaml 주석의 규칙 8)
+    Resources.ServiceInvestigationPolicy.Type == 'AWS::IAM::ManagedPolicy'
+    Resources.ServiceInvestigationPolicy.Properties {
+        ManagedPolicyName !exists
+        Path !exists
+        Users !exists
+        Groups !exists
+        Roles == [ { "Ref": "StackOperationRole" } ]
+    }
+    %extra {
+        Effect == 'Allow'
+        NotAction !exists
+        NotResource !exists
+        Sid exists
+        Sid in ['AppSignalsRole', 'AppSignalsPassRole', 'AppSignalsLogGroup']
+        Action[*] != '*'
+        Action[*] != /(?i)^iam:.*\*/
+        Action[*] != /(?i)^iam:.*permissionsboundary$/
+        Action[*] != /(?i)^iam:(attach|detach)rolepolicy$/
+        Action[*] != /(?i)^iam:createservicelinkedrole$/
+        Action[*] != /(?i)^(sts|lambda|s3|secretsmanager|dynamodb|states|kms):/
+    }
+    %extra[ Sid != 'AppSignalsLogGroup' ].Action[*] == /(?i)^iam:[a-z]+$/
+    %extra[ Sid != 'AppSignalsLogGroup' ].Resource[*] == { "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${EnvName}-appsignals-mcp-*Role-*" }
+    %extra[ Sid != 'AppSignalsPassRole' ].Action[*] != /(?i)^iam:passrole$/
+    %extra[ Sid == 'AppSignalsPassRole' ] {
+        Action[*] == 'iam:PassRole'
+        Condition.StringEquals.'iam:PassedToService' exists
+        Condition.StringEquals.'iam:PassedToService'[*] == 'bedrock-agentcore.amazonaws.com'
+    }
+    %extra.Action[*] != /\*/
+    %extra[ Sid == 'AppSignalsLogGroup' ] {
+        Action[*] == /^logs:[A-Za-z]+$/
+        Resource[*].'Fn::Sub'[0] == /^arn:\$\{AWS::Partition\}:logs:\$\{AWS::Region\}:\$\{AWS::AccountId\}:log-group:\/aws\/bedrock-agentcore\/runtimes\/\$\{RuntimeName\}-\*$/
+        Resource[*].'Fn::Sub'[1] == { "RuntimeName": { "Fn::Join": [ "_", { "Fn::Split": [ "-", { "Fn::Sub": "${EnvName}_appsignals_mcp" } ] } ] } }
+    }
+}

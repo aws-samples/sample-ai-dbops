@@ -1,0 +1,287 @@
+# =============================================================================
+# ADOT Collector — DynamoDB CloudWatch Receiver 설정
+# =============================================================================
+#
+# DynamoDB는 엔진 내부 접속이 불가하므로 별도 Exporter가 없습니다.
+# 대신 ADOT Collector의 CloudWatch Metrics Receiver를 사용하여
+# CloudWatch에서 DynamoDB 서비스 메트릭을 가져와 AMP로 전달합니다.
+#
+# HA 구성:
+#   - ADOT Collector replicas: 2 (기존 HA 구성 그대로 활용)
+#   - Target Allocator가 CloudWatch scrape도 자동 분산
+#   - Recording Rules에서 max without(pod)로 중복 제거
+#
+# ⚠️ [2026-10-15 정정] 이 파일은 참고용입니다. 실제 WORKSHOP DynamoDB 수집은
+#    deploy-all.sh 가 scripts/complete-cloudwatch-config.py 로 생성하는 YACE 설정이
+#    담당합니다(ADOT awscloudwatch metrics 수집은 배포 이미지 버전에서 미지원).
+#    YACE/ADOT 모두 CloudWatch 중계 경로이며 DB 엔진 직접 접속 Exporter 가 아닙니다.
+#
+# ⚠️ [수집 범위] 아래 dimensions 의 TableName ".*" 및 YACE discovery 는 모두
+#    계정/리전 전체 테이블을 대상으로 하며 config 의 테이블 목록 allowlist 가 아닙니다.
+#
+# 💰 비용 (정정 — 이전 주석의 계산이 틀렸습니다):
+#   - GetMetricData 는 "요청 메트릭 수" 기준 과금(약 $0.01/1,000 메트릭 요청).
+#   - poll_interval 60s = 1일 1,440회 폴링. 테이블 10개 × 시계열 15개 = 150 메트릭이면
+#     1일 약 216,000 메트릭 요청 ≈ $2.16/일 ≈ $65/월 수준(리전 단가 기준 추정).
+#     이전 주석의 "3,600 요청/일 ≈ $1.08/월" 은 폴링 횟수를 24로 잡은 오산입니다.
+#   - 비용은 (테이블 수 × 차원 조합 × 메트릭 × 통계 × 1일 폴링 수)에 선형 비례합니다.
+#     차원 그룹을 늘리면 비용도 그만큼 늘어나므로 상시 수집 범위는 의도적으로 좁힙니다.
+#
+# 📌 적용 방법:
+#   기존 adot-collector-ha-dedup.yaml의 config 섹션에 아래 내용을 병합합니다.
+#   receivers, processors, exporters, service.pipelines에 각각 추가합니다.
+# =============================================================================
+
+# ─────────────────────────────────────────────────────────────────────────────
+# ADOT Collector config에 추가할 receivers 섹션
+# ─────────────────────────────────────────────────────────────────────────────
+receivers:
+  # CloudWatch Metrics Receiver — DynamoDB
+  awscloudwatch/dynamodb:
+    region: "${AWS_REGION}"
+    # 수집 주기: 60초 (CloudWatch 기본 해상도)
+    poll_interval: 60s
+    
+    metrics:
+      named:
+        # ─────────────────────────────────────────────────────────────────
+        # DynamoDB 네임스페이스 메트릭
+        # ─────────────────────────────────────────────────────────────────
+        - namespace: AWS/DynamoDB
+          period: 60s
+          # 자동 디스커버리: 모든 테이블 대상 (regex ".*")
+          # 특정 테이블만 원하면 regex를 수정 (예: "^prod-.*")
+          dimensions:
+            - name: TableName
+              value: ".*"
+          
+          # [2026-10-15 정정] TableName 단독으로 발행되는 지표만 이 그룹에 둔다.
+          # ThrottledRequests/SystemErrors/ReturnedItemCount/SuccessfulRequestLatency 는
+          # TableName+Operation, ReturnedBytes 는 Operation+StreamLabel+TableName,
+          # UserErrors 는 차원 없음(계정+리전)이므로 아래 별도 그룹으로 이동했다.
+          metrics:
+            # ───── 용량 관련 ─────
+            - name: ConsumedReadCapacityUnits
+              statistics:
+                - Sum
+            - name: ConsumedWriteCapacityUnits
+              statistics:
+                - Sum
+            - name: ProvisionedReadCapacityUnits
+              statistics:
+                - Average
+            - name: ProvisionedWriteCapacityUnits
+              statistics:
+                - Average
+            - name: OnDemandMaxReadRequestUnits
+              statistics:
+                - Maximum
+            - name: OnDemandMaxWriteRequestUnits
+              statistics:
+                - Maximum
+
+            # ───── 스로틀링 (총합 + 원인별) ─────
+            - name: ReadThrottleEvents
+              statistics:
+                - Sum
+            - name: WriteThrottleEvents
+              statistics:
+                - Sum
+            - name: ReadProvisionedThroughputThrottleEvents
+              statistics:
+                - Sum
+            - name: WriteProvisionedThroughputThrottleEvents
+              statistics:
+                - Sum
+            - name: ReadKeyRangeThroughputThrottleEvents
+              statistics:
+                - Sum
+            - name: WriteKeyRangeThroughputThrottleEvents
+              statistics:
+                - Sum
+            - name: ReadMaxOnDemandThroughputThrottleEvents
+              statistics:
+                - Sum
+            - name: WriteMaxOnDemandThroughputThrottleEvents
+              statistics:
+                - Sum
+            - name: ReadAccountLimitThrottleEvents
+              statistics:
+                - Sum
+            - name: WriteAccountLimitThrottleEvents
+              statistics:
+                - Sum
+
+            # ───── 쓰기 충돌 / TTL ─────
+            - name: ConditionalCheckFailedRequests
+              statistics:
+                - Sum
+            - name: TransactionConflict
+              statistics:
+                - Sum
+            - name: TimeToLiveDeletedItemCount
+              statistics:
+                - Sum
+
+        # ─────────────────────────────────────────────────────────────────
+        # Operation 차원 필수 지표 (TableName 단독은 영구 결측)
+        # ─────────────────────────────────────────────────────────────────
+        - namespace: AWS/DynamoDB
+          period: 60s
+          dimensions:
+            - name: TableName
+              value: ".*"
+            - name: Operation
+              value: ".*"
+          metrics:
+            - name: ThrottledRequests
+              statistics:
+                - Sum
+            - name: SystemErrors
+              statistics:
+                - Sum
+            - name: ReturnedItemCount
+              statistics:
+                - Sum
+            - name: SuccessfulRequestLatency
+              statistics:
+                - Average
+                - p99
+
+        # ─────────────────────────────────────────────────────────────────
+        # DynamoDB Streams GetRecords 전용 (Operation+StreamLabel+TableName)
+        # ─────────────────────────────────────────────────────────────────
+        - namespace: AWS/DynamoDB
+          period: 60s
+          dimensions:
+            - name: Operation
+              value: "GetRecords"
+            - name: StreamLabel
+              value: ".*"
+            - name: TableName
+              value: ".*"
+          metrics:
+            - name: ReturnedBytes
+              statistics:
+                - Sum
+            - name: ReturnedRecordsCount
+              statistics:
+                - Sum
+
+        # ─────────────────────────────────────────────────────────────────
+        # GSI (Global Secondary Index) 레벨 메트릭
+        # ─────────────────────────────────────────────────────────────────
+        - namespace: AWS/DynamoDB
+          period: 60s
+          dimensions:
+            - name: TableName
+              value: ".*"
+            - name: GlobalSecondaryIndexName
+              value: ".*"
+          metrics:
+            - name: ConsumedReadCapacityUnits
+              statistics:
+                - Sum
+            - name: ConsumedWriteCapacityUnits
+              statistics:
+                - Sum
+            - name: ReadThrottleEvents
+              statistics:
+                - Sum
+            - name: WriteThrottleEvents
+              statistics:
+                - Sum
+
+        # ─────────────────────────────────────────────────────────────────
+        # 계정 레벨 메트릭 (한도 모니터링)
+        # ─────────────────────────────────────────────────────────────────
+        - namespace: AWS/DynamoDB
+          period: 300s
+          dimensions: []
+          metrics:
+            # UserErrors 는 차원이 없는 계정+리전 집계 지표다(테이블 차원 조회 불가).
+            - name: UserErrors
+              statistics:
+                - Sum
+            - name: AccountMaxReads
+              statistics:
+                - Maximum
+            - name: AccountMaxWrites
+              statistics:
+                - Maximum
+            - name: AccountMaxTableLevelReads
+              statistics:
+                - Maximum
+            - name: AccountMaxTableLevelWrites
+              statistics:
+                - Maximum
+            - name: AccountProvisionedReadCapacityUtilization
+              statistics:
+                - Maximum
+                - Average
+            - name: AccountProvisionedWriteCapacityUtilization
+              statistics:
+                - Maximum
+                - Average
+            - name: MaxProvisionedTableReadCapacityUtilization
+              statistics:
+                - Maximum
+                - Average
+            - name: MaxProvisionedTableWriteCapacityUtilization
+              statistics:
+                - Maximum
+                - Average
+
+# ─────────────────────────────────────────────────────────────────────────────
+# processors 섹션에 추가 (DynamoDB 전용 라벨 정리)
+# ─────────────────────────────────────────────────────────────────────────────
+processors:
+  # DynamoDB 메트릭에 통합 라벨 추가
+  attributes/dynamodb:
+    actions:
+      - key: db_engine
+        value: dynamodb
+        action: upsert
+      - key: service_type
+        value: serverless
+        action: upsert
+
+  # DynamoDB 메트릭 배치 처리
+  batch/dynamodb:
+    timeout: 60s
+    send_batch_size: 500
+
+# ─────────────────────────────────────────────────────────────────────────────
+# service.pipelines에 추가
+# ─────────────────────────────────────────────────────────────────────────────
+service:
+  pipelines:
+    # DynamoDB 전용 파이프라인 (기존 metrics 파이프라인과 별도)
+    metrics/dynamodb:
+      receivers: [awscloudwatch/dynamodb]
+      processors: [attributes/dynamodb, batch/dynamodb]
+      exporters: [prometheusremotewrite]
+
+# =============================================================================
+# 통합된 전체 ADOT Collector 설정 예시 (참조용)
+# =============================================================================
+# 기존 adot-collector-ha-dedup.yaml에 위 내용을 병합하면:
+#
+# receivers:
+#   prometheus: ...          ← 기존 (Exporter scrape)
+#   awscloudwatch/dynamodb: ... ← 신규 (DynamoDB CloudWatch)
+#
+# processors:
+#   batch: ...               ← 기존
+#   memory_limiter: ...      ← 기존
+#   attributes/dynamodb: ... ← 신규
+#   batch/dynamodb: ...      ← 신규
+#
+# exporters:
+#   prometheusremotewrite: ... ← 기존 (공유)
+#
+# service:
+#   pipelines:
+#     metrics: ...           ← 기존 (Exporter → AMP)
+#     metrics/dynamodb: ...  ← 신규 (CloudWatch → AMP)
+# =============================================================================

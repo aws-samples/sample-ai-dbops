@@ -1,0 +1,111 @@
+{
+ "target": {
+  "target_id": "example-postgresql-cluster",
+  "engine": "postgresql",
+  "server_id": "111122223333/ap-northeast-2/example-postgresql-cluster",
+  "amp_instance_label": "example-postgresql-writer",
+  "grade": "gold",
+  "grade_basis": "WORKSHOP_GRADE=gold",
+  "cluster_id": "example-postgresql-cluster",
+  "writer_instance": "example-postgresql-writer",
+  "reader_instances": [
+   "example-postgresql-reader-1"
+  ],
+  "status": "available",
+  "engine_version": "16.4",
+  "dbi_resource_id": "db-EXAMPLEEXAMPLEEXAMPLE",
+  "role": "writer"
+ },
+ "window": {
+  "anchor": "2026-11-18T00:40:00Z",
+  "anchor_source": "user",
+  "start": "2026-11-18T00:10:00Z",
+  "end": "2026-11-18T01:00:00Z",
+  "baseline_start": "2026-11-17T23:10:00Z",
+  "baseline_end": "2026-11-18T00:10:00Z",
+  "minutes": 50,
+  "note": ""
+ },
+ "ctx": {
+  "engine": "postgresql",
+  "grade": "gold",
+  "C": "example-postgresql-cluster",
+  "W": "example-postgresql-writer",
+  "DBI": "db-EXAMPLEEXAMPLEEXAMPLE",
+  "C_PREFIX": "example-postgresql",
+  "L": "db_instance=\"example-postgresql-writer\"",
+  "CACHE": "none",
+  "window": {
+   "anchor": "2026-11-18T00:40:00Z",
+   "anchor_source": "user",
+   "start": "2026-11-18T00:10:00Z",
+   "end": "2026-11-18T01:00:00Z",
+   "baseline_start": "2026-11-17T23:10:00Z",
+   "baseline_end": "2026-11-18T00:10:00Z",
+   "minutes": 50,
+   "note": ""
+  }
+ },
+ "check_ids": [
+  "HC-COLLECTOR",
+  "HC-PG-CPU",
+  "HC-PG-ACTIVE",
+  "HC-PG-CONN",
+  "HC-PG-IDLE-TX",
+  "HC-PG-LONG-XACT",
+  "HC-PG-LONG-QUERY",
+  "HC-PG-BLOCKING",
+  "HC-PG-DEADLOCK",
+  "HC-PG-CACHE",
+  "HC-PG-DEADTUP",
+  "HC-PG-TEMP",
+  "HC-PG-AUTOVAC",
+  "HC-PG-XID",
+  "HC-PG-REPL",
+  "HC-PG-TOPSQL",
+  "HC-PG-LOG"
+ ],
+ "meta_keys": [
+  "execution_arn",
+  "incident_id",
+  "lab",
+  "signal",
+  "started_at",
+  "status",
+  "target",
+  "window"
+ ],
+ "meta_target": {
+  "target_id": "example-postgresql-cluster",
+  "engine": "postgresql",
+  "server_id": "111122223333/ap-northeast-2/example-postgresql-cluster",
+  "amp_instance_label": "example-postgresql-writer",
+  "grade": "gold",
+  "grade_basis": "WORKSHOP_GRADE=gold",
+  "cluster_id": "example-postgresql-cluster",
+  "writer_instance": "example-postgresql-writer",
+  "reader_instances": [
+   "example-postgresql-reader-1"
+  ],
+  "status": "available",
+  "engine_version": "16.4",
+  "dbi_resource_id": "db-EXAMPLEEXAMPLEEXAMPLE",
+  "role": "writer"
+ },
+ "meta_window": {
+  "anchor": "2026-11-18T00:40:00Z",
+  "anchor_source": "user",
+  "start": "2026-11-18T00:10:00Z",
+  "end": "2026-11-18T01:00:00Z",
+  "baseline_start": "2026-11-17T23:10:00Z",
+  "baseline_end": "2026-11-18T00:10:00Z",
+  "minutes": 50,
+  "note": ""
+ },
+ "meta_lab": {
+  "scenario": "PG01",
+  "case": "PG-TS-006",
+  "started_at": "2026-11-18T00:38:00Z",
+  "expires_at": "2026-11-18T00:53:00Z"
+ }
+}

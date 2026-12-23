@@ -1,0 +1,381 @@
+# MySQL realtime — sql_exporter collector (자동 생성: scripts/convert-mysql-collectors.py)
+# 원본(SSOT): custom-metrics/mysql/realtime.yaml — 이 파일을 직접 수정하지 말 것
+collector_name: mysql_realtime
+min_interval: 10s
+queries:
+- query_name: mysql_rt_global_counters
+  query: |
+    SELECT
+      MAX(CASE WHEN VARIABLE_NAME = 'Threads_running' THEN VARIABLE_VALUE END) AS threads_running,
+      MAX(CASE WHEN VARIABLE_NAME = 'Threads_connected' THEN VARIABLE_VALUE END) AS threads_connected,
+      MAX(CASE WHEN VARIABLE_NAME = 'Innodb_row_lock_waits' THEN VARIABLE_VALUE END) AS innodb_row_lock_waits,
+      MAX(CASE WHEN VARIABLE_NAME = 'Innodb_row_lock_time' THEN VARIABLE_VALUE END) AS innodb_row_lock_time_ms,
+      MAX(CASE WHEN VARIABLE_NAME = 'Innodb_rows_read' THEN VARIABLE_VALUE END) AS innodb_rows_read,
+      MAX(CASE WHEN VARIABLE_NAME = 'Innodb_rows_inserted' THEN VARIABLE_VALUE END) AS innodb_rows_inserted,
+      MAX(CASE WHEN VARIABLE_NAME = 'Innodb_rows_updated' THEN VARIABLE_VALUE END) AS innodb_rows_updated,
+      MAX(CASE WHEN VARIABLE_NAME = 'Innodb_rows_deleted' THEN VARIABLE_VALUE END) AS innodb_rows_deleted,
+      MAX(CASE WHEN VARIABLE_NAME = 'Questions' THEN VARIABLE_VALUE END) AS questions,
+      MAX(CASE WHEN VARIABLE_NAME = 'Com_select' THEN VARIABLE_VALUE END) AS com_select,
+      MAX(CASE WHEN VARIABLE_NAME = 'Com_insert' THEN VARIABLE_VALUE END) AS com_insert,
+      MAX(CASE WHEN VARIABLE_NAME = 'Com_update' THEN VARIABLE_VALUE END) AS com_update,
+      MAX(CASE WHEN VARIABLE_NAME = 'Com_delete' THEN VARIABLE_VALUE END) AS com_delete
+    FROM performance_schema.global_status
+    WHERE VARIABLE_NAME IN (
+      'Threads_running', 'Threads_connected',
+      'Innodb_row_lock_waits', 'Innodb_row_lock_time',
+      'Innodb_rows_read', 'Innodb_rows_inserted', 'Innodb_rows_updated', 'Innodb_rows_deleted',
+      'Questions', 'Com_select', 'Com_insert', 'Com_update', 'Com_delete'
+    )
+- query_name: mysql_rt_innodb_lock_waits
+  query: |
+    SELECT
+      COUNT(*) AS lock_wait_count,
+      COALESCE(MAX(TIMESTAMPDIFF(SECOND, trx_wait_started, NOW())), 0) AS max_wait_seconds,
+      COALESCE(AVG(TIMESTAMPDIFF(SECOND, trx_wait_started, NOW())), 0) AS avg_wait_seconds
+    FROM information_schema.innodb_trx
+    WHERE trx_state = 'LOCK WAIT'
+- query_name: mysql_rt_innodb_trx_status
+  query: |
+    SELECT
+      trx_state AS state,
+      COUNT(*) AS count,
+      COALESCE(MAX(TIMESTAMPDIFF(SECOND, trx_started, NOW())), 0) AS max_duration_seconds
+    FROM information_schema.innodb_trx
+    GROUP BY trx_state
+- query_name: mysql_rt_wait_events_by_category
+  query: |
+    SELECT
+      SUBSTRING_INDEX(EVENT_NAME, '/', 2) AS wait_category,
+      SUM(COUNT_STAR) AS total_count,
+      SUM(SUM_TIMER_WAIT) / 1000000000000 AS total_wait_seconds
+    FROM performance_schema.events_waits_summary_global_by_event_name
+    WHERE EVENT_NAME != 'idle'
+      AND COUNT_STAR > 0
+    GROUP BY SUBSTRING_INDEX(EVENT_NAME, '/', 2)
+    ORDER BY total_wait_seconds DESC
+- query_name: mysql_rt_innodb_redo_log
+  query: |
+    SELECT
+      MAX(CASE WHEN NAME = 'log_waits' THEN `COUNT` END) AS log_waits,
+      MAX(CASE WHEN NAME = 'log_write_requests' THEN `COUNT` END) AS log_write_requests,
+      MAX(CASE WHEN NAME = 'log_writes' THEN `COUNT` END) AS log_writes,
+      MAX(CASE WHEN NAME = 'os_log_pending_writes' THEN `COUNT` END) AS os_log_pending_writes,
+      MAX(CASE WHEN NAME = 'log_lsn_checkpoint_age' THEN `COUNT` END) AS log_checkpoint_age
+    FROM information_schema.innodb_metrics
+    WHERE NAME IN (
+      'log_waits', 'log_write_requests', 'log_writes',
+      'os_log_pending_writes', 'log_lsn_checkpoint_age'
+    )
+- query_name: mysql_rt_innodb_mutex_contention
+  query: |
+    SELECT
+      MAX(CASE WHEN NAME = 'innodb_rwlock_s_spin_waits' THEN `COUNT` END) AS rwlock_s_spin_waits,
+      MAX(CASE WHEN NAME = 'innodb_rwlock_x_spin_waits' THEN `COUNT` END) AS rwlock_x_spin_waits,
+      MAX(CASE WHEN NAME = 'innodb_rwlock_sx_spin_waits' THEN `COUNT` END) AS rwlock_sx_spin_waits,
+      MAX(CASE WHEN NAME = 'innodb_rwlock_s_os_waits' THEN `COUNT` END) AS rwlock_s_os_waits,
+      MAX(CASE WHEN NAME = 'innodb_rwlock_x_os_waits' THEN `COUNT` END) AS rwlock_x_os_waits,
+      MAX(CASE WHEN NAME = 'innodb_rwlock_sx_os_waits' THEN `COUNT` END) AS rwlock_sx_os_waits
+    FROM information_schema.innodb_metrics
+    WHERE NAME LIKE 'innodb_rwlock%'
+- query_name: mysql_rt_lock_wait_edges
+  query: |
+    SELECT /*+ MAX_EXECUTION_TIME(1000) */
+      COUNT(*) AS edge_count,
+      COUNT(DISTINCT w.BLOCKING_THREAD_ID)   AS distinct_blockers,
+      COUNT(DISTINCT w.REQUESTING_THREAD_ID) AS distinct_waiters,
+      COUNT(DISTINCT CASE
+              WHEN w.BLOCKING_THREAD_ID IN (
+                SELECT w2.REQUESTING_THREAD_ID FROM performance_schema.data_lock_waits w2)
+              THEN w.BLOCKING_THREAD_ID END)  AS chained_blockers
+    FROM performance_schema.data_lock_waits w
+- query_name: mysql_rt_metadata_lock_pending
+  query: |
+    SELECT /*+ MAX_EXECUTION_TIME(1000) */
+      COUNT(*) AS pending_count,
+      COUNT(DISTINCT CONCAT(COALESCE(ml.OBJECT_SCHEMA, ''), '.',
+                            COALESCE(ml.OBJECT_NAME, ''))) AS pending_objects,
+      COALESCE(MAX(th.PROCESSLIST_TIME), 0)                AS max_pending_seconds
+    FROM performance_schema.metadata_locks ml
+    LEFT JOIN performance_schema.threads th ON th.THREAD_ID = ml.OWNER_THREAD_ID
+    WHERE ml.LOCK_STATUS = 'PENDING'
+metrics:
+- metric_name: mysql_rt_active_sessions_total_active_sessions
+  type: gauge
+  help: Current active session count excluding Sleep and the exporter's own connection / Sleep 및 익스포터 자체 연결 제외 현재 활성 세션 수
+  values:
+  - active_sessions
+  query: |
+    SELECT COUNT(*) AS active_sessions
+    FROM performance_schema.threads
+    WHERE TYPE = 'FOREGROUND'
+      AND PROCESSLIST_ID IS NOT NULL
+      AND PROCESSLIST_ID != CONNECTION_ID()
+      AND PROCESSLIST_COMMAND != 'Sleep'
+- metric_name: mysql_rt_active_sessions_by_state_session_count
+  type: gauge
+  help: Number of active sessions in this state (AAS approximation), self-connection excluded / 해당 상태의 활성 세션 수(AAS 근사치, 자체 연결 제외)
+  key_labels:
+  - wait_state
+  values:
+  - session_count
+  query: |
+    SELECT
+      COALESCE(NULLIF(PROCESSLIST_STATE, ''), 'active_unclassified') AS wait_state,
+      COUNT(*) AS session_count
+    FROM performance_schema.threads
+    WHERE TYPE = 'FOREGROUND'
+      AND PROCESSLIST_ID IS NOT NULL
+      AND PROCESSLIST_ID != CONNECTION_ID()
+      AND PROCESSLIST_COMMAND != 'Sleep'
+    GROUP BY COALESCE(NULLIF(PROCESSLIST_STATE, ''), 'active_unclassified')
+- metric_name: mysql_rt_global_counters_threads_running
+  type: gauge
+  help: Currently executing threads / 현재 실행 중인 스레드 수
+  values:
+  - threads_running
+  query_ref: mysql_rt_global_counters
+- metric_name: mysql_rt_global_counters_threads_connected
+  type: gauge
+  help: Currently connected threads / 현재 연결된 스레드 수
+  values:
+  - threads_connected
+  query_ref: mysql_rt_global_counters
+- metric_name: mysql_rt_global_counters_innodb_row_lock_waits
+  type: counter
+  help: InnoDB row lock wait count / InnoDB 행 락 대기 횟수
+  values:
+  - innodb_row_lock_waits
+  query_ref: mysql_rt_global_counters
+- metric_name: mysql_rt_global_counters_innodb_row_lock_time_ms
+  type: counter
+  help: InnoDB row lock total wait time (ms) / InnoDB 행 락 총 대기 시간(ms)
+  values:
+  - innodb_row_lock_time_ms
+  query_ref: mysql_rt_global_counters
+- metric_name: mysql_rt_global_counters_innodb_rows_read
+  type: counter
+  help: InnoDB rows read / InnoDB 읽은 행 수
+  values:
+  - innodb_rows_read
+  query_ref: mysql_rt_global_counters
+- metric_name: mysql_rt_global_counters_innodb_rows_inserted
+  type: counter
+  help: InnoDB rows inserted / InnoDB 삽입된 행 수
+  values:
+  - innodb_rows_inserted
+  query_ref: mysql_rt_global_counters
+- metric_name: mysql_rt_global_counters_innodb_rows_updated
+  type: counter
+  help: InnoDB rows updated / InnoDB 갱신된 행 수
+  values:
+  - innodb_rows_updated
+  query_ref: mysql_rt_global_counters
+- metric_name: mysql_rt_global_counters_innodb_rows_deleted
+  type: counter
+  help: InnoDB rows deleted / InnoDB 삭제된 행 수
+  values:
+  - innodb_rows_deleted
+  query_ref: mysql_rt_global_counters
+- metric_name: mysql_rt_global_counters_questions
+  type: counter
+  help: Total statements executed / 실행된 총 문장 수
+  values:
+  - questions
+  query_ref: mysql_rt_global_counters
+- metric_name: mysql_rt_global_counters_com_select
+  type: counter
+  help: SELECT statement count / SELECT 문 수
+  values:
+  - com_select
+  query_ref: mysql_rt_global_counters
+- metric_name: mysql_rt_global_counters_com_insert
+  type: counter
+  help: INSERT statement count / INSERT 문 수
+  values:
+  - com_insert
+  query_ref: mysql_rt_global_counters
+- metric_name: mysql_rt_global_counters_com_update
+  type: counter
+  help: UPDATE statement count / UPDATE 문 수
+  values:
+  - com_update
+  query_ref: mysql_rt_global_counters
+- metric_name: mysql_rt_global_counters_com_delete
+  type: counter
+  help: DELETE statement count / DELETE 문 수
+  values:
+  - com_delete
+  query_ref: mysql_rt_global_counters
+- metric_name: mysql_rt_innodb_lock_waits_lock_wait_count
+  type: gauge
+  help: Transactions currently waiting for locks / 현재 락 대기 중인 트랜잭션 수
+  values:
+  - lock_wait_count
+  query_ref: mysql_rt_innodb_lock_waits
+- metric_name: mysql_rt_innodb_lock_waits_max_wait_seconds
+  type: gauge
+  help: Longest lock wait duration (seconds) / 가장 긴 락 대기 시간(초)
+  values:
+  - max_wait_seconds
+  query_ref: mysql_rt_innodb_lock_waits
+- metric_name: mysql_rt_innodb_lock_waits_avg_wait_seconds
+  type: gauge
+  help: Average lock wait duration (seconds) / 평균 락 대기 시간(초)
+  values:
+  - avg_wait_seconds
+  query_ref: mysql_rt_innodb_lock_waits
+- metric_name: mysql_rt_innodb_trx_status_count
+  type: gauge
+  help: Transaction count in this state / 해당 상태의 트랜잭션 수
+  key_labels: &id001
+  - state
+  values:
+  - count
+  query_ref: mysql_rt_innodb_trx_status
+- metric_name: mysql_rt_innodb_trx_status_max_duration_seconds
+  type: gauge
+  help: Longest transaction duration in this state (seconds) / 해당 상태 최장 트랜잭션 시간(초)
+  key_labels: *id001
+  values:
+  - max_duration_seconds
+  query_ref: mysql_rt_innodb_trx_status
+- metric_name: mysql_rt_wait_events_by_category_total_count
+  type: counter
+  help: Cumulative wait event count / 누적 대기 이벤트 횟수
+  key_labels: &id002
+  - wait_category
+  values:
+  - total_count
+  query_ref: mysql_rt_wait_events_by_category
+- metric_name: mysql_rt_wait_events_by_category_total_wait_seconds
+  type: counter
+  help: Cumulative wait time (seconds) / 누적 대기 시간(초)
+  key_labels: *id002
+  values:
+  - total_wait_seconds
+  query_ref: mysql_rt_wait_events_by_category
+- metric_name: mysql_rt_innodb_redo_log_log_waits
+  type: counter
+  help: Redo log buffer space waits / Redo Log 버퍼 공간 대기 횟수
+  values:
+  - log_waits
+  query_ref: mysql_rt_innodb_redo_log
+- metric_name: mysql_rt_innodb_redo_log_log_write_requests
+  type: counter
+  help: Redo log write requests / Redo Log 쓰기 요청 수
+  values:
+  - log_write_requests
+  query_ref: mysql_rt_innodb_redo_log
+- metric_name: mysql_rt_innodb_redo_log_log_writes
+  type: counter
+  help: Redo log physical writes / Redo Log 물리 쓰기 수
+  values:
+  - log_writes
+  query_ref: mysql_rt_innodb_redo_log
+- metric_name: mysql_rt_innodb_redo_log_os_log_pending_writes
+  type: gauge
+  help: OS-level pending redo log writes / OS 레벨 redo log 대기 쓰기 수
+  values:
+  - os_log_pending_writes
+  query_ref: mysql_rt_innodb_redo_log
+- metric_name: mysql_rt_innodb_redo_log_log_checkpoint_age
+  type: gauge
+  help: Checkpoint age (current LSN - last checkpoint LSN) / 체크포인트 Age
+  values:
+  - log_checkpoint_age
+  query_ref: mysql_rt_innodb_redo_log
+- metric_name: mysql_rt_innodb_mutex_contention_rwlock_s_spin_waits
+  type: counter
+  help: Shared(S) RW-lock spin wait count / 공유(S) RW-lock spin wait 횟수
+  values:
+  - rwlock_s_spin_waits
+  query_ref: mysql_rt_innodb_mutex_contention
+- metric_name: mysql_rt_innodb_mutex_contention_rwlock_x_spin_waits
+  type: counter
+  help: Exclusive(X) RW-lock spin wait count / 배타(X) RW-lock spin wait 횟수
+  values:
+  - rwlock_x_spin_waits
+  query_ref: mysql_rt_innodb_mutex_contention
+- metric_name: mysql_rt_innodb_mutex_contention_rwlock_sx_spin_waits
+  type: counter
+  help: SX RW-lock spin wait count / SX RW-lock spin wait 횟수
+  values:
+  - rwlock_sx_spin_waits
+  query_ref: mysql_rt_innodb_mutex_contention
+- metric_name: mysql_rt_innodb_mutex_contention_rwlock_s_os_waits
+  type: counter
+  help: Shared(S) RW-lock OS wait count (kernel wait) / 공유(S) RW-lock OS wait 횟수
+  values:
+  - rwlock_s_os_waits
+  query_ref: mysql_rt_innodb_mutex_contention
+- metric_name: mysql_rt_innodb_mutex_contention_rwlock_x_os_waits
+  type: counter
+  help: Exclusive(X) RW-lock OS wait count (kernel wait) / 배타(X) RW-lock OS wait 횟수
+  values:
+  - rwlock_x_os_waits
+  query_ref: mysql_rt_innodb_mutex_contention
+- metric_name: mysql_rt_innodb_mutex_contention_rwlock_sx_os_waits
+  type: counter
+  help: SX RW-lock OS wait count (kernel wait) / SX RW-lock OS wait 횟수
+  values:
+  - rwlock_sx_os_waits
+  query_ref: mysql_rt_innodb_mutex_contention
+- metric_name: mysql_rt_lock_wait_edges_edge_count
+  type: gauge
+  help: Waiter-blocker lock wait edges (current snapshot) / 현재 락 대기 엣지(대기자-블로커 쌍) 수
+  values:
+  - edge_count
+  query_ref: mysql_rt_lock_wait_edges
+- metric_name: mysql_rt_lock_wait_edges_distinct_blockers
+  type: gauge
+  help: Distinct blocking threads / 서로 다른 블로커 스레드 수 (1이면 단일 원흉 가능성)
+  values:
+  - distinct_blockers
+  query_ref: mysql_rt_lock_wait_edges
+- metric_name: mysql_rt_lock_wait_edges_distinct_waiters
+  type: gauge
+  help: Distinct waiting threads / 서로 다른 대기 스레드 수 (영향 범위 하한)
+  values:
+  - distinct_waiters
+  query_ref: mysql_rt_lock_wait_edges
+- metric_name: mysql_rt_lock_wait_edges_chained_blockers
+  type: gauge
+  help: Blockers that are themselves waiting (chain depth >= 2 signal) / 스스로도 대기 중인 블로커 수 — 0보다 크면 체인 깊이 2 이상
+  values:
+  - chained_blockers
+  query_ref: mysql_rt_lock_wait_edges
+- metric_name: mysql_rt_metadata_lock_pending_pending_count
+  type: gauge
+  help: Pending metadata lock requests (DDL/table queue) / 대기 중(PENDING) 메타데이터 락 요청 수
+  values:
+  - pending_count
+  query_ref: mysql_rt_metadata_lock_pending
+- metric_name: mysql_rt_metadata_lock_pending_pending_objects
+  type: gauge
+  help: Distinct objects with pending MDL / PENDING MDL 이 걸린 서로 다른 객체 수
+  values:
+  - pending_objects
+  query_ref: mysql_rt_metadata_lock_pending
+- metric_name: mysql_rt_metadata_lock_pending_max_pending_seconds
+  type: gauge
+  help: Longest pending MDL waiter session time (seconds, PROCESSLIST_TIME lower bound) / MDL 대기 세션 최장 경과(초, 하한값)
+  values:
+  - max_pending_seconds
+  query_ref: mysql_rt_metadata_lock_pending
+- metric_name: mysql_rt_connections_by_user_host_connection_count
+  type: gauge
+  help: Current connection count for this user/host combination / 해당 사용자/호스트 조합의 현재 연결 수
+  key_labels:
+  - db_user
+  - db_host
+  values:
+  - connection_count
+  query: |
+    SELECT
+      COALESCE(PROCESSLIST_USER, 'unknown') AS db_user,
+      COALESCE(PROCESSLIST_HOST, 'unknown') AS db_host,
+      COUNT(*) AS connection_count
+    FROM performance_schema.threads
+    WHERE TYPE = 'FOREGROUND'
+      AND PROCESSLIST_ID IS NOT NULL
+    GROUP BY PROCESSLIST_USER, PROCESSLIST_HOST

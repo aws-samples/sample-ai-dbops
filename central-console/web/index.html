@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="referrer" content="same-origin">
+<title>DBOps 중앙 콘솔</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body data-view="boot">
+<a class="skip-link" href="#main">본문으로 건너뛰기</a>
+
+<div class="boot" id="boot-pane">
+  <p class="boot__text" id="boot-text">세션 확인 중…</p>
+  <p class="boot__sub" id="boot-sub"></p>
+  <button class="btn btn--ghost" type="button" id="boot-retry" hidden>다시 시도</button>
+</div>
+
+<main class="login" id="login-pane" hidden>
+  <div class="login__panel">
+    <p class="login__eyebrow">DBOps</p>
+    <h1 class="login__title">중앙 운영 콘솔</h1>
+    <p class="login__lede">DB 대상·수집 주기·커스텀 스크립트·AI 조치 정책을 한 곳에서 검토하고, 모든 변경을 사유와 함께 기록합니다.</p>
+    <form id="login-form" class="form" novalidate>
+      <div class="field">
+        <label for="login-username">사용자 ID</label>
+        <input id="login-username" name="username" type="text" autocomplete="username" required
+               autocapitalize="none" spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="login-password">비밀번호</label>
+        <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+      </div>
+      <div class="form__foot">
+        <button class="btn btn--primary" type="submit" id="login-submit">로그인</button>
+      </div>
+      <p class="msg" id="login-msg" role="alert" aria-live="assertive" hidden></p>
+    </form>
+    <button class="btn btn--ghost" type="button" id="login-retry" hidden>상태 다시 읽기</button>
+    <p class="login__note">세션 쿠키와 CSRF 토큰으로 인증하며, 권한 판정은 모두 서버가 수행합니다.</p>
+  </div>
+</main>
+
+<div class="shell" id="shell" hidden>
+  <header class="topbar">
+    <div class="topbar__id">
+      <span class="brand">DBOps 중앙 콘솔</span>
+      <span class="topbar__env" id="env-chip" data-variant="">환경 확인 중</span>
+      <span class="topbar__rev">리비전 <b id="env-revision">-</b></span>
+    </div>
+    <div class="topbar__right">
+      <span class="whoami"><span id="whoami-name">-</span><span class="whoami__role" id="whoami-role">-</span></span>
+      <button class="btn btn--ghost" type="button" id="btn-reload">상태 다시 읽기</button>
+      <button class="btn btn--ghost" type="button" id="btn-logout">로그아웃</button>
+    </div>
+  </header>
+
+  <p class="livebar" id="livebar" role="status" data-live="off">
+    <span class="livebar__dot" aria-hidden="true"></span>
+    <span id="livebar-text">라이브 연결 상태 확인 중</span>
+  </p>
+
+  <div class="layout">
+    <nav class="sidenav" aria-label="주요 영역">
+      <ul class="sidenav__list">
+        <li><a href="#overview" data-nav="overview">개요</a></li>
+        <li><a href="#targets" data-nav="targets">DB 대상</a></li>
+        <li><a href="#intervals" data-nav="intervals">수집 주기</a></li>
+        <li><a href="#scripts" data-nav="scripts">커스텀 스크립트</a></li>
+        <li><a href="#settings" data-nav="settings">플랫폼 설정</a></li>
+        <li><a href="#platform-health" data-nav="platform-health">EKS·Prometheus 상태</a></li>
+        <li><a href="#grafana-view" data-nav="grafana-view">Grafana 차트 보기</a></li>
+        <li><a href="#activities" data-nav="activities">진단·조치 전체 목록</a></li>
+        <li><a href="#policies" data-nav="policies">AI 조치 정책</a></li>
+        <li><a href="#diagnosis" data-nav="diagnosis">현재 DB AI 진단</a></li>
+        <li><a href="#executions" data-nav="executions">AI 실행</a></li>
+        <li><a href="#changes" data-nav="changes">변경·이력</a></li>
+        <li><a href="#connections" data-nav="connections">연결</a></li>
+      </ul>
+      <p class="sidenav__foot" id="sidenav-foot">읽기 전용</p>
+    </nav>
+
+    <main class="main" id="main" tabindex="-1">
+      <p class="msg msg--error" id="global-msg" role="alert" aria-live="assertive" hidden></p>
+      <p class="sr-only" id="live-region" role="status" aria-live="polite"></p>
+
+      <section class="pane" id="pane-overview" aria-labelledby="h-overview">
+        <div class="pane__head">
+          <h1 id="h-overview">개요</h1>
+          <p class="pane__lede">서버가 읽어들인 구성 상태입니다. 수집되지 않은 값은 0이 아니라 “데이터 없음”으로 표시됩니다.</p>
+        </div>
+        <dl class="kv" id="overview-kv"></dl>
+        <div class="block">
+          <h2>수집 현황</h2>
+          <div id="overview-usage"></div>
+        </div>
+        <div class="block">
+          <h2>AI 실행 현황</h2>
+          <div id="overview-exec"></div>
+        </div>
+        <div class="block">
+          <h2>변경안</h2>
+          <div id="overview-changes"></div>
+        </div>
+      </section>
+
+      <section class="pane" id="pane-targets" aria-labelledby="h-targets" hidden>
+        <div class="pane__head">
+          <h1 id="h-targets">DB 대상</h1>
+          <p class="pane__lede">등록·해제는 모두 변경안(초안)으로 기록되며, 제출만으로는 수집이 시작되거나 중단되지 않습니다.</p>
+        </div>
+        <div class="block">
+          <h2>등록된 대상</h2>
+          <div id="targets-table"></div>
+        </div>
+        <p class="notice notice--lock" id="targets-readonly" hidden>대상 등록·해제는 편집자 또는 관리자 권한이 필요합니다.</p>
+        <div class="block" id="targets-forms" hidden>
+          <h2>대상 등록</h2>
+          <form class="form" id="target-register-form" novalidate>
+            <div class="form__grid">
+              <div class="field">
+                <label for="t-id">대상 ID</label>
+                <input id="t-id" name="id" type="text" required spellcheck="false" autocapitalize="none"
+                       aria-describedby="t-id-hint">
+                <p class="hint" id="t-id-hint">모니터링 식별자입니다. 등록 후에는 변경할 수 없습니다.</p>
+              </div>
+              <div class="field">
+                <label for="t-engine">엔진</label>
+                <select id="t-engine" name="engine" required></select>
+              </div>
+              <div class="field">
+                <label for="t-host">호스트</label>
+                <input id="t-host" name="host" type="text" required spellcheck="false" autocapitalize="none">
+              </div>
+              <div class="field field--narrow">
+                <label for="t-port">포트</label>
+                <input id="t-port" name="port" type="number" min="1" max="65535" step="1" required inputmode="numeric">
+              </div>
+              <div class="field">
+                <label for="t-database">데이터베이스</label>
+                <input id="t-database" name="database" type="text" spellcheck="false" autocapitalize="none">
+              </div>
+              <div class="field">
+                <label for="t-secret">시크릿 이름</label>
+                <input id="t-secret" name="secret_name" type="text" required spellcheck="false"
+                       autocapitalize="none" aria-describedby="t-secret-hint">
+                <p class="hint" id="t-secret-hint">미리 만들어 둔 Kubernetes Secret의 이름(참조)만 전송합니다. 자격증명 값은 콘솔에 입력하지 않으며 저장되지도 않습니다.</p>
+              </div>
+              <div class="field field--narrow">
+                <label for="t-grade">등급</label>
+                <select id="t-grade" name="grade" required></select>
+              </div>
+            </div>
+            <div class="field">
+              <label for="t-reason">변경 사유 <span class="req">필수</span></label>
+              <input id="t-reason" name="reason" type="text" required aria-describedby="t-reason-hint">
+              <p class="hint" id="t-reason-hint">감사 기록에 그대로 남습니다.</p>
+            </div>
+            <div class="form__foot">
+              <button class="btn btn--primary" type="submit">등록 변경안 만들기</button>
+              <span class="form__base">기준 리비전 <b class="rev-badge">-</b></span>
+            </div>
+            <p class="msg" id="target-register-msg" role="alert" aria-live="assertive" hidden></p>
+          </form>
+
+          <h2>대상 해제</h2>
+          <form class="form" id="target-remove-form" novalidate>
+            <div class="form__grid">
+              <div class="field">
+                <label for="t-remove-id">해제할 대상</label>
+                <select id="t-remove-id" name="id" required></select>
+              </div>
+              <div class="field">
+                <label for="t-remove-reason">변경 사유 <span class="req">필수</span></label>
+                <input id="t-remove-reason" name="reason" type="text" required>
+              </div>
+            </div>
+            <div class="form__foot">
+              <button class="btn btn--danger" type="submit">해제 변경안 만들기</button>
+              <span class="form__base">기준 리비전 <b class="rev-badge">-</b></span>
+            </div>
+            <p class="msg" id="target-remove-msg" role="alert" aria-live="assertive" hidden></p>
+          </form>
+        </div>
+      </section>
+
+      <section class="pane" id="pane-intervals" aria-labelledby="h-intervals" hidden>
+        <div class="pane__head">
+          <h1 id="h-intervals">수집 주기</h1>
+          <p class="pane__lede">실시간(초)·표준(분)·심층(시간)·일일 배치를 하나의 변경안으로 함께 제출합니다.</p>
+        </div>
+        <div id="intervals-unavail"></div>
+        <div class="block">
+          <h2>현재 값</h2>
+          <dl class="kv" id="intervals-current"></dl>
+        </div>
+        <p class="notice notice--lock" id="intervals-readonly" hidden>주기 변경은 편집자 또는 관리자 권한이 필요합니다.</p>
+        <div class="block" id="intervals-form-block" hidden>
+          <h2>주기 변경</h2>
+          <form class="form" id="intervals-form" novalidate>
+            <div class="form__grid">
+              <div class="field field--narrow">
+                <label for="i-realtime">실시간 (초)</label>
+                <input id="i-realtime" name="realtime" type="number" min="1" step="1" required inputmode="numeric">
+              </div>
+              <div class="field field--narrow">
+                <label for="i-standard">표준 (분)</label>
+                <input id="i-standard" name="standard" type="number" min="1" step="1" required inputmode="numeric">
+              </div>
+              <div class="field field--narrow">
+                <label for="i-deep">심층 (시간)</label>
+                <input id="i-deep" name="deep" type="number" min="1" step="1" required inputmode="numeric">
+              </div>
+            </div>
+            <fieldset class="fieldset">
+              <legend>일일 수집</legend>
+              <div class="form__grid">
+                <div class="field field--check">
+                  <input id="i-daily-enabled" name="daily_enabled" type="checkbox">
+                  <label for="i-daily-enabled">일일 수집 사용</label>
+                </div>
+                <div class="field field--narrow">
+                  <label for="i-daily-time">실행 시각</label>
+                  <input id="i-daily-time" name="daily_time" type="time" step="60">
+                </div>
+                <div class="field">
+                  <label for="i-daily-tz">타임존</label>
+                  <input id="i-daily-tz" name="daily_timezone" type="text" spellcheck="false" autocapitalize="none">
+                </div>
+              </div>
+            </fieldset>
+            <div class="field">
+              <label for="i-reason">변경 사유 <span class="req">필수</span></label>
+              <input id="i-reason" name="reason" type="text" required>
+            </div>
+            <div class="form__foot">
+              <button class="btn btn--primary" type="submit">주기 변경안 만들기</button>
+              <span class="form__base">기준 리비전 <b class="rev-badge">-</b></span>
+            </div>
+            <p class="msg" id="intervals-msg" role="alert" aria-live="assertive" hidden></p>
+          </form>
+        </div>
+      </section>
+
+      <section class="pane" id="pane-scripts" aria-labelledby="h-scripts" hidden>
+        <div class="pane__head">
+          <h1 id="h-scripts">커스텀 스크립트</h1>
+          <p class="pane__lede">파일을 고르고 내용을 수정하면 서버가 검증한 차이(diff)를 초안으로 돌려줍니다. 파일 저장은 변경·이력의 적용 단계에서 이루어집니다.</p>
+        </div>
+        <div class="block">
+          <h2>스크립트 목록</h2>
+          <div id="scripts-table"></div>
+        </div>
+        <p class="notice notice--lock" id="scripts-readonly" hidden>스크립트 편집은 편집자 또는 관리자 권한이 필요합니다.</p>
+        <div class="block" id="scripts-editor-block" hidden>
+          <h2>편집</h2>
+          <form class="form" id="script-form" novalidate>
+            <div class="form__grid">
+              <div class="field">
+                <label for="s-path">파일</label>
+                <select id="s-path" name="path" required></select>
+              </div>
+            </div>
+            <dl class="kv kv--inline" id="script-meta"></dl>
+            <div class="field">
+              <label for="s-content">내용</label>
+              <textarea id="s-content" name="content" rows="18" spellcheck="false" wrap="off"
+                        aria-describedby="s-content-hint"></textarea>
+              <p class="hint" id="s-content-hint">서버 검증을 통과하지 못하면 초안이 생성되지 않습니다.</p>
+            </div>
+            <div class="field">
+              <label for="s-reason">변경 사유 <span class="req">필수</span></label>
+              <input id="s-reason" name="reason" type="text" required>
+            </div>
+            <div class="form__foot">
+              <button class="btn btn--primary" type="submit">차이 검증 후 초안 만들기</button>
+              <button class="btn btn--ghost" type="button" id="s-revert">서버 내용으로 되돌리기</button>
+              <span class="form__base">기준 리비전 <b class="rev-badge">-</b></span>
+            </div>
+            <p class="msg" id="script-msg" role="alert" aria-live="assertive" hidden></p>
+          </form>
+          <div id="script-diff"></div>
+        </div>
+      </section>
+
+      <section class="pane" id="pane-settings" aria-labelledby="h-settings" hidden>
+        <div class="pane__head">
+          <h1 id="h-settings">플랫폼 설정</h1>
+          <p class="pane__lede">타입과 허용 범위는 서버 정의를 그대로 따릅니다. 실제로 바꾼 항목만 하나의 변경안으로 묶여 전송됩니다.</p>
+        </div>
+        <p class="notice notice--lock" id="settings-readonly" hidden>설정 변경은 편집자 또는 관리자 권한이 필요합니다.</p>
+        <form class="form" id="settings-form" novalidate>
+          <div class="block">
+            <div id="settings-list"></div>
+          </div>
+          <div class="block" id="settings-foot-block" hidden>
+            <div class="field">
+              <label for="set-reason">변경 사유 <span class="req">필수</span></label>
+              <input id="set-reason" name="reason" type="text" required>
+            </div>
+            <div class="form__foot">
+              <button class="btn btn--primary" type="submit">설정 변경안 만들기</button>
+              <button class="btn btn--ghost" type="button" id="set-revert">입력 초기화</button>
+              <span class="form__base">기준 리비전 <b class="rev-badge">-</b></span>
+            </div>
+            <p class="changed-note" id="settings-changed" aria-live="polite">변경된 항목 없음</p>
+            <p class="msg" id="settings-msg" role="alert" aria-live="assertive" hidden></p>
+          </div>
+        </form>
+      </section>
+
+      <section class="pane" id="pane-grafana-view" aria-labelledby="h-grafana-view" hidden>
+        <div class="pane__head">
+          <h1 id="h-grafana-view">Grafana 차트 보기</h1>
+          <p class="pane__lede">등록한 Grafana 대시보드를 선택해 차트를 엽니다. 중앙 콘솔은 대시보드 링크를 검증해 전달하며 차트 데이터는 Grafana 화면에서 표시합니다.</p>
+        </div>
+        <p class="notice notice--warn">Grafana 로그인과 권한이 별도로 필요합니다. 현재 중앙 콘솔 안에 차트를 삽입하거나 차트 데이터의 정상 상태를 검증하지 않습니다.</p>
+        <div class="block">
+          <div class="form__grid">
+            <div class="field"><label for="grafana-dashboard">대시보드</label><select id="grafana-dashboard"></select></div>
+            <div class="field"><label for="grafana-target">DB 대상</label><select id="grafana-target"></select></div>
+            <div class="field"><label for="grafana-period">조회 기간</label><select id="grafana-period"><option value="now-1h">최근 1시간</option><option value="now-6h">최근 6시간</option><option value="now-24h">최근 24시간</option><option value="now-7d">최근 7일</option></select></div>
+          </div>
+          <button class="btn btn--primary" type="button" id="grafana-link-request">차트 링크 만들기</button>
+          <p id="grafana-link-status" class="hint" role="status" aria-live="polite"></p>
+          <div id="grafana-link-result"></div>
+        </div>
+      </section>
+
+      <section class="pane" id="pane-activities" aria-labelledby="h-activities" hidden>
+        <div class="pane__head">
+          <h1 id="h-activities">진단·조치 전체 목록</h1>
+          <p class="pane__lede">트러블슈팅 문서의 모든 활동을 엔진별로 확인합니다. 문서의 지원 단계와 현재 코드·정책 연결 상태를 구분합니다.</p>
+        </div>
+        <p class="notice" id="activity-summary" role="status"></p>
+        <div class="activity-toolbar">
+          <div class="field"><label for="activity-engine">DB 엔진</label><select id="activity-engine" aria-controls="activity-list"></select></div>
+          <div class="field"><label for="activity-support">문서상 지원 단계</label><select id="activity-support" aria-controls="activity-list"><option value="all">모든 단계</option></select></div>
+          <div class="field activity-search"><label for="activity-search">활동 검색</label><input type="search" id="activity-search" placeholder="활동 ID, 장애 증상, 조치명" aria-controls="activity-list"></div>
+        </div>
+        <p class="hint" id="activity-count" role="status" aria-live="polite"></p>
+        <div id="activity-list"></div>
+        <div class="activity-detail block" id="activity-detail" tabindex="-1" aria-live="polite" hidden></div>
+      </section>
+
+      <section class="pane" id="pane-policies" aria-labelledby="h-policies" hidden>
+        <div class="pane__head">
+          <h1 id="h-policies">AI 조치 정책</h1>
+          <p class="pane__lede">DB 엔진을 선택한 뒤 조치별 모드를 설정하세요. 변경은 선택한 엔진·조치에만 저장되며, 서버의 승인 필수·실행 차단 규칙은 유지됩니다.</p>
+        </div>
+        <p class="notice"><a class="link" href="#activities" id="policy-activities-link">선택 엔진의 전체 활동 보기</a><span id="policy-activities-count"></span> 실행 정책 수는 전체 활동 수와 다릅니다.</p>
+        <div class="policy-toolbar">
+          <div class="field field--narrow">
+            <label for="policy-engine">DB 엔진</label>
+            <select id="policy-engine" aria-controls="policies-list" aria-describedby="policy-scope"></select>
+          </div>
+          <p id="policy-scope" class="hint" role="status" aria-live="polite"></p>
+        </div>
+        <p class="hint">같은 조치도 MySQL과 PostgreSQL 등 엔진마다 따로 설정합니다. 변경안 검토·승인·로컬 저장 후 운영 반영 여부를 별도로 확인하세요.</p>
+        <div class="block">
+          <p id="policy-engine-empty" class="nodata" hidden></p>
+          <div id="policies-list"></div>
+        </div>
+      </section>
+
+      <section class="pane" id="pane-diagnosis" aria-labelledby="h-diagnosis" hidden>
+        <div class="pane__head">
+          <h1 id="h-diagnosis">현재 DB AI 진단</h1>
+          <p class="pane__lede">임계치 초과를 기다리지 않고 최신 수집 지표를 분석합니다. 모델은 SQL·세션 종료·설정 변경을 실행하지 않습니다.</p>
+        </div>
+        <p class="notice" id="diagnosis-status" role="status"></p>
+        <form id="diagnosis-form" class="form">
+          <div class="form__grid">
+            <div class="field"><label for="diagnosis-scope">분석 범위</label>
+              <select id="diagnosis-scope"><option value="single">개별 서버</option><option value="fleet">관리 중인 전체 서버</option></select>
+            </div>
+            <div class="field" id="diagnosis-target-field"><label for="diagnosis-target">분석 대상 DB</label><select id="diagnosis-target" required></select></div>
+            <div class="field" id="diagnosis-engine-field" hidden><label for="diagnosis-engine">DB 엔진 범위</label><select id="diagnosis-engine"></select></div>
+          </div>
+          <p id="diagnosis-coverage" class="hint" role="status"></p>
+          <div class="diagnosis-examples" aria-label="전체 서버 질문 예시">
+            <button id="diagnosis-example-cpu" class="btn btn--ghost" type="button">CPU 30% 초과 서버 찾기</button>
+            <button id="diagnosis-example-slow" class="btn btn--ghost" type="button">MySQL 슬로 쿼리 초당 1건 이상</button>
+          </div>
+          <div class="field"><label for="diagnosis-question">질문</label>
+            <textarea id="diagnosis-question" rows="4" maxlength="2000" required>지금 DB 상태를 분석해줘. 확인된 이상과 근거, 추가로 필요한 확인, 안전한 조치안을 구분해줘.</textarea>
+          </div>
+          <p class="hint">조건 검색 결과를 먼저 구분하고, 가능한 경우 수집 증거와 질문을 Bedrock에 전달합니다. 모델 호출 비용이 발생할 수 있습니다. 비밀번호·개인정보를 입력하지 마세요. 데이터가 없거나 오래되면 정상으로 판단하지 않습니다.</p>
+          <button id="diagnosis-submit" class="btn btn--primary" type="submit">현재 상태 분석</button>
+          <p id="diagnosis-msg" class="msg" role="status" aria-live="polite" hidden></p>
+        </form>
+        <div id="diagnosis-result" class="block" aria-live="polite"></div>
+        <div class="block"><h2>최근 진단 기록</h2><div id="diagnosis-history"></div></div>
+      </section>
+
+      <section class="pane" id="pane-executions" aria-labelledby="h-executions" hidden>
+        <div class="pane__head">
+          <h1 id="h-executions">AI 실행</h1>
+          <p class="pane__lede">상태는 서버가 보고한 근거만 표시합니다. 콘솔은 진행 상황을 추정하지 않습니다.</p>
+        </div>
+        <div class="block">
+          <div class="block__head">
+            <h2>조치 승인 대기</h2>
+            <button class="btn btn--ghost" type="button" id="btn-approvals-reload">승인 목록 새로 읽기</button>
+          </div>
+          <p class="pane__lede pane__lede--tight">구성 변경 승인과는 별개입니다. 여기서의 승인은 AI 조치 실행에 대한 승인이며, 승인 후에도 실행은 서버가 수행합니다.</p>
+          <div id="approvals-panel"></div>
+        </div>
+        <div class="block">
+          <div class="block__head">
+            <h2>실행 기록</h2>
+            <div class="field field--narrow field--inline">
+              <label for="exec-filter">상태 필터</label>
+              <select id="exec-filter"></select>
+            </div>
+          </div>
+          <div id="executions-list"></div>
+        </div>
+      </section>
+
+      <section class="pane" id="pane-changes" aria-labelledby="h-changes" hidden>
+        <div class="pane__head">
+          <h1 id="h-changes">변경·이력</h1>
+          <p class="pane__lede">승인·적용·운영 반영·되돌리기 모두 사유가 필요합니다. 결과는 서버 응답 상태를 그대로 표시합니다.</p>
+        </div>
+        <p class="notice notice--warn" id="changes-apply-notice" hidden></p>
+        <div class="block">
+          <h2>변경안</h2>
+          <div id="changes-list"></div>
+        </div>
+        <div class="block">
+          <h2>감사 기록</h2>
+          <div id="audit-list"></div>
+        </div>
+      </section>
+
+      <section class="pane" id="pane-platform-health" aria-labelledby="h-platform-health" hidden>
+        <div class="pane__head">
+          <h1 id="h-platform-health">EKS·Prometheus 상태</h1>
+          <p class="pane__lede">Pod 재시작·배치 대기·노드 예약량·저장소를 읽기 전용으로 점검합니다. 경고는 증설 지시가 아닙니다.</p>
+        </div>
+        <p class="notice notice--warn">데이터가 없거나 오래됐으면 미확인으로 표시합니다. 이 화면에서 노드를 증설하거나 Pod를 재시작하지 않습니다.</p>
+        <button class="btn btn--ghost" id="platform-health-reload" type="button">상태 다시 읽기</button>
+        <div id="platform-health-status"></div>
+        <div class="block"><h2>확인할 사항</h2><div id="platform-health-findings"></div></div>
+        <div class="block"><h2>노드·Pod·PVC 및 수집 계층 지표</h2><div id="platform-health-items"></div></div>
+      </section>
+
+      <section class="pane" id="pane-connections" aria-labelledby="h-connections" hidden>
+        <div class="pane__head">
+          <h1 id="h-connections">연결</h1>
+          <p class="pane__lede">콘솔은 이동 링크만 제공합니다. 외부 호출은 서버가 라이브 모드로 시작되지 않으면 수행되지 않습니다.</p>
+        </div>
+        <div class="block">
+          <h2>이동 링크</h2>
+          <div id="connections-links"></div>
+        </div>
+        <p class="notice notice--lock" id="connections-readonly" hidden>연결 정보 변경은 편집자 또는 관리자 권한이 필요합니다.</p>
+        <div class="block" id="connections-form-block" hidden>
+          <h2>연결 정보 변경</h2>
+          <form class="form" id="connections-form" novalidate>
+            <div class="form__grid">
+              <div class="field">
+                <label for="c-grafana">Grafana URL</label>
+                <input id="c-grafana" name="grafana_url" type="url" spellcheck="false" autocapitalize="none" placeholder="https://">
+              </div>
+              <div class="field">
+                <label for="c-region">AWS 리전</label>
+                <input id="c-region" name="aws_region" type="text" spellcheck="false" autocapitalize="none">
+              </div>
+              <div class="field">
+                <label for="c-agentcore">AgentCore URL</label>
+                <input id="c-agentcore" name="agentcore_url" type="url" spellcheck="false" autocapitalize="none" placeholder="https://">
+              </div>
+              <div class="field">
+                <label for="c-cloudwatch">CloudWatch URL</label>
+                <input id="c-cloudwatch" name="cloudwatch_url" type="url" spellcheck="false" autocapitalize="none" placeholder="https://">
+              </div>
+              <div class="field">
+                <label for="c-prometheus">Prometheus URL</label>
+                <input id="c-prometheus" name="prometheus_url" type="url" spellcheck="false" autocapitalize="none" placeholder="https://">
+              </div>
+            </div>
+            <div class="field">
+              <label for="c-dashboards">Grafana 대시보드 목록</label>
+              <textarea id="c-dashboards" name="grafana_dashboards" rows="5" spellcheck="false"
+                        aria-describedby="c-dashboards-hint"></textarea>
+              <p class="hint" id="c-dashboards-hint">한 줄에 하나씩. <code>제목 | https://…</code> 형식이면 제목과 URL로 나누어 전송합니다.</p>
+            </div>
+            <div class="field">
+              <label for="c-reason">변경 사유 <span class="req">필수</span></label>
+              <input id="c-reason" name="reason" type="text" required>
+            </div>
+            <div class="form__foot">
+              <button class="btn btn--primary" type="submit">연결 변경안 만들기</button>
+              <span class="form__base">기준 리비전 <b class="rev-badge">-</b></span>
+            </div>
+            <p class="msg" id="connections-msg" role="alert" aria-live="assertive" hidden></p>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

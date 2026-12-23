@@ -1,0 +1,5 @@
+# EventBridge/SNS -> Lambda -> external AgentCore Runtime.
+# Lambda imports invoke_harness, aiops_common and db_logs only. DB drivers,
+# Strands, numpy and SQL parsers belong to the Runtime's requirements.txt.
+boto3>=1.42.0,<2
+PyYAML>=6.0.1,<7

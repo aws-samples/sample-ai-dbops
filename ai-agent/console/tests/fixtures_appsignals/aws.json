@@ -1,0 +1,279 @@
+{
+  "_comment": "합성 데이터. 실제 계정에서 가져온 값은 없다. @...@ 토큰은 appsig_kit.py 가 실행 시점에 채운다 (계정 ID 자리표시자, ARN 앞부분, 사설 IP, RDS·ElastiCache 호스트 이름).",
+  "list_services": [
+    {
+      "ServiceSummaries": [
+        {
+          "KeyAttributes": {"Type": "Service", "Name": "order-api", "Environment": "eks:example-eks/shop"},
+          "AttributeMaps": [{"PlatformType": "AWS::EKS", "EKS.Cluster": "example-eks", "K8s.Namespace": "shop"}],
+          "MetricReferences": [
+            {"Namespace": "ApplicationSignals", "MetricType": "LATENCY", "MetricName": "Latency", "AccountId": "@ACCOUNT@",
+             "Dimensions": [{"Name": "Environment", "Value": "eks:example-eks/shop"}, {"Name": "Service", "Value": "order-api"}]},
+            {"Namespace": "ApplicationSignals", "MetricType": "FAULT", "MetricName": "Fault", "AccountId": "@ACCOUNT@",
+             "Dimensions": [{"Name": "Environment", "Value": "eks:example-eks/shop"}, {"Name": "Service", "Value": "order-api"}]}
+          ]
+        },
+        {
+          "KeyAttributes": {"Type": "Service", "Name": "coredns", "Environment": "eks:example-eks/kube-system"},
+          "AttributeMaps": [{"InstrumentationType": "UNINSTRUMENTED"}],
+          "MetricReferences": []
+        },
+        {
+          "KeyAttributes": {"Type": "Service", "Name": "order-api", "Environment": "eks:other-eks/shop"},
+          "MetricReferences": [
+            {"Namespace": "ApplicationSignals", "MetricType": "LATENCY", "MetricName": "Latency",
+             "Dimensions": [{"Name": "Environment", "Value": "eks:other-eks/shop"}, {"Name": "Service", "Value": "order-api"}]}
+          ]
+        },
+        {
+          "KeyAttributes": {"Type": "AWS::Resource", "ResourceType": "AWS::Lambda::Function", "Identifier": "example-fn"},
+          "MetricReferences": [
+            {"Namespace": "AWS/Lambda", "MetricType": "LATENCY", "MetricName": "Duration", "Dimensions": []}
+          ]
+        }
+      ],
+      "NextToken": "page-2"
+    },
+    {
+      "ServiceSummaries": [
+        {
+          "KeyAttributes": {"Type": "Service", "Name": "payment-service", "Environment": "eks:example-eks/shop"},
+          "MetricReferences": [
+            {"Namespace": "ApplicationSignals", "MetricType": "LATENCY", "MetricName": "Latency",
+             "Dimensions": [{"Name": "Environment", "Value": "eks:example-eks/shop"}, {"Name": "Service", "Value": "payment-service"}]}
+          ]
+        },
+        {
+          "KeyAttributes": {"Type": "Service", "Name": "legacy-batch", "Environment": "eks:example-eks/batch"},
+          "MetricReferences": [
+            {"Namespace": "ApplicationSignals", "MetricType": "LATENCY", "MetricName": "Latency",
+             "Dimensions": [{"Name": "Environment", "Value": "eks:example-eks/batch"}, {"Name": "Service", "Value": "legacy-batch"}]}
+          ]
+        },
+        {
+          "KeyAttributes": {"Type": "Service", "Name": "metrics-only", "Environment": "eks:example-eks/shop"},
+          "MetricReferences": [
+            {"Namespace": "ContainerInsights", "MetricType": "CPU", "MetricName": "pod_cpu_utilization", "Dimensions": []}
+          ]
+        }
+      ]
+    }
+  ],
+  "list_service_operations": {
+    "ServiceOperations": [
+      {"Name": "GET /health", "MetricReferences": [
+        {"Namespace": "ApplicationSignals", "MetricType": "LATENCY", "MetricName": "Latency",
+         "Dimensions": [{"Name": "Environment", "Value": "eks:example-eks/shop"}, {"Name": "Service", "Value": "order-api"}, {"Name": "Operation", "Value": "GET /health"}]}
+      ]},
+      {"Name": "POST /chaos/{name}", "MetricReferences": [
+        {"Namespace": "ApplicationSignals", "MetricType": "LATENCY", "MetricName": "Latency",
+         "Dimensions": [{"Name": "Environment", "Value": "eks:example-eks/shop"}, {"Name": "Service", "Value": "order-api"}, {"Name": "Operation", "Value": "POST /chaos/{name}"}]}
+      ]},
+      {"Name": "GET /products/{sku}", "MetricReferences": [
+        {"Namespace": "ApplicationSignals", "MetricType": "LATENCY", "MetricName": "Latency",
+         "Dimensions": [{"Name": "Environment", "Value": "eks:example-eks/shop"}, {"Name": "Service", "Value": "order-api"}, {"Name": "Operation", "Value": "GET /products/{sku}"}]},
+        {"Namespace": "ApplicationSignals", "MetricType": "FAULT", "MetricName": "Fault",
+         "Dimensions": [{"Name": "Environment", "Value": "eks:example-eks/shop"}, {"Name": "Service", "Value": "order-api"}, {"Name": "Operation", "Value": "GET /products/{sku}"}]}
+      ]},
+      {"Name": "POST /orders", "MetricReferences": [
+        {"Namespace": "ApplicationSignals", "MetricType": "LATENCY", "MetricName": "Latency",
+         "Dimensions": [{"Name": "Environment", "Value": "eks:example-eks/shop"}, {"Name": "Service", "Value": "order-api"}, {"Name": "Operation", "Value": "POST /orders"}]},
+        {"Namespace": "ApplicationSignals", "MetricType": "FAULT", "MetricName": "Fault",
+         "Dimensions": [{"Name": "Environment", "Value": "eks:example-eks/shop"}, {"Name": "Service", "Value": "order-api"}, {"Name": "Operation", "Value": "POST /orders"}]},
+        {"Namespace": "ApplicationSignals", "MetricType": "ERROR", "MetricName": "Error",
+         "Dimensions": [{"Name": "Environment", "Value": "eks:example-eks/shop"}, {"Name": "Service", "Value": "order-api"}, {"Name": "Operation", "Value": "POST /orders"}]}
+      ]}
+    ]
+  },
+  "list_service_dependencies": {
+    "ServiceDependencies": [
+      {
+        "OperationName": "POST /orders",
+        "DependencyKeyAttributes": {"Type": "Service", "Name": "payment-service", "Environment": "eks:example-eks/shop"},
+        "DependencyOperationName": "POST /payments",
+        "MetricReferences": [
+          {"Namespace": "ApplicationSignals", "MetricType": "LATENCY", "MetricName": "Latency",
+           "Dimensions": [{"Name": "Service", "Value": "order-api"}, {"Name": "Operation", "Value": "POST /orders"},
+                          {"Name": "RemoteService", "Value": "payment-service"}, {"Name": "RemoteOperation", "Value": "POST /payments"},
+                          {"Name": "RemoteEnvironment", "Value": "eks:example-eks/shop"}]},
+          {"Namespace": "ApplicationSignals", "MetricType": "FAULT", "MetricName": "Fault",
+           "Dimensions": [{"Name": "Service", "Value": "order-api"}, {"Name": "Operation", "Value": "POST /orders"},
+                          {"Name": "RemoteService", "Value": "payment-service"}, {"Name": "RemoteOperation", "Value": "POST /payments"},
+                          {"Name": "RemoteEnvironment", "Value": "eks:example-eks/shop"}]}
+        ]
+      },
+      {
+        "OperationName": "POST /orders",
+        "DependencyKeyAttributes": {"Type": "RemoteService", "Name": "mysql"},
+        "DependencyOperationName": "UPDATE",
+        "MetricReferences": [
+          {"Namespace": "ApplicationSignals", "MetricType": "LATENCY", "MetricName": "Latency",
+           "Dimensions": [{"Name": "Service", "Value": "order-api"}, {"Name": "Operation", "Value": "POST /orders"},
+                          {"Name": "RemoteService", "Value": "mysql"}, {"Name": "RemoteOperation", "Value": "UPDATE"},
+                          {"Name": "RemoteResourceType", "Value": "DB::Connection"},
+                          {"Name": "RemoteResourceIdentifier", "Value": "shop|example-mysql@RDS@|3306"}]},
+          {"Namespace": "ApplicationSignals", "MetricType": "FAULT", "MetricName": "Fault",
+           "Dimensions": [{"Name": "Service", "Value": "order-api"}, {"Name": "Operation", "Value": "POST /orders"},
+                          {"Name": "RemoteService", "Value": "mysql"}, {"Name": "RemoteOperation", "Value": "UPDATE"},
+                          {"Name": "RemoteResourceType", "Value": "DB::Connection"},
+                          {"Name": "RemoteResourceIdentifier", "Value": "shop|example-mysql@RDS@|3306"}]}
+        ]
+      },
+      {
+        "OperationName": "GET /products/{sku}",
+        "DependencyKeyAttributes": {"Type": "RemoteService", "Name": "redis"},
+        "DependencyOperationName": "GET",
+        "MetricReferences": [
+          {"Namespace": "ApplicationSignals", "MetricType": "LATENCY", "MetricName": "Latency",
+           "Dimensions": [{"Name": "Service", "Value": "order-api"}, {"Name": "Operation", "Value": "GET /products/{sku}"},
+                          {"Name": "RemoteService", "Value": "redis"}, {"Name": "RemoteOperation", "Value": "GET"},
+                          {"Name": "RemoteResourceType", "Value": "DB::Connection"},
+                          {"Name": "RemoteResourceIdentifier", "Value": "clustercfg.example-valkey@CACHE@|6379"}]}
+        ]
+      },
+      {
+        "OperationName": "POST /orders",
+        "DependencyKeyAttributes": {"Type": "AWS::Service", "Name": "AWS::SQS"},
+        "DependencyOperationName": "SendMessage",
+        "MetricReferences": [
+          {"Namespace": "ApplicationSignals", "MetricType": "LATENCY", "MetricName": "Latency",
+           "Dimensions": [{"Name": "Service", "Value": "order-api"}, {"Name": "Operation", "Value": "POST /orders"},
+                          {"Name": "RemoteService", "Value": "AWS::SQS"}, {"Name": "RemoteOperation", "Value": "SendMessage"}]}
+        ]
+      },
+      {
+        "OperationName": "GET /products/{sku}",
+        "DependencyKeyAttributes": {"Type": "RemoteService", "Name": "@IP@:9000"},
+        "DependencyOperationName": "GET /stock",
+        "MetricReferences": [
+          {"Namespace": "ApplicationSignals", "MetricType": "LATENCY", "MetricName": "Latency",
+           "Dimensions": [{"Name": "Service", "Value": "order-api"}, {"Name": "Operation", "Value": "GET /products/{sku}"},
+                          {"Name": "RemoteService", "Value": "@IP@:9000"}, {"Name": "RemoteOperation", "Value": "GET /stock"}]}
+        ]
+      },
+      {
+        "OperationName": "GET /products/{sku}",
+        "DependencyKeyAttributes": {"Type": "RemoteService", "Name": "inventory-service:8080"},
+        "DependencyOperationName": "GET /stock/{sku}",
+        "MetricReferences": []
+      }
+    ]
+  },
+  "list_service_dependents": {
+    "ServiceDependents": [
+      {
+        "OperationName": "POST /orders",
+        "DependentKeyAttributes": {"Type": "Service", "Name": "traffic-generator", "Environment": "eks:example-eks/shop"},
+        "DependentOperationName": "InternalOperation",
+        "MetricReferences": [
+          {"Namespace": "ApplicationSignals", "MetricType": "LATENCY", "MetricName": "Latency",
+           "Dimensions": [{"Name": "Service", "Value": "traffic-generator"}, {"Name": "RemoteService", "Value": "order-api"},
+                          {"Name": "RemoteOperation", "Value": "POST /orders"}]}
+        ]
+      },
+      {
+        "OperationName": "POST /orders",
+        "DependentKeyAttributes": {"Type": "Service", "Name": "other-caller", "Environment": "eks:other-eks/shop"},
+        "DependentOperationName": "GET /x",
+        "MetricReferences": []
+      }
+    ]
+  },
+  "list_service_level_objectives": {
+    "SloSummaries": [
+      {"Arn": "@ARN@:application-signals:ap-northeast-2:@ACCOUNT@:slo/example-order-api-latency",
+       "Name": "example-order-api-latency", "OperationName": "POST /orders",
+       "KeyAttributes": {"Type": "Service", "Name": "order-api", "Environment": "eks:example-eks/shop"}},
+      {"Arn": "@ARN@:application-signals:ap-northeast-2:@ACCOUNT@:slo/example-order-api-availability",
+       "Name": "example-order-api-availability", "OperationName": "POST /orders",
+       "KeyAttributes": {"Type": "Service", "Name": "order-api", "Environment": "eks:example-eks/shop"}},
+      {"Arn": "@ARN@:application-signals:ap-northeast-2:@ACCOUNT@:slo/example-payment-service-latency",
+       "Name": "example-payment-service-latency", "OperationName": "POST /payments",
+       "KeyAttributes": {"Type": "Service", "Name": "payment-service", "Environment": "eks:example-eks/shop"}},
+      {"Arn": "@ARN@:application-signals:ap-northeast-2:@ACCOUNT@:slo/other-cluster-latency",
+       "Name": "other-cluster-latency", "OperationName": "GET /x",
+       "KeyAttributes": {"Type": "Service", "Name": "order-api", "Environment": "eks:other-eks/shop"}}
+    ]
+  },
+  "budget_report": {
+    "Reports": [
+      {"Arn": "@ARN@:application-signals:ap-northeast-2:@ACCOUNT@:slo/example-order-api-latency",
+       "Name": "example-order-api-latency", "EvaluationType": "PeriodBased", "BudgetStatus": "OK", "Attainment": 99.6,
+       "TotalBudgetSeconds": 864, "BudgetSecondsRemaining": 527,
+       "Sli": {"SliMetric": {"OperationName": "POST /orders", "MetricType": "LATENCY", "MetricDataQueries": []},
+               "MetricThreshold": 1000, "ComparisonOperator": "LessThanOrEqualTo"},
+       "Goal": {"Interval": {"RollingInterval": {"DurationUnit": "DAY", "Duration": 1}}, "AttainmentGoal": 99.0, "WarningThreshold": 50.0}},
+      {"Arn": "@ARN@:application-signals:ap-northeast-2:@ACCOUNT@:slo/example-order-api-availability",
+       "Name": "example-order-api-availability", "EvaluationType": "PeriodBased", "BudgetStatus": "BREACHED", "Attainment": 97.25,
+       "TotalBudgetSeconds": 864, "BudgetSecondsRemaining": -1512,
+       "Sli": {"SliMetric": {"OperationName": "POST /orders", "MetricType": "AVAILABILITY", "MetricDataQueries": []},
+               "MetricThreshold": 99, "ComparisonOperator": "GreaterThanOrEqualTo"},
+       "Goal": {"Interval": {"RollingInterval": {"DurationUnit": "DAY", "Duration": 1}}, "AttainmentGoal": 99.0, "WarningThreshold": 50.0}}
+    ],
+    "Errors": [
+      {"Name": "example-payment-service-latency",
+       "Arn": "@ARN@:application-signals:ap-northeast-2:@ACCOUNT@:slo/example-payment-service-latency",
+       "ErrorCode": "ResourceNotFoundException", "ErrorMessage": "not found in account @ACCOUNT@"}
+    ]
+  },
+  "trace_summaries": [
+    {"Id": "1-691bd0a4-0123456789abcdef01234567", "StartOffsetSeconds": -400, "Duration": 5.012, "ResponseTime": 5.01,
+     "HasFault": true, "HasError": false,
+     "Http": {"HttpURL": "http://@IP@:8080/orders?debug=1", "HttpStatus": 502, "HttpMethod": "POST", "ClientIp": "@IP@"},
+     "FaultRootCauses": [{"Services": [
+       {"Name": "order-api", "Type": "AWS::EKS::Container", "AccountId": "@ACCOUNT@",
+        "EntityPath": [{"Name": "order-api", "Exceptions": []}, {"Name": "payment-service:8080", "Exceptions": [], "Remote": true}]},
+       {"Name": "payment-service", "Type": "AWS::EKS::Container", "AccountId": "@ACCOUNT@",
+        "EntityPath": [{"Name": "payment-service", "Exceptions": []},
+                       {"Name": "mssql", "Remote": true, "Exceptions": [
+                         {"Name": "RequestError", "Message": "Timeout: Request failed to complete in 5000ms (example-sqlserver@RDS@ from @IP@)"}]}]}
+     ]}]},
+    {"Id": "1-691bd0a5-111111111111222222222222", "StartOffsetSeconds": -300, "Duration": 0.412, "ResponseTime": 0.41,
+     "HasFault": false, "HasError": true,
+     "Http": {"HttpURL": "http://order-api.shop.svc.cluster.local:8080/orders", "HttpStatus": 404, "HttpMethod": "POST"},
+     "ErrorRootCauses": [{"Services": [
+       {"Name": "order-api", "EntityPath": [{"Name": "order-api", "Exceptions": [{"Name": "NotFound", "Message": "sku missing"}]}]}]}]},
+    {"Id": "1-691bd0a6-aaaaaaaaaaaaaaaaaaaaaaaa", "StartOffsetSeconds": -200, "Duration": 2.2, "ResponseTime": 2.2,
+     "HasFault": false, "HasError": false,
+     "Http": {"HttpURL": "http://order-api.shop.svc.cluster.local:8080/orders", "HttpStatus": 201, "HttpMethod": "POST"},
+     "ResponseTimeRootCauses": [{"Services": [
+       {"Name": "order-api", "EntityPath": [{"Name": "order-api", "Coverage": 0.02}, {"Name": "inventory-service:8080", "Coverage": 0.98, "Remote": true}]},
+       {"Name": "inventory-service", "EntityPath": [{"Name": "inventory-service", "Coverage": 0.97}]}]}]},
+    {"Id": "1-691bd0a7-bbbbbbbbbbbbbbbbbbbbbbbb", "StartOffsetSeconds": -100, "Duration": 0.05, "ResponseTime": 0.05,
+     "HasFault": false, "HasError": false,
+     "Http": {"HttpURL": "http://order-api.shop.svc.cluster.local:8080/products/sku-1", "HttpStatus": 200, "HttpMethod": "GET"}},
+    {"Id": "not-a-trace-id", "StartOffsetSeconds": -50, "Duration": 9.0, "HasFault": true}
+  ],
+  "trace_documents": [
+    {"id": "a000000000000001", "name": "order-api", "start_time": 1000.0, "end_time": 1005.012, "fault": true,
+     "trace_id": "1-691bd0a4-0123456789abcdef01234567", "origin": "AWS::EKS::Container",
+     "annotations": {"aws.local.environment": "eks:example-eks/shop", "aws.local.service": "order-api", "aws.local.operation": "POST /orders"},
+     "aws": {"account_id": "@ACCOUNT@", "eks": {"cluster_name": "example-eks"}},
+     "http": {"request": {"method": "POST", "url": "http://@IP@:8080/orders", "client_ip": "@IP@"}, "response": {"status": 502}},
+     "subsegments": [
+       {"id": "a000000000000002", "name": "inventory-service:8080", "namespace": "remote", "start_time": 1000.005, "end_time": 1000.02,
+        "http": {"request": {"method": "POST", "url": "http://inventory-service:8080/reserve"}, "response": {"status": 200}}},
+       {"id": "a000000000000003", "name": "example-mysql@RDS@", "namespace": "remote", "start_time": 1000.021, "end_time": 1000.03,
+        "sql": {"url": "mysql://example-mysql@RDS@:3306/shop", "user": "shop_app", "database_type": "mysql",
+                "connection_string": "mysql://shop_app@example-mysql@RDS@/shop",
+                "sanitized_query": "INSERT INTO orders (sku, qty, status) VALUES (?, ?, ?)"}},
+       {"id": "a000000000000004", "name": "payment-service:8080", "namespace": "remote", "start_time": 1000.031, "end_time": 1005.009,
+        "fault": true, "http": {"request": {"method": "POST", "url": "http://payment-service:8080/payments"}, "response": {"status": 500}}},
+       {"id": "a000000000000007", "name": "SQS", "namespace": "aws", "start_time": 1005.009, "end_time": 1005.011,
+        "aws": {"operation": "SendMessage", "queue_url": "https://sqs.ap-northeast-2.amazonaws.com/@ACCOUNT@/example-queue"}},
+       {"id": "a000000000000008", "name": "render-response", "start_time": 1005.011, "end_time": 1005.012}
+     ]},
+    {"id": "b000000000000005", "name": "payment-service", "parent_id": "a000000000000004", "start_time": 1000.035, "end_time": 1005.006,
+     "fault": true, "trace_id": "1-691bd0a4-0123456789abcdef01234567",
+     "annotations": {"aws.local.environment": "eks:example-eks/shop", "aws.local.operation": "POST /payments"},
+     "http": {"request": {"method": "POST", "url": "http://payment-service:8080/payments"}, "response": {"status": 500}},
+     "subsegments": [
+       {"id": "b000000000000006", "name": "example-sqlserver@RDS@", "namespace": "remote", "start_time": 1000.036, "end_time": 1005.005,
+        "fault": true,
+        "sql": {"url": "sqlserver://example-sqlserver@RDS@:1433", "user": "payments_app",
+                "sanitized_query": "UPDATE accounts SET balance = balance + @amount WHERE id = @id"},
+        "cause": {"working_directory": "/app", "exceptions": [
+          {"id": "e1", "type": "RequestError", "message": "Timeout: Request failed to complete in 5000ms (host example-sqlserver@RDS@, client @IP@, role @ARN@:iam::@ACCOUNT@:role/example-app)"}]}}
+     ]}
+  ]
+}

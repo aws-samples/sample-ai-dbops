@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>EKS DB 모니터링 설치 워크샵</title>
+  <style>
+    :root{font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;color:#1c2737;background:#f4f6fa;font-size:16px;line-height:1.8;scroll-behavior:smooth}
+    *{box-sizing:border-box}body{margin:0}a{color:#075eaa;text-underline-offset:4px}button{font:inherit;cursor:pointer}
+    header{background:#122239;color:#fff;padding:34px max(28px,calc((100vw - 1360px)/2));border-bottom:4px solid #ff9900}
+    header small{letter-spacing:.13em;font-size:12px;color:#b6c9e1}header h1{font-size:30px;line-height:1.35;margin:6px 0 10px}header p{margin:0;color:#d8e4f1}
+    .layout{display:grid;grid-template-columns:260px minmax(0,1fr);gap:36px;max-width:1360px;margin:auto;padding:32px 24px 70px}
+    aside{position:sticky;top:20px;height:fit-content}aside strong{display:block;margin-bottom:12px}nav a{display:block;padding:10px 12px;margin:3px 0;text-decoration:none;color:#46556b;font-size:15px;border-left:3px solid transparent}
+    nav a.active{background:#e4effc;border-color:#086cc2;color:#034f94;font-weight:700}aside p{font-size:13px;color:#69778b;padding:12px}
+    main{min-width:0}section{background:#fff;border:1px solid #dce2eb;border-radius:10px;padding:32px 42px;margin-bottom:26px;scroll-margin-top:20px;box-shadow:0 4px 18px #152c4b04}
+    section h1{font-size:27px;line-height:1.5;margin:0 0 24px;border-bottom:1px solid #e2e8f0;padding-bottom:18px}h2{font-size:21px;margin:36px 0 12px;line-height:1.5}p{margin:12px 0}li{margin:5px 0}
+    code{font: .9em ui-monospace,SFMono-Regular,Consolas,monospace;background:#edf2f8;border-radius:4px;padding:2px 5px;overflow-wrap:anywhere}pre{background:#14243a;color:#e1edfc;padding:18px;border-radius:7px;overflow:auto}pre code{background:none;padding:0;color:inherit;white-space:pre}
+    table{border-collapse:collapse;width:100%;font-size:14px;margin:20px 0}td,th{border:1px solid #dce4ee;padding:10px 13px;text-align:left}th{background:#edf3fa}td{vertical-align:top}
+    img{display:block;max-width:100%;height:auto;margin:20px auto 30px;border:1px solid #d3dce9;border-radius:6px;cursor:zoom-in}strong{color:#122239}
+    .download{display:inline-block;background:#0967b2;color:#fff;border-radius:7px;padding:12px 19px;text-decoration:none;font-weight:700}.release{font:12px ui-monospace,monospace;color:#718198}
+    .tip{font-size:13px;color:#677c94}.top{position:fixed;right:20px;bottom:18px;border:1px solid #bccbde;background:#fff;border-radius:22px;padding:8px 15px;color:#255071}
+    dialog{border:0;border-radius:10px;padding:16px;max-width:96vw;max-height:96vh;background:#f3f6fa}dialog::backdrop{background:#0a152ddd}dialog img{max-width:calc(96vw - 48px);width:auto;max-height:84vh;margin:8px auto;cursor:default}dialog button{float:right;background:#fff;border:1px solid #bbb;border-radius:5px;padding:4px 12px}
+    @media(max-width:900px){.layout{grid-template-columns:1fr;padding:20px 14px;gap:16px}aside{position:static}nav{display:flex;overflow-x:auto;white-space:nowrap}aside strong,aside p{display:none}nav a{font-size:14px}section{padding:24px 20px}header h1{font-size:24px}dialog img{max-width:100%;max-height:none}table{display:block;overflow:auto}}
+    @media print{aside,.top,dialog{display:none}.layout{display:block;max-width:none;padding:0}header{background:#fff;color:#122239}header p{color:#333}section{border:0;box-shadow:none;break-before:page}img{max-height:550px;object-fit:contain}}
+  </style>
+</head>
+<body>
+  <header><small>AWS HANDS-ON WORKSHOP</small><h1>EKS DB 모니터링 설치</h1><p>CloudFormation으로 콘솔 만들기 → 웹에서 환경 선택 → 검증과 배포</p></header>
+  <div class="layout">
+    <aside><strong>실습 순서</strong><nav>{{NAV}}</nav><p>빨간 박스가 안내 위치입니다.<br>이미지를 클릭하면 크게 볼 수 있습니다.</p></aside>
+    <main>{{CONTENT}}</main>
+  </div>
+  <button class="top" aria-label="맨 위로 이동" onclick="window.scrollTo({top:0,behavior:'smooth'})">맨 위로 ↑</button>
+  <dialog id="lightbox" aria-label="스크린샷 확대"><button onclick="document.querySelector('dialog').close()">닫기 ×</button><img alt=""></dialog>
+  <script>
+    const dialog=document.querySelector('dialog'), zoom=dialog.querySelector('img');
+    document.querySelectorAll('main img').forEach(img=>{
+      const open=()=>{zoom.src=img.src;zoom.alt=img.alt;dialog.showModal()};
+      img.tabIndex=0;img.setAttribute('role','button');img.setAttribute('aria-label',img.alt+' 확대');
+      img.addEventListener('click',open);img.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open()}});
+    });
+    dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close()});
+    const sections=[...document.querySelectorAll('main section')], links=[...document.querySelectorAll('nav a')];
+    function select(){let active=sections[0];for(const section of sections){if(section.getBoundingClientRect().top<180)active=section}links.forEach(a=>a.classList.toggle('active',a.hash==='#'+active.id))}
+    document.addEventListener('scroll',select,{passive:true});select();
+  </script>
+</body>
+</html>

@@ -1,0 +1,78 @@
+# =============================================================================
+# 워크샵 실습: AgentCore Harness 운영 모드 설정 (자동 조치 vs 수동 가이드)
+#
+# ★ 이 파일의 목적 ★
+# 이 매핑은 "홀수 케이스는 자동으로 조치되는 장애"라는 뜻이 아닙니다.
+# 워크샵 참가자가 각 장애의 민감도를 스스로 판단하여, Bedrock AgentCore
+# Harness를 두 가지 운영 방침 중 하나로 "직접 설정하는 방법"을 배우기 위한
+# 실습 예시 배분입니다.
+#
+#   운영 방침 A — auto_execute:
+#     "이 장애는 사람 개입 없이 AI DBOps가 알아서 조치해라 -> 사후 리포트만 받겠다"
+#   운영 방침 B — report_only:
+#     "이 장애는 민감하니 자동 조치하지 말고, 문제 상황과 조치 방법만 가이드해라
+#      -> 조치는 내가 직접 하겠다"
+#
+# 기존 01~10은 홀수 auto_execute, 짝수 report_only 예시였으나 새 11~14는
+# 모두 report_only 예시로 둡니다. 실제 운영에서
+# 어떤 장애를 어느 방침으로 둘지는 전적으로 사용자(조직)의 판단입니다.
+# =============================================================================
+
+workshop_overlay_enabled: true
+
+learning_objective: >
+  참가자가 Bedrock AgentCore Harness에서 장애 유형별로 "자동 조치(auto_execute)"
+  와 "수동 조치 가이드(report_only)"를 어떻게 설정하는지 — 설정 파일 위치, 설정
+  문법, 런타임 override 방법, 그리고 설정에 따라 Agent의 동작(실제 조치 수행 vs
+  가이드 리포트만)이 어떻게 달라지는지를 직접 바꿔보며 익히는 것.
+
+# 이 배분은 "실습 예시"일 뿐, 장애의 고정 속성이 아님을 리포트/문서에 명시
+distribution_is_example_only: true
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 실습용 케이스 -> 모드 매핑 (기존01~10 홀짝 예시; 신규11~14는 보수적 report_only)
+# ─────────────────────────────────────────────────────────────────────────────
+case_mode_map:
+  "01": { practice_mode: auto_execute, title: "CPU Spike",              why_example: "자원형·저위험 진단이 명확 -> 자동 조치 방침 체험에 적합" }
+  "02": { practice_mode: report_only,  title: "Connection Exhaustion",  why_example: "원인(앱/풀 설정)이 DB 밖 -> 수동 가이드 방침 체험에 적합" }
+  "03": { practice_mode: auto_execute, title: "Storage Growth / XID",   why_example: "정리·freeze 등 정형 조치 -> 자동 조치 체험" }
+  "04": { practice_mode: report_only,  title: "Replication Lag",        why_example: "인프라/앱 변경 동반 -> 수동 가이드 체험" }
+  "05": { practice_mode: auto_execute, title: "Buffer Pool / Cache",    why_example: "인덱스·파라미터 최적화 -> 자동 조치 체험" }
+  "06": { practice_mode: report_only,  title: "Disk Temp / Seq Scan",   why_example: "쿼리 설계 판단 필요 -> 수동 가이드 체험" }
+  "07": { practice_mode: auto_execute, title: "Lock Blocking Chain",    why_example: "블로커 세션 종료로 즉시 해소 -> 자동 조치 체험(단 HIGH risk 승인 정책 학습)" }
+  "08": { practice_mode: report_only,  title: "Deadlock",               why_example: "앱 트랜잭션 로직 수정 필요 -> 수동 가이드 체험" }
+  "09": { practice_mode: auto_execute, title: "HLL / Table Bloat",      why_example: "장기TX 종료·VACUUM 정형 조치 -> 자동 조치 체험" }
+  "10": { practice_mode: report_only,  title: "Gap Lock / Idle-in-tx",  why_example: "격리수준·타임아웃 정책 판단 -> 수동 가이드 체험" }
+  # 11~12: CW Database Insights 또는 기본/확장 Exporter로 증상은 감지되지만
+  # Custom 지표로 원인·조치 판단의 그레이 영역을 좁히는 보완 사례.
+  # 13~14: 기존 신호로 경합/저하를 추측할 수 있어도 아래 세부 진단 근거는 Custom 전용.
+  "11": { practice_mode: report_only, title: "MySQL Lock Amplification / PG Vacuum Horizon A-B", why_example: "보완 진단(그레이 영역): 원인 증거 확인 후 조치 판단" }
+  "12": { practice_mode: report_only, title: "MySQL Temp Account Attribution / PG Physical Bloat", why_example: "보완 진단(그레이 영역): 계정 귀속 또는 선택적 실측 확인" }
+  "13": { practice_mode: report_only, title: "MySQL MDL Queue / PG Index Drop Safety", why_example: "신규 진단: MDL 대기열 유형 또는 인덱스 제약/replica identity 확인" }
+  "14": { practice_mode: report_only, title: "MySQL Lock Chain / PG TOAST Dead Tuples", why_example: "신규 진단: 연쇄 경로 또는 TOAST/부모 불일치 확인" }
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 두 방침의 결과물 차이 (참가자가 실습으로 확인)
+# ─────────────────────────────────────────────────────────────────────────────
+outcomes:
+  auto_execute:
+    agent_behavior: "진단 -> Policy Engine(action_policy.yaml) Risk 검증 -> 승인 규칙 통과 시 조치 실행 -> Before/After 검증"
+    user_receives: "사후 조치 리포트 (무엇이 문제였고, 무슨 조치를, 결과가 어땠는지)"
+  report_only:
+    agent_behavior: "진단만 수행, 조치는 미실행"
+    user_receives: "수동 조치 가이드 리포트 (문제 식별 + 권고 SQL + 조치 전/후 검증 스크립트 + 위험도 + 롤백)"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 이 설정을 AgentCore Harness에 적용하는 3가지 방법 (실습 가이드 문서 참조)
+#   docs/workshop-agentcore-mode-setup-guide_ko.md
+# ─────────────────────────────────────────────────────────────────────────────
+how_to_apply:
+  method_1_config_file:
+    desc: "operation_modes.yaml 의 active_mode 를 변경 (전역 기본 모드)"
+    file: "ai-agent/config/operation_modes.yaml"
+  method_2_runtime_override:
+    desc: "설계 예시: 현재 호출 Lambda가 input.mode를 검증·적용하는지 확인 전에는 활성화 금지"
+    example: 'invoke_harness(input={"case_number":"07","mode":"auto_execute"})'
+  method_3_this_overlay:
+    desc: "설계 예시만 기록됨. 현재 Lambda/Runtime은 case_mode_map 을 자동 로드하지 않는다. 적용 완료 아님"
+    file: "ai-agent/config/workshop_case_modes.yaml"
